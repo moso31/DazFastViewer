@@ -104,6 +104,7 @@ struct DiscoveryContext {
   NativeChannels native;
   std::map<std::string,const J *> saved_nodes;
   std::set<std::string> object_nodes;
+  std::map<std::string,std::set<std::string>> scene_modifier_parents;
   std::map<std::pair<std::string,std::string>,J> overrides;
   J diagnostics=J::array();
 };
@@ -172,8 +173,25 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
     auto target_key=key(object.geometry_file)+"#"+object.geometry_id;
     // 来源节点证明属于本次实例；同几何的其他实例不能复用未经确认的节点 Morph。
     for(const auto &source:object.geometry_sources) if(!source.node.empty()) target_key+='\n'+key(source.file)+"#"+source.id+"?node="+source.node;
+    // 内嵌定义的 parent 是资产几何，实际归属由 scene.modifiers 的实例 parent 决定。
+    // 同几何的角色只有绑定了相同内嵌定义时才可复用目录，数值仍逐实例覆盖。
+    std::set<std::string> scene_modifiers;
+    auto owns_modifier=[&](const std::string &parent) {
+      if(parent.empty()||parent=="#"+object.geometry_instance_id) return true;
+      if(!parent.starts_with('#')) return false;
+      auto node=parent.substr(1);std::set<std::string> visited;
+      while(node!=object.id&&!object_nodes.contains(node)&&saved_nodes.contains(node)&&visited.insert(node).second) {
+        const auto next=decode_uri(saved_nodes.at(node)->value("parent",""));if(!next.starts_with('#')) return false;node=next.substr(1);
+      }
+      return node==object.id;
+    };
+    for(const auto &[id,parents]:context.scene_modifier_parents)
+      if(std::any_of(parents.begin(),parents.end(),owns_modifier)) {scene_modifiers.insert(id);target_key+='\n'+id;}
     auto apply_override=[&](runtime::Morph &m) {
-      for(const auto &owner:{std::string{},"#"+object.id,"#"+object.geometry_instance_id}) if(auto it=overrides.find({owner,m.id});it!=overrides.end()) {
+      std::vector<std::string> owners={std::string{},"#"+object.id,"#"+object.geometry_instance_id};
+      if(scene_modifiers.contains(m.id))for(const auto &parent:context.scene_modifier_parents.at(m.id))
+        if(owns_modifier(parent)&&std::find(owners.begin(),owners.end(),parent)==owners.end())owners.push_back(parent);
+      for(const auto &owner:owners) if(auto it=overrides.find({owner,m.id});it!=overrides.end()) {
         const auto &channel=it->second;
         m.scene_channel=true;
         m.initial=number(channel,"current_value",number(channel,"value",m.initial));
@@ -260,10 +278,14 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
     }
     if(!scene_file.empty() && scene_document.contains("modifier_library")) files["$scene"]=scene_file;
     std::vector<fs::path> queue;std::set<std::string> queued,empty_files,ids;
+    // 先确定当前实例的替代定义，再扫描内容库；不依赖厂商目录的字典顺序。
+    if(files.contains("$scene")) {queued.insert(key(scene_file));queue.push_back(scene_file);}
     for(const auto &[relative,path]:files) if(queued.insert(key(path)).second) queue.push_back(path);
     std::vector<DocumentResult> batch;size_t batch_start=0;
     std::vector<std::set<std::string>> dependencies;
     std::map<std::string,std::string> declared_assets;
+    std::map<std::string,std::vector<std::string>> scene_replacements;
+    J scene_overrides=J::array();
     for(size_t file_index=0;file_index<queue.size();++file_index) {
       if(lazy&&(batch.empty()||file_index>=batch_start+batch.size())) {
         batch.clear();batch_start=file_index;
@@ -283,6 +305,9 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
           const auto &channel=object_member(modifier,"channel");const auto type=channel.value("type","");
           if(type.empty() || modifier.contains("skin")) {skipped("non_parameter");continue;}
           if(runtime::legacy_extension_channel(channel.value("label",modifier.value("label",channel.value("name",modifier.value("id","")))))) {skipped("legacy_object_extension");continue;}
+          const auto identity=key(path)+"#"+modifier.at("id").get<std::string>();
+          if(path==scene_file&&!scene_modifiers.contains(identity)) {skipped("other_scene_instance");continue;}
+          if(scene_replacements.contains(identity)) {skipped("scene_source_override");continue;}
           const auto parent=reference(modifier.value("parent",""));const auto parent_file=resolve(parent.file,path,roots);
           bool geometry_parent=false,node_parent=false,verified_node=false;
           for(const auto &a:allowed) if(!parent_file.empty() && key(parent_file)==key(a.file)) {
@@ -367,6 +392,13 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
           try {append_formulas(formula_source,uint32_t(target.morphs.size()),formulas,formula_address);}
           catch(const std::exception &e) {morph.intrinsic_error=morph.unsupported=std::string("公式无法编译：")+e.what();}
           target.morphs.push_back(std::move(morph));dependencies.push_back(std::move(refs));
+          // 已成功读取的场景定义替代其明确声明的 source；不能按标签或短 ID 去重。
+          if(path==scene_file&&!modifier.value("source","").empty()) {
+            const auto ref=reference(modifier.at("source").get<std::string>());const auto file=resolve(ref.file,path,roots);
+            if(!file.empty()) {const auto original=key(file)+"#"+ref.id;if(original!=identity) {
+              scene_replacements[original].push_back(identity);scene_overrides.push_back({{"selected",identity},{"ignored",original}});
+            }}
+          }
         }
       } catch(const std::exception &e) {out.report["diagnostics"].push_back({{"file",path_string(path)},{"reason",e.what()}});}
     }
@@ -380,12 +412,17 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
       const auto &declared=declared_assets.at(key(fs::u8path(m.source)));
       if(!declared.empty()) by_declared_asset[{declared,m.channel_id}].push_back(i);
     }
-    struct Recovered {fs::path file;std::string reason="missing_file";bool repaired=false;std::string method;};
+    struct Recovered {fs::path file;std::string id,reason="missing_file";bool repaired=false;std::string method;};
     std::map<std::pair<fs::path,std::string>,Recovered> recovered;
     auto recover=[&](const std::string &uri,const fs::path &owner) {
       const auto ref=reference(uri);const auto cache_key=std::make_pair(ref.file.starts_with('/')?fs::path{}:owner,uri);
       if(const auto found=recovered.find(cache_key);found!=recovered.end()) return found->second;
-      Recovered result;result.file=resolve(ref.file,owner,roots);
+      Recovered result;result.id=ref.id;result.file=resolve(ref.file,owner,roots);
+      if(!result.file.empty()) if(const auto replacement=scene_replacements.find(key(result.file)+"#"+ref.id);replacement!=scene_replacements.end()) {
+        if(replacement->second.size()!=1) result.reason="ambiguous_scene_source";
+        else {const auto &id=replacement->second.front();result.file=scene_file;result.id=id.substr(id.rfind('#')+1);result.reason.clear();result.repaired=true;result.method="scene_modifier_source";}
+        recovered[cache_key]=result;return result;
+      }
       if(!result.file.empty()) {result.reason.clear();if(shadowed.contains(key(result.file))) result.reason="generation_override";else if(empty_files.contains(key(result.file))) result.reason="empty_override";}
       else if(!ref.file.empty()) {
         const auto declared=by_declared_asset.find({asset_uri(ref.file),ref.id});
@@ -409,9 +446,13 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
     };
     // 等完整目录建立后才恢复引用，避免目录枚举顺序决定结果；保留空覆盖和同目录歧义。
     auto repair_symbol=[&](std::string &symbol) {
+      const auto address=symbol.starts_with("$local/")?symbol.substr(7):symbol;const auto query=address.rfind('?');
+      if(query!=std::string::npos) if(const auto replacement=scene_replacements.find(address.substr(0,query));replacement!=scene_replacements.end()) {
+        symbol=replacement->second.size()==1?replacement->second.front()+address.substr(query):"$ambiguous_scene_source/"+address;return;
+      }
       const auto found=missing_addresses.find(symbol);if(found==missing_addresses.end()) return;
       const auto &[uri,owner]=found->second;const auto ref=reference(uri);const auto match=recover(uri,owner);
-      if(match.repaired) symbol=key(match.file)+"#"+ref.id+"?"+ref.property;
+      if(match.repaired) symbol=key(match.file)+"#"+match.id+"?"+ref.property;
       else symbol="$"+match.reason+"/"+decode_uri(uri);
     };
     for(auto &symbol:formula_source.symbols) repair_symbol(symbol);
@@ -426,7 +467,7 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
         if(reason.empty()) {
           bool node=false;for(const auto &a:allowed) if((ref.file.empty() || key(file)==key(a.file)) && a.nodes.contains(ref.id)) node=true;
           if(node) {++nodes;continue;}
-          if(by_asset.contains(key(file)+"#"+ref.id)) {++parameters;continue;}
+          if(by_asset.contains(key(file)+"#"+match.id)) {++parameters;continue;}
           if(ref.file.empty() && by_id.contains(ref.id) && by_id[ref.id].size()==1) {++parameters;continue;}
           reason="missing_or_ambiguous_channel";
         }
@@ -441,6 +482,7 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
         {"dependency_count",dependencies[i].size()},{"node_dependencies",nodes},{"parameter_dependencies",parameters},{"unresolved_dependencies",unresolved}});
     }
     J target_report={{"id",target.id},{"label",target.label},{"compatible_assets",allowed.size()}};
+    target_report["scene_modifier_overrides"]=std::move(scene_overrides);
     target_report["morphs"]=std::move(items);target_report["reference_repairs"]=std::move(repairs);out.report["targets"].push_back(std::move(target_report));
     formula_source.interned.clear();formula_source.interned.rehash(0);
     // 缓存资产原始通道，实例的数值、限幅与步长都在复制之后应用。
@@ -470,9 +512,18 @@ MorphCatalog discover_morphs(LoadedScene &loaded,const std::vector<fs::path> &ro
   for(const auto &node:array_member(object_member(*scene_handle,"scene"),"nodes"))context.saved_nodes[node.value("id","")]=&node;
   for(const auto &object:loaded.objects)context.object_nodes.insert(object.id);
   context.native=native_channels(*scene_handle,context.file,roots,context.diagnostics);
+  // 原生年龄/密度、蒙皮和平滑设置不属于 Morph 目录，不能使同资产角色反复扫描整个库。
+  std::set<std::string> scene_parameters;
+  for(const auto &modifier:array_member(*scene_handle,"modifier_library")) {
+    const auto &channel=object_member(modifier,"channel");
+    if(channel.value("type","").empty()||modifier.contains("skin"))continue;
+    if(runtime::legacy_extension_channel(channel.value("label",modifier.value("label",channel.value("name",modifier.value("id",""))))))continue;
+    scene_parameters.insert(modifier.at("id").get<std::string>());
+  }
   for(const auto &item:array_member(object_member(*scene_handle,"scene"),"modifiers")) {
     const auto uri=item.value("url","");if(uri.empty())continue;
     const auto ref=reference(uri);const auto path=resolve(ref.file,context.file,roots);if(path.empty())continue;
+    if(scene_parameters.contains(ref.id)&&key(path)==key(context.file))context.scene_modifier_parents[key(path)+"#"+ref.id].insert(decode_uri(item.value("parent","")));
     context.overrides[{decode_uri(item.value("parent","")),key(path)+"#"+ref.id}]=item.value("channel",J::object());
   }
   path_keys.clear();resolved_paths.clear();

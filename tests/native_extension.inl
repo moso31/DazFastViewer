@@ -22,6 +22,7 @@ static void native_extension_tests() {
   require(targets[4].native_extension.kind==runtime::ExtensionKind::none,"冲突的原生参数被错误猜测");
   require(targets[5].native_extension.kind==runtime::ExtensionKind::density&&targets[5].native_extension.density==7500,"道具原生密度没有继承");
   require(targets[1].morphs.empty()&&targets[2].morphs.empty(),"原生扩展重复进入 Morph 列表");
+  require(catalog.report["targets"][1].value("reused_asset_catalog",false)&&catalog.report["targets"][2].value("reused_asset_catalog",false),"原生扩展被误算为独立 Morph，破坏共享资产目录复用");
   editor::Document d;d.loaded=std::move(loaded);d.catalog=std::move(catalog);auto snapshot=editor::initial_snapshot(d);
   require(snapshot.values[1].extension==partial,"初始快照丢失原生扩展");
   auto saved=editor::snapshot_json(d,snapshot);snapshot.values[1].extension.age=8.5;saved=editor::snapshot_json(d,snapshot);auto restored=editor::initial_snapshot(d);editor::apply_snapshot_json(d,restored,saved);

@@ -95,7 +95,7 @@ std::shared_ptr<Document> refresh_parameters(const Document &document,size_t sel
   auto catalog=daz::discover_morphs(loaded,roots,progress,true);
   auto source_skins=daz::load_skeletons(loaded);auto skins=document.skeletons;skins.node_formulas.resize(skins.skins.size());
   for(size_t s=0;s<source_skins.skins.size();++s) for(size_t old=0;old<skins.skins.size();++old) if(source_skins.skins[s].instance==skins.skins[old].instance) skins.node_formulas[old]=std::move(source_skins.node_formulas[s]);
-  auto formulas=daz::enable_formulas(catalog,skins);
+  auto formulas=daz::enable_formulas(catalog,skins,&loaded.scene);
   for(size_t t=0;t<catalog.targets.size();++t) {
     const auto found=std::find_if(result->catalog.targets.begin(),result->catalog.targets.end(),[&](const auto &old){return old.id==catalog.targets[t].id;});
     if(found==result->catalog.targets.end()) throw std::runtime_error("刷新时对象身份已变化");

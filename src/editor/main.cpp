@@ -2471,7 +2471,7 @@ public:
         progress(QStringLiteral("正在解析骨架与场景姿势…"));
         {diagnostics::Scope scope("skeleton_load");document->skeletons=daz::load_skeletons(document->loaded);}
         progress(QStringLiteral("正在编译 Formula / ERC…"));
-        {diagnostics::Scope scope("formula_compile");document->formulas=daz::enable_formulas(document->catalog,document->skeletons);}
+        {diagnostics::Scope scope("formula_compile");document->formulas=daz::enable_formulas(document->catalog,document->skeletons,&document->loaded.scene);}
         if(!previous_document&&document->loaded.scene.lights.empty()){
           const auto instances=document->loaded.scene.instances.size();ir::add_studio(document->loaded.scene);
           if(document->loaded.scene.instances.size()!=instances)document->operations.push_back({{"op","studio"}});

@@ -2,6 +2,7 @@
 #include "diagnostics/load_profile.h"
 #include "daz/morphs.h"
 #include "daz/skeleton.h"
+#include "runtime/extremity_shapes.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -54,7 +55,7 @@ void append_formulas(FormulaSource &source,uint32_t owner,const Json &formulas,c
     if(e.linear_input>=0) e.code.clear();source.expressions.push_back(std::move(e));
   }
 }
-FormulaCatalog enable_formulas(MorphCatalog &catalog,const SkinCatalog &skins) {
+FormulaCatalog enable_formulas(MorphCatalog &catalog,const SkinCatalog &skins,const ir::Scene *scene) {
   FormulaCatalog result;result.report={{"targets",Json::array()}};
   for(size_t t=0;t<catalog.targets.size();++t) {
     diagnostics::Scope target_scope(diagnostics::active?catalog.targets[t].id:std::string{});
@@ -154,6 +155,11 @@ FormulaCatalog enable_formulas(MorphCatalog &catalog,const SkinCatalog &skins) {
       auto &item=catalog.report["targets"][t]["morphs"][m];item["unsupported"]=p.unsupported;item["evaluable"]=p.evaluable;item["alias_morph"]=p.alias_morph;
       item["initial"]=p.initial;item["min"]=p.minimum;item["max"]=p.maximum;
       item["limitation"]=p.limitation;
+    }
+    if(scene&&graph.skin>=0){
+      const auto first=target.morphs.size();
+      append_extremity_shapes(target,graph,scene->meshes.at(scene->instances.at(target.instance).mesh),skins.skins.at(size_t(graph.skin)));
+      for(size_t m=first;m<target.morphs.size();++m){const auto &p=target.morphs[m];catalog.report["targets"][t]["morphs"].push_back({{"id",p.id},{"label",p.label},{"group",p.group},{"evaluable",true},{"unsupported",""},{"initial",0},{"min",-1},{"max",1},{"limitation",p.limitation}});++editable;++visible;}
     }
     size_t enabled=0;for(const auto &e:graph.expressions) enabled+=e.enabled;
     result.report["targets"].push_back({{"id",target.id},{"channels",graph.channels.size()},{"formulas",graph.expressions.size()},{"enabled_formulas",enabled},{"unresolved_formulas",unresolved},

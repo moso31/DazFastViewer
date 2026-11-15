@@ -66,7 +66,7 @@ std::shared_ptr<Document> load_source(const fs::path &source,const std::vector<f
     std::vector<fs::path> resolved=roots;for(const auto &r:d->loaded.report["content_roots"])resolved.push_back(fs::u8path(r.get<std::string>()));
     {diagnostics::Scope phase("morph_catalog");d->catalog=daz::discover_morphs(d->loaded,resolved,progress,true);}
     {diagnostics::Scope phase("skeletons");d->skeletons=daz::load_skeletons(d->loaded);}
-    {diagnostics::Scope phase("formulas");d->formulas=daz::enable_formulas(d->catalog,d->skeletons);}
+    {diagnostics::Scope phase("formulas");d->formulas=daz::enable_formulas(d->catalog,d->skeletons,&d->loaded.scene);}
   }
   return d;
 }

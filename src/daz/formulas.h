@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/formula.h"
+#include "render_ir/scene.h"
 #include <nlohmann/json.hpp>
 #include <functional>
 #include <unordered_map>
@@ -15,5 +16,5 @@ void append_formulas(FormulaSource &source,uint32_t owner,const nlohmann::json &
 struct MorphCatalog;
 struct SkinCatalog;
 struct FormulaCatalog {std::vector<runtime::FormulaGraph> graphs;nlohmann::json report;};
-FormulaCatalog enable_formulas(MorphCatalog &morphs,const SkinCatalog &skins);
+FormulaCatalog enable_formulas(MorphCatalog &morphs,const SkinCatalog &skins,const ir::Scene *scene=nullptr);
 }
