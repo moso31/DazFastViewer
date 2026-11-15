@@ -15,7 +15,8 @@ static void check(bool ok,const char *message){if(!ok)throw std::runtime_error(m
 #include "joint_region_renderer.inl"
 int main(int argc,char **argv){
   QApplication app(argc,argv);if(app.arguments().contains("--joint-regions"))return joint_region_renderer(app);
-  const auto output=std::filesystem::absolute("artifacts/content-interaction/gpu");std::filesystem::create_directories(output);
+  const bool depth_only=app.arguments().contains("--ik-depth-only");
+  const auto output=std::filesystem::absolute(depth_only?"artifacts/ik-depth/gpu":"artifacts/content-interaction/gpu");std::filesystem::create_directories(output);
   try{
     auto config=OCIO_NAMESPACE::Config::CreateRaw()->createEditableCopy();config->setRole("scene_linear","raw");OCIO_NAMESPACE::SetCurrentConfig(config);ccl::path_init(app.applicationDirPath().toStdString(),dfv::cycles_user_directory());
     auto d=std::make_shared<Document>();d->generation=1;auto &scene=d->loaded.scene;ir::Material material;material.id="surface";scene.materials={material};
@@ -35,6 +36,38 @@ int main(int argc,char **argv){
     full();nlohmann::json checks=nlohmann::json::array();
     auto changed=[&]{++snapshot.revision;renderer.edit(snapshot);};
     auto cpu=[&]{return wait([&](const auto &s){return s.applied_revision==snapshot.revision&&s.pose_restoring;},"首帧等待期间参数没有应用");};
+    auto hwnd=FindWindowExW(HWND(host.winId()),nullptr,L"DfvCyclesBench",nullptr);check(hwnd,"缺少原生视口");
+    auto mouse=[&](UINT message,int x,int y){SendMessageW(hwnd,message,message==WM_LBUTTONUP?0:MK_LBUTTON,MAKELPARAM(x,y));};
+    if(depth_only) {
+      const int x=host.width()/2,y=host.height()/2;
+      auto wheel=[&](short delta,WPARAM buttons=MK_LBUTTON){POINT p{x,y};ClientToScreen(hwnd,&p);SendMessageW(hwnd,WM_MOUSEWHEEL,MAKEWPARAM(buttons,delta),MAKELPARAM(p.x,p.y));};
+      for(bool cancel:{false,true}) {
+        const auto before=full();mouse(WM_LBUTTONDOWN,x,y);
+        // 在渲染线程确认拖动前发送滚轮，覆盖快速按下+滚轮的输入竞争。
+        for(int i=0;i<8;++i)wheel(15);
+        auto proxy=wait([&](const auto &s){return s.pose_dragging&&!s.pose_gizmo&&!s.pose_powerpose&&s.pose_previews>before.pose_previews;},"纯滚轮没有启动 IK 预览");
+        check(proxy.camera.matrix()==before.camera.matrix()&&proxy.camera.epoch==before.camera.epoch,"IK 深度调节移动了相机");
+        const auto previews=proxy.pose_previews;wheel(-60);
+        proxy=wait([&](const auto &s){return s.pose_dragging&&s.pose_previews>previews;},"反向滚轮没有更新 IK");
+        const auto reversed=proxy.pose_previews;mouse(WM_MOUSEMOVE,x+8,y+12);
+        proxy=wait([&](const auto &s){return s.pose_dragging&&s.pose_previews>reversed;},"深度调节后无法继续平面移动");
+        check(proxy.adapter.geometry_updates==before.adapter.geometry_updates&&proxy.skinning.evaluations==before.skinning.evaluations,"滚轮预览触发了完整几何更新");
+        if(cancel)SendMessageW(hwnd,WM_KEYDOWN,VK_ESCAPE,0);mouse(WM_LBUTTONUP,x+8,y+12);
+        if(cancel) {
+          const auto restored=wait([](const auto &s){return !s.pose_dragging;},"Esc 没有结束深度拖动");
+          check(restored.pose_commit==before.pose_commit&&restored.applied_revision==before.applied_revision,"Esc 取消后仍提交了姿态");
+        } else {
+          const auto committed=wait([&](const auto &s){return s.pose_commit>before.pose_commit;},"滚轮 IK 松手没有提交");
+          check(committed.pose_input!=snapshot.poses[0],"滚轮 IK 提交为空");snapshot.poses[0]=committed.pose_input;changed();full();
+        }
+        checks.push_back({{"case",cancel?"depth_escape_cancel":"depth_commit"},{"latency_ms",proxy.pose_latency_ms},{"camera_unchanged",true}});
+        snapshot.poses[0]=skin.initial;changed();full();
+      }
+      const auto before=renderer.status().camera;wheel(120,0);
+      const auto zoomed=wait([&](const auto &s){return s.camera.epoch>before.epoch;},"松手后滚轮没有恢复缩放");
+      check(zoomed.camera.distance<before.distance,"普通滚轮缩放方向错误");
+      std::ofstream(output/"result.json")<<nlohmann::json{{"result","PASS"},{"checks",checks},{"camera_zoom_restored",true}}.dump(2);return 0;
+    }
     // 模拟 Morph / ERC 同一次求值改变网格、姿势及层次可见性。
     renderer.interaction(true);snapshot.values[0].visible=false;snapshot.poses[0][hand].rotation_degrees.z=10;changed();auto hidden=cpu();check(!hidden.visible[0],"白模显隐没有更新");
     renderer.interaction(false);snapshot.values[0].visible=true;changed();cpu();
@@ -49,8 +82,6 @@ int main(int argc,char **argv){
       input.held=false;++input.event;renderer.powerpose(input);const auto committed=wait([&](const auto &s){return s.pose_commit>before.pose_commit;},"姿态未提交");check(committed.pose_revision==snapshot.revision,"姿态提交版本过期");snapshot.poses[0]=committed.pose_input;changed();cpu();
     };
     powerpose(false);powerpose(true);full();
-    auto hwnd=FindWindowExW(HWND(host.winId()),nullptr,L"DfvCyclesBench",nullptr);check(hwnd,"缺少原生视口");
-    auto mouse=[&](UINT message,int x,int y){SendMessageW(hwnd,message,message==WM_LBUTTONUP?0:MK_LBUTTON,MAKELPARAM(x,y));};
     renderer.gizmo({GizmoTool::rotate,GizmoSpace::local});renderer.select(1,0,hand,{{0,hand}},true);
     auto gizmo=[&](bool expect_wait){
       auto before=wait([](const auto &s){return s.gizmo_available&&!s.gizmo_shape.lines.empty();},"没有 FK 手柄");if(expect_wait)check(before.pose_restoring,"FK 未在首帧等待期间验证");

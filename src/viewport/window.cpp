@@ -195,6 +195,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
       self->back_click_=false;if(!self->automated_pointer) {SetFocus(hwnd);SetCapture(hwnd);}
       std::lock_guard lock(self->pose_mutex_);auto &p=self->pose_pointer_;++p.serial;++p.revision;p.selection=self->pose_selection;
       p.start_x=p.x=GET_X_LPARAM(l);p.start_y=p.y=GET_Y_LPARAM(l);p.held=true;p.moved=p.cancelled=false;
+      p.depth_steps=0;
       p.input_seconds=now();
       p.modified=(w&(MK_CONTROL|MK_SHIFT|MK_RBUTTON|MK_MBUTTON))||(GetKeyState(VK_MENU)&0x8000);return 0;
     }
@@ -306,7 +307,20 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     case WM_MOUSEWHEEL: {
       self->back_click_=false;
       POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(hwnd,&p);
-      if(self->inside(p.x,p.y)) {self->camera.dolly(float(GET_WHEEL_DELTA_WPARAM(w))/WHEEL_DELTA);self->publish();}return 0;
+      if(self->inside(p.x,p.y)) {
+        {
+          std::lock_guard lock(self->pose_mutex_);auto &pointer=self->pose_pointer_;
+          // 和平面移动一样先记录输入，由渲染线程按按下时的选择身份决定是否启动 IK。
+          // 不等待求解器确认，避免快速的按下+滚轮先移动相机并使这次拖动失效。
+          if(pointer.held&&!pointer.cancelled&&!pointer.modified&&(w&MK_LBUTTON)&&
+             !(w&(MK_CONTROL|MK_SHIFT|MK_RBUTTON|MK_MBUTTON))&&!(GetKeyState(VK_MENU)&0x8000)) {
+            const auto delta=GET_WHEEL_DELTA_WPARAM(w);
+            if(delta) {pointer.depth_steps+=double(delta)/WHEEL_DELTA;pointer.x=p.x;pointer.y=p.y;pointer.input_seconds=now();++pointer.revision;}
+            return 0;
+          }
+        }
+        self->camera.dolly(float(GET_WHEEL_DELTA_WPARAM(w))/WHEEL_DELTA);self->publish();
+      }return 0;
     }
     case WM_SIZE:
       self->minimized=w==SIZE_MINIMIZED;

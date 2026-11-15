@@ -1,6 +1,7 @@
 #include "editor/parameter_widgets.h"
 #include "editor/extension_panel.h"
 #include "editor/numeric_spinbox.h"
+#include "editor/weight_inspection.h"
 #include "runtime/measurement_units.h"
 #include <QToolButton>
 #include <QPushButton>
@@ -13,6 +14,10 @@
 #include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QSpinBox>
+#include <QDesktopServices>
+#include <QDir>
+#include <QTemporaryFile>
+#include <QUrl>
 
 namespace dfv::editor {
 namespace {
@@ -112,11 +117,20 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   details_=new QToolButton;details_->setObjectName("WeightDetails");details_->setText(QStringLiteral("部位重量详情"));details_->setCheckable(true);details_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);details_->setArrowType(Qt::RightArrow);body->addWidget(details_);
   parts_=new QLabel;parts_->setObjectName("WeightParts");parts_->setTextFormat(Qt::RichText);parts_->setWordWrap(true);parts_->setFont(font);parts_->setAlignment(Qt::AlignTop|Qt::AlignLeft);
   parts_->hide();parts_scroll_=parts_;body->addWidget(parts_);
-  connect(details_,&QToolButton::toggled,this,[this](bool on){parts_scroll_->setVisible(on);details_->setArrowType(on?Qt::DownArrow:Qt::RightArrow);});parameter_widgets::decorate(this,"extension/");hide();
+  inspect_=new QToolButton;inspect_->setObjectName("WeightInspectFaces");inspect_->setText(QStringLiteral("查看统计面片…"));inspect_->setToolTip(QStringLiteral("在浏览器中打开当前测量网格，按部位查看分色面片与体积封口；详情固定统计左侧。"));inspect_->setEnabled(false);inspect_->hide();body->addWidget(inspect_);
+  connect(inspect_,&QToolButton::clicked,this,[this]{
+    if(!has_result_||measurement_pending_||!error_.empty()||!measured_.inspection)return;
+    if(inspect_requested){inspect_requested(measured_,measurement_scale_);return;}
+    try{const auto html=weight_inspection_html(measured_,measurement_scale_);QTemporaryFile file(QDir::tempPath()+"/dfv-weight-XXXXXX.html");
+      if(!file.open()||file.write(html.data(),qint64(html.size()))!=qint64(html.size())||!file.flush())throw std::runtime_error("无法生成统计面片预览");
+      file.close();if(!QDesktopServices::openUrl(QUrl::fromLocalFile(file.fileName())))throw std::runtime_error("无法打开浏览器预览");file.setAutoRemove(false);
+    }catch(const std::exception &e){status_->setText(text(e.what()));status_->show();}
+  });
+  connect(details_,&QToolButton::toggled,this,[this](bool on){parts_scroll_->setVisible(on);inspect_->setVisible(on);details_->setArrowType(on?Qt::DownArrow:Qt::RightArrow);});parameter_widgets::decorate(this,"extension/");hide();
 }
 void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection){
   const bool reset=selection||v.kind!=value_.kind;value_=v;
-  if(reset){has_result_=false;summary_->setText(QStringLiteral("等待测量…"));summary_->setToolTip({});status_->clear();status_->hide();parts_->clear();details_->setChecked(false);}
+  if(reset){has_result_=false;measurement_pending_=true;measured_={};inspect_->setEnabled(false);summary_->setText(QStringLiteral("等待测量…"));summary_->setToolTip({});status_->clear();status_->hide();parts_->clear();details_->setChecked(false);}
   setVisible(v.kind!=runtime::ExtensionKind::none);if(v.kind==runtime::ExtensionKind::none)return;
   const bool character=v.kind==runtime::ExtensionKind::growth;header_->setText(character?QStringLiteral("生长与体重"):QStringLiteral("密度与重量"));growth_->setVisible(character);density_row_->setVisible(!character);details_->setVisible(character);
   for(const auto &[s,x]:std::vector<std::pair<QDoubleSpinBox *,double>>{{age_,v.age},{step_,v.age_step},{sense_,v.sensitivity},{strength_,v.strength},{fatness_,v.fatness},{density_,v.density},{multiplier_,v.scale_multiplier},{baby_begin_,v.baby_begin},{baby_end_,v.baby_end},{baby_strength_,v.baby_strength}}){QSignalBlocker block(s);s->setValue(x);}
@@ -126,12 +140,14 @@ void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection){
   round_->setChecked(v.scale_round);auto *round=static_cast<RoundButton *>(round_);if(reset||round->digits!=v.scale_round_exponent)round->cancel();round->digits=v.scale_round_exponent;
   age_->setSingleStep(std::abs(v.age_step));
   parts_scroll_->setVisible(character&&details_->isChecked());
+  inspect_->setVisible(character&&details_->isChecked());
 }
 void ExtensionPanel::expand(){header_->setChecked(true);}
-void ExtensionPanel::pending(){status_->clear();status_->hide();}
+void ExtensionPanel::pending(){measurement_pending_=true;status_->clear();status_->hide();inspect_->setEnabled(false);}
 void ExtensionPanel::measurement_scale(const std::string &s){measurement_scale_=runtime::measurement_scale(s);if(has_result_)render_result();}
-void ExtensionPanel::result(const runtime::WeightResult &v,const std::string &error){measured_=v;error_=error;has_result_=true;render_result();}
+void ExtensionPanel::result(const runtime::WeightResult &v,const std::string &error){measured_=v;error_=error;has_result_=true;measurement_pending_=false;render_result();}
 void ExtensionPanel::render_result(){
+  inspect_->setEnabled(!measurement_pending_&&value_.kind==runtime::ExtensionKind::growth&&error_.empty()&&bool(measured_.inspection));
   if(!error_.empty()){summary_->setText(QStringLiteral("测量未完成"));status_->setText(text(error_));status_->show();parts_->clear();return;}
   const auto &v=measured_;const bool character=value_.kind==runtime::ExtensionKind::growth;
   auto mass=[&](double kg){return text(runtime::measurement_mass(kg,measurement_scale_));};

@@ -134,7 +134,8 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
   if(water_state){j["clouds"]=J::array();for(const auto &v:s.cloud_overrides)j["clouds"].push_back(cloud::json(*v));}
   j["cities"]=city::json(s.city_views);j["control_favorites"]=favorites(s.control_favorites);j["parameter_settings"]=s.parameter_settings;return j;
 }
-void apply_snapshot_json(const Document &d,Snapshot &s,const J &j){
+void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibility){
+  J migrated=J::array();
   cloud::Clouds clouds;for(const auto &value:j.value("clouds",J::array())){auto v=cloud::from_json(value);const auto *base=cloud::find(d.clouds,v->id);if(!base||cloud::find(clouds,v->id)||v->config.x!=base->config.x||v->config.y!=base->config.y||v->config.height!=base->config.height||v->config.thickness!=base->config.thickness)throw std::runtime_error("体积云快照引用无效");clouds.push_back(std::move(v));}
   water::Waters waters;for(const auto &value:j.value("waters",J::array())){auto w=water::from_json(value);const auto *base=water::find(d.waters,w->id);if(!base||water::find(waters,w->id)||w->config.x!=base->config.x||w->config.y!=base->config.y||w->config.level!=base->config.level)throw std::runtime_error("水体参数快照引用无效");waters.push_back(std::move(w));}
   auto next=s;next.parameter_settings=j.value("parameter_settings",J::object()).get<runtime::ParameterSettingsState>();next.city_views=city::views_from_json(j.value("cities",J::object()));for(const auto &[id,v]:next.city_views)if(std::none_of(d.cities.begin(),d.cities.end(),[&](const auto &c){return c->id==id;}))throw std::runtime_error("城市视图引用无效");
@@ -152,7 +153,19 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j){
     v.selectable=o.value("selectable",true);
     v.physics=runtime::physics_object_from_json(o.value("physics",J{}));
     v.favorites=read_favorites(o.value("favorites",J{}));v.unlimited_morphs=o.at("unlimited").get<std::set<std::string>>();
-    for(const auto &[mid,value]:o.at("morphs").items()){auto m=std::find_if(target.morphs.begin(),target.morphs.end(),[&](const auto &m){return m.id==mid;});if(m==target.morphs.end())throw std::runtime_error("DUFEX 参数不存在："+mid);if(runtime::legacy_extension_channel(m->label))continue;const float x=value.get<float>();if(!std::isfinite(x))throw std::runtime_error("DUFEX Morph 数值无效");v.morphs[size_t(m-target.morphs.begin())]=x;}runtime::sync_aliases(target,v);
+    for(const auto &[mid,value]:o.at("morphs").items()){
+      const double saved=value.get<double>();if(!std::isfinite(saved)||std::abs(saved)>std::numeric_limits<float>::max())throw std::runtime_error("DUFEX Morph 数值无效");
+      auto m=std::find_if(target.morphs.begin(),target.morphs.end(),[&](const auto &m){return m.id==mid;});
+      if(m==target.morphs.end()){
+        if(target.excluded_scene_morphs.contains(mid)){
+          if(saved!=0)throw std::runtime_error("DUFEX 参数已归属其他对象，无法自动恢复非零值："+mid+"（对象："+id+"）");
+          migrated.push_back({{"code","dufex_inactive_scene_morph"},{"target",id},{"id",mid},{"value",saved},{"message","已兼容旧存档中归属其他实例且已归零的重复 Morph"}});continue;
+        }
+        throw std::runtime_error("DUFEX 参数不存在："+mid+"（对象："+id+"）");
+      }
+      if(runtime::legacy_extension_channel(m->label))continue;
+      v.morphs[size_t(m-target.morphs.begin())]=float(saved);
+    }runtime::sync_aliases(target,v);
   }
   for(const auto &[id,poses]:j.at("poses").items()){const auto it=std::find_if(d.skeletons.skins.begin(),d.skeletons.skins.end(),[&](const auto &v){return v.id==id;});if(it==d.skeletons.skins.end())throw std::runtime_error("DUFEX 骨架不存在："+id);auto &out=next.poses.at(size_t(it-d.skeletons.skins.begin()));
     for(const auto &[bone,p]:poses.items()){auto b=std::find_if(it->joints.begin(),it->joints.end(),[&](const auto &v){return v.id==bone;});if(b==it->joints.end())throw std::runtime_error("DUFEX 骨骼不存在："+bone);auto &v=out.at(size_t(b-it->joints.begin()));read_transform(v,p);v.center_offset_cm=vector(p.at("center_offset_cm"));v.end_offset_cm=vector(p.at("end_offset_cm"));v.orientation_offset_degrees=vector(p.at("orientation_offset_degrees"));}runtime::validate_pose(*it,out);
@@ -162,7 +175,7 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j){
   next.pose_pins.clear();for(const auto &p:j.value("pins",J::array())){auto skin=std::find_if(d.skeletons.skins.begin(),d.skeletons.skins.end(),[&](const auto &v){return v.id==p.at("skin").get<std::string>();});if(skin==d.skeletons.skins.end())throw std::runtime_error("固定关节的角色不存在");auto joint=std::find_if(skin->joints.begin(),skin->joints.end(),[&](const auto &v){return v.id==p.at("joint").get<std::string>();});if(joint==skin->joints.end())throw std::runtime_error("固定关节不存在");runtime::PosePin pin;pin.skin=int(skin-d.skeletons.skins.begin());pin.joint=int(joint-skin->joints.begin());pin.world=vector(p.at("world"));pin.position=p.at("position");pin.angle=p.at("angle");pin.world_orientation.value=p.at("orientation").get<std::array<float,12>>();for(auto v:pin.world_orientation.value)if(!std::isfinite(v))throw std::runtime_error("固定角度无效");next.pose_pins.push_back(pin);}
   next.material_overrides=j.value("materials",J::object()).get<MaterialOverrides>();validate_material_overrides(d.loaded.scene,next.material_overrides);
   const auto instance_ground=j.value("instance_ground",J::object());next.instance_ground.clear();for(const auto &[id,v]:instance_ground.items())next.instance_ground[id]={v.at("offset_m").get<double>(),v.at("ratio").get<double>(),v.value("offset_cm",0.),v.value("body_only",false)};validate_instance_ground(d.loaded.scene,next.instance_ground);
-  next.cloud_overrides=std::move(clouds);next.water_overrides=std::move(waters);next.control_favorites=read_favorites(j.value("control_favorites",J{}));s=std::move(next);
+  next.cloud_overrides=std::move(clouds);next.water_overrides=std::move(waters);next.control_favorites=read_favorites(j.value("control_favorites",J{}));s=std::move(next);if(compatibility)*compatibility=std::move(migrated);
 }
 J scene_extension_json(const Document &d,const Snapshot &s){
   J j={{"schema","daz-fast-viewer-scene-extension"},{"version",1},{"source",path_string(d.source_file)},{"operations",d.operations},{"state",snapshot_json(d,s)},{"archives",J::object()}};
@@ -201,7 +214,8 @@ RestoredScene restore_scene_extension(const J &j,const fs::path &folder,const st
   auto resolved=roots;for(const auto &r:j.value("content_roots",J::array())){auto p=fs::u8path(r.get<std::string>());if(fs::is_directory(p)&&std::find(resolved.begin(),resolved.end(),p)==resolved.end())resolved.push_back(p);}
   auto d=load_source(source,resolved,progress);d->archives=std::move(archives);d->generation=generation;replay(*d,j.at("operations"),resolved,folder,progress);
   if(version==2&&structure(*d)!=j.at("structure"))throw std::runtime_error("场景结构或依赖资产已变化，无法完整恢复保存的关系");
-  auto s=initial_snapshot(*d);apply_snapshot_json(*d,s,j.at("state"));
+  auto s=initial_snapshot(*d);J compatibility;apply_snapshot_json(*d,s,j.at("state"),&compatibility);
+  for(const auto &entry:compatibility){d->loaded.report["warnings"].push_back(entry);if(progress)progress(entry.at("message").get<std::string>()+"："+entry.at("id").get<std::string>());}
   if(!daz::resolve_environment_map(s.options,source.empty()?folder/"scene.dufex":source,resolved)){
     const auto *map=ir::option(s.options.environment,"Environment Map");
     const auto message="未找到环境贴图："+(map?map->image_uri:std::string{});

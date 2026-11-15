@@ -10,7 +10,7 @@ class QLabel;
 class QCheckBox;
 namespace dfv::editor {
 class ExtensionPanel final:public QWidget {
-  QToolButton *header_,*details_,*round_;
+  QToolButton *header_,*details_,*round_,*inspect_;
   QWidget *body_,*growth_,*density_row_,*baby_details_;
   QDoubleSpinBox *age_,*step_,*sense_,*strength_,*fatness_,*density_,*multiplier_;
   QDoubleSpinBox *baby_begin_,*baby_end_,*baby_strength_;
@@ -20,7 +20,7 @@ class ExtensionPanel final:public QWidget {
   runtime::ObjectExtension value_;
   runtime::WeightResult measured_;
   std::string measurement_scale_="1",error_;
-  bool has_result_=false;
+  bool has_result_=false,measurement_pending_=true;
   void render_result();
 public:
   explicit ExtensionPanel(QWidget *parent=nullptr);
@@ -28,6 +28,7 @@ public:
   std::function<void(bool)> multiply_scale;
   std::function<GrowthCurvePreview()> prepare_curve_preview;
   std::function<void(runtime::ObjectExtension,const GrowthCurveSettings &)> curve_edited;
+  std::function<void(const runtime::WeightResult &,const std::string &)> inspect_requested;
   void bind(const runtime::ObjectExtension &value,bool new_selection=false);
   void expand();
   void pending();

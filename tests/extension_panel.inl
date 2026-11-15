@@ -74,8 +74,11 @@ static void extension_panel(QApplication &app){
   auto *summary=panel.findChild<QLabel *>("WeightSummary");auto *parts=panel.findChild<QLabel *>("WeightParts");auto *details=panel.findChild<QToolButton *>("WeightDetails");
   require(!details->isChecked()&&!parts->isVisible(),"部位详情未默认收回");details->click();require(parts->isVisible()&&parts->text().contains(QStringLiteral("<b>手臂：</b>"))&&parts->text().contains(QStringLiteral("<b>脚：</b>"))&&!parts->text().contains(QStringLiteral("左"))&&!parts->text().contains(QStringLiteral("右")),"部位粗体或单侧文字错误");
   panel.measurement_scale("2");require(summary->text().contains("350 cm")&&summary->text().contains("560 kg")&&parts->text().contains("4 kg"),"全局倍率未同步部位与汇总");
+  auto *inspect=panel.findChild<QToolButton *>("WeightInspectFaces");require(inspect&&inspect->isVisible()&&!inspect->isEnabled(),"未有面片数据时允许打开旧预览");
+  result.inspection=std::make_shared<dfv::runtime::WeightInspection>();panel.result(result);int previews=0;panel.inspect_requested=[&](const auto &r,const auto &scale){require(r.inspection==result.inspection&&scale=="2","预览没有使用当前测量或显示倍率");++previews;};
+  QTest::mouseClick(inspect,Qt::LeftButton);require(previews==1,"面片预览按钮未派发");panel.pending();panel.measurement_scale("2");QTest::mouseClick(inspect,Qt::LeftButton);require(!inspect->isEnabled()&&previews==1,"重新测量期间打开了旧角色面片");panel.result(result);
   require(!summary->text().contains(QStringLiteral("体积"))&&!panel.findChild<QLabel *>("WeightStatus")->isVisible(),"旧说明未移除");
   std::string scale="1";QTimer::singleShot(0,[&]{auto *dialog=qobject_cast<QDialog *>(app.activeModalWidget());if(!dialog)return;dialog->findChild<QLineEdit *>("MeasurementScale")->setText("1e2000");dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();});
   require(dfv::editor::edit_measurement_scale(&panel,scale)&&scale=="1e2000","测量倍率对话框未接收大数");panel.measurement_scale(scale);require(summary->text().contains("1.75e1997 km"),"大数倍率未显示");
-  panel.bind({},true);panel.bind(value);require(summary->text()==QStringLiteral("等待测量…")&&!details->isChecked(),"新注册对象继承了上一对象的测量显示");
+  panel.bind({},true);panel.bind(value);require(summary->text()==QStringLiteral("等待测量…")&&!details->isChecked()&&!inspect->isEnabled(),"新注册对象继承了上一对象的测量显示");
 }

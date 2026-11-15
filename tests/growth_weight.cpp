@@ -1,5 +1,6 @@
 #include "editor/object_extension.h"
 #include "editor/scene_extension.h"
+#include "editor/weight_inspection.h"
 #include "runtime/growth.h"
 #include "runtime/measurement_units.h"
 #include "runtime/decimal_float.h"
@@ -52,6 +53,17 @@ static void volume(){
   transform.value={-2,0,0,10000000,0,3,0,-10000000,0,0,4,9999999};r=topology.measure(m.positions,transform,true);
   near(r.liters,24000,1e-7,"镜像非等比缩放及远原点平移");near(r.parts[0].liters,24000,1e-7,"镜像封口");near(r.height_cm,400,1e-7,"非等比身高");
   auto open=m;open.polygons.pop_back();runtime::WeightTopology opened(open);require(opened.measure(open.positions,{},false).boundary_edges==4,"开放网格未诊断");
+  const auto inspected=topology.measure(m.positions,{},true,1000,true);const auto &mesh=*inspected.inspection;
+  require(mesh.faces.size()==12&&mesh.parts[0].faces.size()==10&&mesh.parts[0].caps.size()==4&&mesh.parts[0].boundary.size()==4,"预览没有使用真实三角剖分或封口");
+  require(inspected.parts[0].polygons==5&&inspected.parts[0].cap_triangles==4&&inspected.parts[0].cap_winding_conflicts==0,"原面数或封口统计错误");
+  for(auto f:mesh.parts[0].faces)require(mesh.faces.at(f).group==0&&mesh.faces[f].polygon<5,"预览将未统计面染色");
+  auto exported=editor::weight_inspection_json(inspected);require(exported["parts"][0]["groups"][0]["polygons"]==5&&exported["parts"][0]["groups"][0]["triangles"]==10,"面组图例与真实求和不一致");
+  auto named=inspected;named.object_label="</script><script>alert(1)</script>";require(editor::weight_inspection_html(named).find(named.object_label)==std::string::npos,"资产名称可结束页面数据块");
+  auto fingers=m;fingers.positions.clear();fingers.polygons.clear();fingers.polygon_groups={"lPinky1","lPinky2","lPinky3","rPinky1"};
+  for(uint32_t group=0;group<4;++group){const auto offset=uint32_t(fingers.positions.size());for(auto p:m.positions)fingers.positions.push_back({p.x+group*2,p.y,p.z});for(auto p:m.polygons){for(auto &v:p.vertices)v+=offset;p.polygon_group=group;fingers.polygons.push_back(p);}}
+  const auto finger=runtime::WeightTopology(fingers).measure(fingers.positions,{},true,1000,true);const auto &part=finger.inspection->parts[12];
+  require(part.faces.size()==36&&finger.parts[12].polygons==18,"小指没有完整计入三节面组");near(finger.parts[12].liters,3000,1e-9,"小指统计混入另一侧");
+  std::set<uint32_t> groups;for(auto f:part.faces)groups.insert(finger.inspection->faces.at(f).group);require(groups==std::set<uint32_t>{0,1,2},"分色范围与三节小指统计不一致");
 }
 static editor::Document growth_document(){
   editor::Document d;d.generation=1;d.loaded.scene.meshes={cube()};ir::Instance instance;instance.id="figure/mesh";d.loaded.scene.instances={instance};
@@ -180,6 +192,20 @@ static void serialization(const fs::path &folder){
 #include "growth_composition.inl"
 int main(int argc,char **argv){
   try{rules();volume();growth();baby_growth();growth_curve_checks();growth_composition();const auto folder=fs::temp_directory_path()/("dfv-growth-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(folder);serialization(folder);fs::remove_all(folder);
+    if(argc>4&&std::string(argv[2])=="--inspect"){
+      const auto file=fs::u8path(argv[1]),output=fs::u8path(argv[4]);const std::string identity=argv[3];fs::create_directories(output);
+      std::cout<<"正在加载面片检查示例场景"<<std::endl;
+      auto restored=file.extension()==".dufex"?editor::load_scene_extension(file,{"H:/G1","H:/G3","C:/Users/Public/Documents/My DAZ 3D Library"},1):editor::RestoredScene{};
+      if(!restored.document){restored.document=std::make_shared<editor::Document>(load(file));restored.snapshot=editor::initial_snapshot(*restored.document);}
+      auto &d=*restored.document;auto &s=restored.snapshot;const auto before=editor::snapshot_json(d,s);
+      const auto found=std::find_if(d.catalog.targets.begin(),d.catalog.targets.end(),[&](const auto &t){return t.id==identity||t.label==identity;});require(found!=d.catalog.targets.end(),"没有找到示例角色");const auto t=size_t(found-d.catalog.targets.begin());require(editor::growth_character(d,t),"示例对象不是角色本体");
+      auto measured_state=s;measured_state.values[t].extension.kind=runtime::ExtensionKind::growth;std::cout<<"正在测量角色："<<found->label<<std::endl;
+      const auto weight=editor::measure_object(d,measured_state,t,{},true);auto data=editor::weight_inspection_json(weight);
+      std::ofstream(output/"weight-demo.html",std::ios::binary)<<editor::weight_inspection_html(weight);std::ofstream(output/"measurement.json",std::ios::binary)<<data.dump();
+      data.erase("positions");data.erase("faces");for(auto &p:data["parts"]){p.erase("faces");p.erase("caps");p.erase("boundary");}data["source"]=file.generic_string();data["target"]=found->id;
+      std::ofstream(output/"audit.json",std::ios::binary)<<data.dump(2);require(editor::snapshot_json(d,s)==before,"面片检查修改了角色状态");
+      std::cout<<"PASS inspection: "<<weight.inspection->positions.size()<<" vertices, "<<weight.inspection->faces.size()<<" triangles, "<<weight.parts.size()<<" parts; scene unchanged\n";return 0;
+    }
     if(argc>4&&std::string(argv[2])=="--composition"){real_growth_composition(fs::u8path(argv[1]),fs::u8path(argv[3]),fs::u8path(argv[4]));return 0;}
     if(argc>3&&std::string(argv[2])=="--curve"){real_growth_curve(fs::u8path(argv[1]),fs::u8path(argv[3]));return 0;}
     if(argc>2&&std::string(argv[2])=="--classify"){

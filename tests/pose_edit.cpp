@@ -17,7 +17,45 @@ static runtime::Skin fixture() {
   }
   s.initial.resize(s.joints.size());return s;
 }
+static void depth_drag() {
+  auto s=fixture();ir::Mesh mesh;mesh.positions={{.8f,0,-.05f},{1.2f,0,-.05f},{1.2f,0,.05f}};mesh.triangles.push_back({{0,1,2}});s.weights={{{3,1}},{{3,1}},{{3,1}}};
+  for(float scale:{.01f,1.f,100.f})for(float range:{1.f,3.f,30.f}) {
+    const auto world=runtime::make_transform({{20*scale,30*scale,40*scale},{10,25,15},{scale,scale*.7f,scale*1.3f}});
+    const auto start=world.point(runtime::joint_point(s,s.initial,3,true));
+    CameraState camera;camera.target={start.x-.3f*scale,start.y,start.z};camera.distance=range*scale;camera.yaw=.4f;camera.pitch=.2f;
+    const auto m=camera.matrix();const ir::Vec3 eye{m[3],m[7],m[11]};
+    auto depth=[&](ir::Vec3 p){return (p.x-m[3])*m[2]+(p.y-m[7])*m[6]+(p.z-m[11])*m[10];};
+    auto projection=[&](ir::Vec3 p){const auto d=depth(p);return std::array<double,2>{((p.x-m[3])*m[0]+(p.y-m[7])*m[4]+(p.z-m[11])*m[8])/d,((p.x-m[3])*m[1]+(p.y-m[7])*m[5]+(p.z-m[11])*m[9])/d};};
+    runtime::PosePointer mouse;mouse.serial=mouse.revision=1;mouse.held=true;mouse.start_x=mouse.x=400;mouse.start_y=mouse.y=300;
+    editor::PoseDrag drag;drag.begin(s,mesh,mesh.positions,s.initial,s.initial,world,3,mouse,camera,800,600);check(drag.active,"不同尺度的深度拖动无法开始");
+    const auto start_projection=projection(start);
+    mouse.depth_steps=1;++mouse.revision;check(drag.update(mouse)&&drag.moved,"鼠标不平移时，单独滚轮不能启动 IK");
+    auto point=world.point(drag.goal.position);const auto ratio=distance(point,eye)/distance(start,eye);
+    check(std::abs(ratio-std::exp(-.02))<2e-6&&depth(point)>0,"滚轮拉近没有按起点距离缩放，或越过相机");
+    const auto projected=projection(point);check(std::abs(projected[0]-start_projection[0])<2e-6&&std::abs(projected[1]-start_projection[1])<2e-6,"调深度改变了屏幕横纵位置");
+    check(drag.camera().matrix()==camera.matrix()&&mesh.positions[0]==ir::Vec3{.8f,0,-.05f},"滚轮预览修改了相机或源几何");
+    check(!drag.update(mouse),"同一滚轮事件重复求解");
+    mouse.depth_steps=-1;++mouse.revision;check(drag.update(mouse),"反向滚轮没有更新");point=world.point(drag.goal.position);
+    check(std::abs(distance(point,eye)/distance(start,eye)-std::exp(.02))<2e-6,"反向滚轮没有推远目标");
+    mouse.depth_steps=0;++mouse.revision;check(drag.update(mouse)&&distance(world.point(drag.goal.position),start)<scale*1e-5,"滚轮正反抵消后目标没有回到初始深度");
+    mouse.moved=true;mouse.x+=35;mouse.y-=20;++mouse.revision;drag.update(mouse);const auto planar=projection(world.point(drag.goal.position));
+    mouse.depth_steps=2;++mouse.revision;drag.update(mouse);const auto combined=projection(world.point(drag.goal.position));
+    check(std::abs(planar[0]-combined[0])<2e-6&&std::abs(planar[1]-combined[1])<2e-6,"平移后滚轮造成屏幕位置跳变");
+    mouse.x+=10;++mouse.revision;drag.update(mouse);
+    check(std::abs(depth(world.point(drag.goal.position))/depth(start)-std::exp(-.04))<2e-6,"滚轮后继续平移丢失了深度");
+    const auto goal=drag.goal.position;mouse.cancelled=true;mouse.depth_steps=4;++mouse.revision;check(!drag.update(mouse)&&drag.goal.position==goal,"取消后继续应用旧滚轮");
+    mouse.cancelled=false;mouse.depth_steps=1;mouse.moved=false;mouse.x=mouse.start_x;mouse.y=mouse.start_y;
+    // 输入可早于渲染线程开始拖动；不能把已收到的第一格当作零点。
+    drag.begin(s,mesh,mesh.positions,s.initial,s.initial,world,3,mouse,camera,800,600);check(drag.update(mouse),"快速按下后滚轮的首个输入丢失");
+    const auto one_step=drag.goal.position;mouse.depth_steps=0;drag.begin(s,mesh,mesh.positions,s.initial,s.initial,world,3,mouse,camera,800,600);
+    for(int i=1;i<=8;++i){mouse.depth_steps=i/8.;++mouse.revision;check(drag.update(mouse),"高精度滚轮的小数步被丢弃");}
+    check(distance(drag.goal.position,one_step)<1e-5,"滚轮分包改变了目标位置");
+    mouse.held=false;++mouse.revision;drag.update(mouse);auto committed=drag.commit(s,[](const auto &p){return p;});runtime::validate_pose(s,committed);
+    check(committed!=s.initial,"纯滚轮 IK 松手后没有可提交的姿态");
+  }
+}
 static void unit() {
+  depth_drag();
   auto s=fixture();auto p=s.initial;s.joints[2].channels[5].maximum=90;s.joints[2].channels[4].locked=true;
   runtime::set_joint_value(s,p,2,5,140);check(p[2].rotation_degrees.z==90,"FK 未执行通道限位");
   bool rejected=false;try {runtime::set_joint_value(s,p,2,4,20);}catch(...) {rejected=true;}check(rejected,"FK 修改了锁定通道");

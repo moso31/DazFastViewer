@@ -47,6 +47,21 @@ int main(int argc,char **argv) {
       std::array<BYTE,256> original{},modifiers{};GetKeyboardState(original.data());modifiers=original;modifiers[VK_CONTROL]=0x80;modifiers[VK_SHIFT]=modifiers[VK_MENU]=0;SetKeyboardState(modifiers.data());key(WM_KEYDOWN,'S');key(WM_KEYUP,'S');SetKeyboardState(original.data());check(saves==2,"Ctrl 在视口获得焦点前按下时无法保存");
       for(auto modifier:{VK_SHIFT,VK_MENU}){modifiers[modifier]=0x80;SetKeyboardState(modifiers.data());key(WM_KEYDOWN,'S');key(WM_KEYUP,'S');SetKeyboardState(original.data());modifiers[modifier]=0;check(saves==2,"Ctrl+Shift/Alt+S 错误触发普通保存");}
       std::cout<<"Native Ctrl+S save / autorepeat / modifiers / camera: PASS\n";
+      viewport.automated_pointer=true;
+      auto mouse=[&](UINT message,WPARAM buttons){SendMessageW(viewport.hwnd,message,buttons,MAKELPARAM(150,100));};
+      auto wheel=[&](short delta,WPARAM buttons,int x=150){POINT p{x,100};ClientToScreen(viewport.hwnd,&p);SendMessageW(viewport.hwnd,WM_MOUSEWHEEL,MAKEWPARAM(buttons,delta),MAKELPARAM(p.x,p.y));};
+      const auto camera=viewport.mailbox.latest();mouse(WM_LBUTTONDOWN,MK_LBUTTON);const auto press=viewport.pose_pointer();
+      for(int i=0;i<8;++i)wheel(15,MK_LBUTTON);
+      auto pointer=viewport.pose_pointer();check(pointer.held&&!pointer.moved&&pointer.depth_steps==1&&pointer.revision==press.revision+8,"原生滚轮没有保留按下身份、小数步或独立深度输入");
+      check(viewport.mailbox.latest().epoch==camera.epoch&&viewport.camera.matrix()==camera.matrix(),"左键滚轮移动了相机并中断 IK");
+      wheel(120,MK_LBUTTON,-10);check(viewport.pose_pointer().depth_steps==1,"视口外滚轮影响了 IK");
+      wheel(-120,MK_LBUTTON);check(viewport.pose_pointer().depth_steps==0,"原生滚轮正反抵消错误");
+      mouse(WM_LBUTTONUP,0);check(!viewport.pose_pointer().held&&!viewport.pose_pointer().cancelled,"正常松手被错误取消");
+      wheel(120,0);check(viewport.camera.distance<camera.distance&&viewport.mailbox.latest().epoch>camera.epoch,"松开左键后滚轮没有恢复相机缩放");
+      mouse(WM_LBUTTONDOWN,MK_LBUTTON);wheel(120,MK_LBUTTON);key(WM_KEYDOWN,VK_ESCAPE);check(viewport.pose_pointer().cancelled&&!viewport.pose_pointer().held,"Esc 没有取消深度拖动");
+      mouse(WM_LBUTTONUP,0);mouse(WM_LBUTTONDOWN,MK_LBUTTON);check(viewport.pose_pointer().depth_steps==0,"新的拖动残留了上次的滚轮深度");
+      wheel(120,MK_LBUTTON);key(WM_KILLFOCUS,0);check(viewport.pose_pointer().cancelled&&!viewport.pose_pointer().held,"失焦没有取消深度拖动");mouse(WM_LBUTTONUP,0);
+      std::cout<<"Native IK depth wheel / fractional input / camera isolation / release / cancellation: PASS\n";
       check(GetParent(viewport.hwnd)==parent,"Viewport is not embedded");
       check(MonitorFromWindow(viewport.hwnd,MONITOR_DEFAULTTONEAREST)==MonitorFromWindow(parent,MONITOR_DEFAULTTONEAREST),"Viewport does not follow its host monitor");
       {

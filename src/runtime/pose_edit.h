@@ -29,6 +29,7 @@ struct PosePointer {
   double input_seconds=0;
   int start_x=0,start_y=0,x=0,y=0;
   bool held=false,moved=false,cancelled=false,modified=false;
+  double depth_steps=0; // 本次左键按下后的累计滚轮格数，保留高精度滚轮的小数步。
 };
 bool ik_selection_allowed(size_t count,int selected_target,int hit_target,bool modified,bool figure);
 }

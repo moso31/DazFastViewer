@@ -39,7 +39,7 @@ class MeasurementContext {
   std::optional<ir::Transform> previous_world_;
   std::shared_ptr<const std::vector<ir::Vec3>> previous_positions_;
 public:
-  runtime::WeightResult measure(const Document &d,const Snapshot &snapshot,size_t target,std::optional<ir::Transform> world={},std::shared_ptr<const std::vector<ir::Vec3>> positions={}){
+  runtime::WeightResult measure(const Document &d,const Snapshot &snapshot,size_t target,std::optional<ir::Transform> world={},std::shared_ptr<const std::vector<ir::Vec3>> positions={},bool inspect=false){
     const bool character=snapshot.values.at(target).extension.kind==runtime::ExtensionKind::growth;
     if(document_!=&d||target_!=target||character_!=character){
       runtime_.reset();topology_.reset();cached_valid_=false;scene_={};targets_={d.catalog.targets.at(target)};auto &t=targets_[0];
@@ -60,7 +60,7 @@ public:
     std::vector<std::vector<runtime::JointPose>> poses;const auto s=skin_index(d,target);if(s>=0)poses={snapshot.poses.at(s)};
     const auto &a=value.transform,&b=previous_.transform;
     const bool same=cached_valid_&&value.morphs==previous_.morphs&&value.unlimited_morphs==previous_.unlimited_morphs&&poses==previous_poses_&&a.translation_cm==b.translation_cm&&a.rotation_degrees==b.rotation_degrees&&a.scale==b.scale&&a.general_scale==b.general_scale&&value.extension.kind==previous_.extension.kind&&value.extension.age==previous_.extension.age&&value.extension.strength==previous_.extension.strength&&value.extension.baby_scale_isolated==previous_.extension.baby_scale_isolated;
-    if(same&&world==previous_world_){auto result=cached_;if(!character){result.coefficient=value.extension.density/1000;result.kg=result.liters*result.coefficient;}return result;}
+    if(same&&world==previous_world_&&(!inspect||!character||cached_.inspection)){auto result=cached_;if(!character){result.coefficient=value.extension.density/1000;result.kg=result.liters*result.coefficient;}return result;}
     previous_=value;previous_poses_=poses;previous_world_=world;cached_valid_=false;
     const auto &loaded_world=d.loaded.scene.instances.at(d.catalog.targets.at(target).instance).transform;
     const auto unparented=runtime::parameter_transform(value.transform,targets_[0],loaded_world)*loaded_world;
@@ -79,7 +79,8 @@ public:
     std::vector<ir::Vec3> rest_positions;
     if(character){auto rest=runtime_->effective_poses().at(0);for(auto &joint:rest)joint.rotation_degrees={};rest[0].translation_cm={};rest_positions=runtime::deform(skins_[0],rest,runtime_->skin_source(0));}
     // Pose Control 的 ERC 也可能重新写入旋转；最终测量使用归零旋转的骨架，保留体型缩放与骨长调整。
-    auto result=topology_->measure(character?rest_positions:scene_.meshes[0].positions,measurement_world,character,value.extension.density);
+    auto result=topology_->measure(character?rest_positions:scene_.meshes[0].positions,measurement_world,character,value.extension.density,inspect);
+    result.object_label=d.catalog.targets[target].label;
     result.missing_morphs=std::move(missing);
     cached_=result;cached_valid_=true;return result;
   }
@@ -140,7 +141,7 @@ void multiply_growth_scale(const Document &d,Snapshot &snapshot,size_t t,bool di
   value.transform.general_scale=percent/(base*100);runtime::validate_transform(value.transform);
   snapshot.values[t]=std::move(value);
 }
-runtime::WeightResult measure_object(const Document &d,const Snapshot &s,size_t t,std::optional<ir::Transform> world){MeasurementContext c;return c.measure(d,s,t,world);}
+runtime::WeightResult measure_object(const Document &d,const Snapshot &s,size_t t,std::optional<ir::Transform> world,bool inspect){MeasurementContext c;return c.measure(d,s,t,world,{},inspect);}
 ObjectMeasurement make_object_measurement(std::shared_ptr<const Document> document,size_t target){
   auto context=std::make_shared<MeasurementContext>();
   return [document=std::move(document),target,context](const Snapshot &s,std::optional<ir::Transform> world){return context->measure(*document,s,target,world);};
@@ -149,7 +150,7 @@ MeasurementService::MeasurementService():worker_([this](std::stop_token stop){
   MeasurementContext context;std::shared_ptr<const Document> active;
   while(!stop.stop_requested()){Request request;{std::unique_lock lock(mutex_);if(!ready_.wait(lock,stop,[&]{return pending_.serial!=0;}))return;request=std::move(pending_);pending_={};}
     active=request.document;if(!active){context=MeasurementContext{};continue;}
-    Result r;r.serial=request.serial;try{r.weight=context.measure(*active,request.snapshot,request.target,request.world,request.positions);}catch(const std::exception &e){r.error=e.what();}
+    Result r;r.serial=request.serial;try{r.weight=context.measure(*active,request.snapshot,request.target,request.world,request.positions,true);}catch(const std::exception &e){r.error=e.what();}
     {std::lock_guard lock(mutex_);if(!pending_.serial)result_=std::move(r);}
   }
 }){}

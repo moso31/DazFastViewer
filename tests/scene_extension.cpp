@@ -25,6 +25,46 @@ static void equal_geometry(const ir::Scene &a,const ir::Scene &b){
   for(size_t n=0;n<a.instances.size();++n){const auto &x=a.instances[n],&y=b.instances[n];check(x.id==y.id&&x.transform==y.transform&&x.visible==y.visible,"instance state changed");
     const auto &m=a.meshes[x.mesh],&k=b.meshes[y.mesh];check(m.positions==k.positions&&m.hidden_polygons==k.hidden_polygons&&m.graft_vertex_pairs==k.graft_vertex_pairs,"evaluated geometry changed");}
 }
+static void inactive_scene_morphs(const fs::path &folder){
+  const auto file=folder/"instance-morphs.duf";
+  auto native=J::parse(R"({
+    "asset_info":{"type":"scene"},"node_library":[{"id":"figure","type":"figure"}],
+    "geometry_library":[{"id":"mesh","vertices":{"count":4,"values":[[0,0,0],[100,0,0],[100,100,0],[0,100,0]]},"polygon_material_groups":{"count":1,"values":["Skin"]},"polylist":{"count":1,"values":[[0,0,0,1,2,3]]},"default_uv_set":"#uv"}],
+    "uv_set_library":[{"id":"uv","vertex_count":4,"uvs":{"count":4,"values":[[0,0],[1,0],[1,1],[0,1]]}}],
+    "modifier_library":[{"id":"Eyelash Long","parent":"#mesh","channel":{"id":"value","type":"float","label":"Eyelash Long","current_value":1},"morph":{"vertex_count":4,"deltas":{"count":1,"values":[[1,20,0,0]]}}}],
+    "scene":{"nodes":[],"modifiers":[{"url":"#Eyelash%20Long","parent":"#shape0"},{"url":"#Eyelash%20Long-1","parent":"#shape1"}]}
+  })");
+  auto second=native["modifier_library"][0];second["id"]="Eyelash Long-1";native["modifier_library"].push_back(second);
+  auto control=second;control["id"]="controller";control.erase("morph");native["modifier_library"].push_back(control);
+  native["scene"]["modifiers"].push_back({{"url","#controller"},{"parent","#shape0"}});
+  for(int i=0;i<4;++i){
+    J geometry={{"id","shape"+std::to_string(i)},{"url","#mesh"}};
+    native["scene"]["nodes"].push_back({{"id","person"+std::to_string(i)},{"url","#figure"},{"geometries",J::array({geometry})}});
+    native["scene"]["materials"].push_back({{"id","material"+std::to_string(i)},{"geometry","#shape"+std::to_string(i)},{"groups",{"Skin"}},{"diffuse",{{"channel",{{"value",{.2,.4,.6}}}}}}});
+  }
+  write(file,native);auto d=load(file,folder);auto s=initial_snapshot(d);
+  const auto first_id=daz::source_key(file)+"#Eyelash Long",second_id=first_id+"-1";
+  for(size_t t=0;t<4;++t){const auto &target=d.catalog.targets[t];
+    check(target.excluded_scene_morphs.contains(first_id)==(t!=0)&&target.excluded_scene_morphs.contains(second_id)==(t!=1),"旧实例 Morph 来源记录或缓存复用错误");
+    check(!target.excluded_scene_morphs.contains(daz::source_key(file)+"#controller"),"控制器被当作可安全丢弃的几何 Morph");
+    s.values[t].transform.translation_cm.x=double(t)*125;
+    for(size_t m=0;m<target.morphs.size();++m)if(target.morphs[m].id==(t==0?first_id:second_id))s.values[t].morphs[m]=t==0?0.f:.6f;
+  }
+  auto expected=snapshot_json(d,s);auto legacy=expected;
+  for(size_t t=0;t<4;++t)legacy["objects"][d.catalog.targets[t].id]["morphs"][t==0?second_id:first_id]=0;
+  auto restored=initial_snapshot(d);J compatibility;apply_snapshot_json(d,restored,legacy,&compatibility);
+  check(snapshot_json(d,restored)==expected&&compatibility.size()==4,"旧存档的零值重复 Morph 未兼容或覆盖了有效编辑");
+  const auto object=d.catalog.targets[0].id;
+  for(double value:{.5,1e-100}){auto bad=legacy;bad["objects"][object]["transform"]["translation_cm"][0]=999;bad["objects"][object]["morphs"][second_id]=value;rejects([&]{apply_snapshot_json(d,restored,bad);});check(snapshot_json(d,restored)==expected,"失败恢复留下部分修改");}
+  {auto bad=legacy;bad["objects"][object]["morphs"]["missing"]=0;rejects([&]{apply_snapshot_json(d,restored,bad);});}
+  {auto bad=legacy;bad["objects"][d.catalog.targets[1].id]["morphs"][daz::source_key(file)+"#controller"]=0;rejects([&]{apply_snapshot_json(d,restored,bad);});}
+  const auto saved=folder/"instance-morphs.dufex";save_scene_extension(saved,d,s);auto encoded=daz::read_document_file(saved);encoded["state"]=legacy;
+  // 原文件消失后，仍依据存档底稿确认实例归属。
+  fs::remove(file);auto old=restore_scene_extension(encoded,folder,{folder},3);
+  check(snapshot_json(*old.document,old.snapshot)==expected,"冻结底稿的旧参数兼容失败");equal_geometry(evaluate(d,s),evaluate(*old.document,old.snapshot));
+  save_scene_extension(saved,*old.document,old.snapshot);auto again=load_scene_extension(saved,{folder},4);
+  check(snapshot_json(*again.document,again.snapshot)==expected,"兼容后的再次保存与加载改变状态");
+}
 static void roundtrip(const fs::path &folder){
   const auto original_folder=folder/fs::u8path("原始场景");fs::create_directory(original_folder);const auto file=original_folder/"source.duf";
   auto native=J::parse(R"({
@@ -111,7 +151,22 @@ static void roundtrip(const fs::path &folder){
   bad=restored.snapshot;bad.values[0].physics.enabled=true;save_scene_extension(folder/"no-physics.dufex",*restored.document,bad);auto no_physics=load_scene_extension(folder/"no-physics.dufex",{folder},1);check(!no_physics.snapshot.values[0].physics.enabled,"physics restored from v2");
 }
 int main(int argc,char **argv){try{
-  const auto folder=fs::temp_directory_path()/("dfv-dufex-v2-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(folder);roundtrip(folder);
-  if(argc>1){std::vector<fs::path> roots;for(int i=2;i<argc;++i)roots.push_back(fs::u8path(argv[i]));const auto file=fs::u8path(argv[1]);auto d=load(file,file.parent_path(),roots);auto s=initial_snapshot(d);for(auto &v:s.values)v.transform.translation_cm.x+=.1f;const auto saved=folder/"real.dufex";save_scene_extension(saved,d,s);auto restored=load_scene_extension(saved,roots,2);check(snapshot_json(d,s)==snapshot_json(*restored.document,restored.snapshot),"real scene state mismatch");size_t grafts=0,shells=0;for(const auto &i:d.loaded.scene.instances){grafts+=i.graft_source>=0;shells+=i.shell_source>=0;}std::cout<<"real scene: "<<d.loaded.scene.instances.size()<<" instances, "<<d.skeletons.skins.size()<<" skins, "<<grafts<<" grafts, "<<shells<<" shells, "<<fs::file_size(saved)<<" bytes\n";}
+  const auto folder=fs::temp_directory_path()/("dfv-dufex-v2-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(folder);roundtrip(folder);inactive_scene_morphs(folder);
+  if(argc>1){std::vector<fs::path> roots;for(int i=2;i<argc;++i)roots.push_back(fs::u8path(argv[i]));const auto file=fs::u8path(argv[1]);
+    if(file.extension()==".dufex"){
+      std::cout<<"正在加载实际 DUFEX"<<std::endl;
+      const auto input=daz::read_document_file(file);auto loaded=load_scene_extension(file,roots,1);
+      std::cout<<"实际 DUFEX 加载成功，正在验证另存后重新加载"<<std::endl;
+      const auto before=snapshot_json(*loaded.document,loaded.snapshot);const auto saved=folder/"real.dufex";save_scene_extension(saved,*loaded.document,loaded.snapshot);
+      auto restored=load_scene_extension(saved,roots,2);check(snapshot_json(*restored.document,restored.snapshot)==before,"实际 DUFEX 再次保存与加载改变状态");
+      auto expected=input.at("state");size_t migrated=0;
+      for(const auto &warning:loaded.document->loaded.report["warnings"])if(warning.value("code","")=="dufex_inactive_scene_morph"){
+        expected["objects"][warning.at("target").get<std::string>()]["morphs"].erase(warning.at("id").get<std::string>());++migrated;std::cout<<warning.dump()<<'\n';
+      }
+      auto snapshot=initial_snapshot(*loaded.document);apply_snapshot_json(*loaded.document,snapshot,expected);check(snapshot_json(*loaded.document,snapshot)==before,"兼容处理改变了其他存档编辑");
+      check(daz::read_document_file(file)==input,"验收覆盖了原始 DUFEX");
+      std::cout<<"PASS real DUFEX: "<<before["objects"].size()<<" objects, "<<before["poses"].size()<<" poses, "<<input["operations"].size()<<" operations, "<<migrated<<" inactive duplicates; state preserved after resave\n";
+    }else{auto d=load(file,file.parent_path(),roots);auto s=initial_snapshot(d);for(auto &v:s.values)v.transform.translation_cm.x+=.1f;const auto saved=folder/"real.dufex";save_scene_extension(saved,d,s);auto restored=load_scene_extension(saved,roots,2);check(snapshot_json(d,s)==snapshot_json(*restored.document,restored.snapshot),"real scene state mismatch");size_t grafts=0,shells=0;for(const auto &i:d.loaded.scene.instances){grafts+=i.graft_source>=0;shells+=i.shell_source>=0;}std::cout<<"real scene: "<<d.loaded.scene.instances.size()<<" instances, "<<d.skeletons.skins.size()<<" skins, "<<grafts<<" grafts, "<<shells<<" shells, "<<fs::file_size(saved)<<" bytes\n";}
+  }
   fs::remove_all(folder);std::cout<<"PASS DUFEX v2 frozen sources, independent versions, lazy morphs, poses, instances, camera, unknown data, v1 and corruption\n";return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

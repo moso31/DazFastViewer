@@ -53,6 +53,8 @@ struct Target {
   std::set<std::string> native_extension_channels;
   uint32_t instance=0;
   std::vector<Morph> morphs;
+  // 旧版曾串入本对象、实际绑定其他实例的纯几何 Morph；只兼容存档中的零值。
+  std::set<std::string> excluded_scene_morphs;
   std::string conform_target;
   std::string preferred_base,auto_fit_base,content_type;
   ir::MeshSmoothing smoothing;

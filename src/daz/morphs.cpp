@@ -210,6 +210,7 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
     if(auto cached=cached_targets.find(target_key);cached!=cached_targets.end()) {
       diagnostics::Scope reuse_scope("reuse_catalog");
       target.morphs=cached->second.target.morphs;
+      target.excluded_scene_morphs=cached->second.target.excluded_scene_morphs;
       auto report=cached->second.report;report["id"]=target.id;report["label"]=target.label;report["reused_asset_catalog"]=true;
       instance_channels(report);
       out.targets.push_back(std::move(target));out.formulas.push_back(cached->second.formulas);out.report["targets"].push_back(std::move(report));continue;
@@ -306,7 +307,7 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
           if(type.empty() || modifier.contains("skin")) {skipped("non_parameter");continue;}
           if(runtime::legacy_extension_channel(channel.value("label",modifier.value("label",channel.value("name",modifier.value("id","")))))) {skipped("legacy_object_extension");continue;}
           const auto identity=key(path)+"#"+modifier.at("id").get<std::string>();
-          if(path==scene_file&&!scene_modifiers.contains(identity)) {skipped("other_scene_instance");continue;}
+          const bool other_instance=path==scene_file&&!scene_modifiers.contains(identity);
           if(scene_replacements.contains(identity)) {skipped("scene_source_override");continue;}
           const auto parent=reference(modifier.value("parent",""));const auto parent_file=resolve(parent.file,path,roots);
           bool geometry_parent=false,node_parent=false,verified_node=false;
@@ -325,6 +326,12 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
             else if(vertex_count>=0&&uint64_t(vertex_count)!=mesh.positions.size()) geometry_reason="Morph 目标顶点数不匹配";
           }
           if(geometry_reason.empty()&&source.contains("deltas")&&!geometry_parent&&!verified_node) geometry_reason="Morph 绑定到节点，几何目标尚未验证";
+          if(other_instance) {
+            // 只记录可证明是其他实例的纯几何形态；控制器归零仍可能通过公式产生效果。
+            if(context.scene_modifier_parents.contains(identity)&&type=="float"&&source.contains("deltas")&&geometry_reason.empty()&&array_member(modifier,"formulas").empty())
+              target.excluded_scene_morphs.insert(identity);
+            skipped("other_scene_instance");continue;
+          }
           runtime::Morph morph;const auto id=modifier.at("id").get<std::string>();
           morph.id=key(path)+"#"+id;if(!ids.insert(morph.id).second) throw std::runtime_error("同一文件存在重复参数 ID: "+id);
           morph.source=path_string(path);morph.label=channel.value("label",modifier.value("label",id));morph.channel_id=id;morph.owner=parent.id;

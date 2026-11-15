@@ -26,15 +26,19 @@ using Edge=std::pair<uint32_t,uint32_t>;
 struct Component {std::vector<Edge> edges;std::vector<uint32_t> vertices;};
 struct Region {
   std::string label;std::vector<std::array<uint32_t,3>> triangles;std::vector<uint32_t> vertices;
+  std::vector<WeightFace> faces;std::vector<uint32_t> source_faces;size_t polygons=0;
   std::vector<Component> boundaries;size_t boundary_edges=0,nonmanifold=0;
 };
 Region region(const ir::Mesh &mesh,const std::string &label,const std::set<std::string> &names={}) {
   Region r;r.label=label;std::map<Edge,std::pair<size_t,Edge>> edges;std::set<uint32_t> verts;
+  uint32_t polygon=0,triangle=0;
   auto face=[&](const auto &indices,uint32_t group){
+    const auto source_polygon=polygon++,source_triangle=triangle;triangle+=uint32_t(indices.size()>=3?indices.size()-2:0);
     if(!names.empty()&&(group>=mesh.polygon_groups.size()||!names.contains(mesh.polygon_groups[group]))) return;
     if(indices.size()<3) return;
     for(auto v:indices) {if(v>=mesh.positions.size()) throw std::runtime_error("重量网格索引无效");verts.insert(v);}
-    for(size_t i=1;i+1<indices.size();++i) r.triangles.push_back({indices[0],indices[i],indices[i+1]});
+    ++r.polygons;
+    for(size_t i=1;i+1<indices.size();++i) {const std::array<uint32_t,3> v={indices[0],indices[i],indices[i+1]};r.triangles.push_back(v);r.faces.push_back({v,source_polygon,group});r.source_faces.push_back(source_triangle+uint32_t(i-1));}
     for(size_t i=0;i<indices.size();++i) {const uint32_t a=indices[i],b=indices[(i+1)%indices.size()];auto &e=edges[std::minmax(a,b)];++e.first;e.second={a,b};}
   };
   if(!mesh.polygons.empty()) for(const auto &p:mesh.polygons) face(p.vertices,p.polygon_group);
@@ -52,19 +56,23 @@ Region region(const ir::Mesh &mesh,const std::string &label,const std::set<std::
   return r;
 }
 V centroid(const std::vector<uint32_t> &indices,const std::vector<V> &p) {V v;for(auto i:indices)v=v+p[i];return indices.empty()?v:v*(1./indices.size());}
-double volume(const Region &r,const std::vector<V> &p,bool cap,double orientation) {
+double volume(const Region &r,const std::vector<V> &p,bool cap,double orientation,WeightPartMesh *inspection=nullptr,size_t *cap_count=nullptr,size_t *conflicts=nullptr) {
   Sum sum;for(const auto &t:r.triangles) sum.add(dot(p[t[0]],cross(p[t[1]],p[t[2]])));
   if(cap) {const auto center=centroid(r.vertices,p);for(const auto &b:r.boundaries) {
     if(b.vertices.size()<3||b.edges.size()<3) continue;
     const auto c=centroid(b.vertices,p);auto out=c-center;if(dot(out,out)<1e-18) out={0,0,1};
-    for(const auto &[a,d]:b.edges) {const double v=dot(c,cross(p[a],p[d]));sum.add((dot(cross(p[a]-c,p[d]-c),out)>=0?1:-1)*orientation*v);}
+    for(const auto &[a,d]:b.edges) {
+      const double v=dot(c,cross(p[a],p[d])),sign=(dot(cross(p[a]-c,p[d]-c),out)>=0?1:-1)*orientation;sum.add(sign*v);
+      if(cap_count)++*cap_count;if(conflicts&&sign>0)++*conflicts;
+      if(inspection){auto vec=[](V v){return ir::Vec3{float(v.x),float(v.y),float(v.z)};};inspection->caps.push_back({vec(c),vec(p[sign>0?a:d]),vec(p[sign>0?d:a])});}
+    }
   }}
   return std::abs(sum.value/6.)*1000; // m³ -> L
 }
 }
-struct WeightTopology::Data {size_t vertices=0;Region whole;std::vector<Region> parts;};
+struct WeightTopology::Data {size_t vertices=0;Region whole;std::vector<Region> parts;std::vector<std::string> groups;};
 WeightTopology::WeightTopology(const ir::Mesh &mesh) {
-  auto d=std::make_shared<Data>();d->vertices=mesh.positions.size();d->whole=region(mesh,"全身");
+  auto d=std::make_shared<Data>();d->vertices=mesh.positions.size();d->whole=region(mesh,"全身");d->groups=mesh.polygon_groups;
   { // 对称肢体固定取一侧，不叠加或平均两侧重量。
     const std::string prefix="l";
     auto names=[&](std::initializer_list<const char *> list){std::set<std::string> r;for(auto n:list)r.insert(prefix+n);return r;};
@@ -81,7 +89,7 @@ WeightTopology::WeightTopology(const ir::Mesh &mesh) {
   }
   data_=std::move(d);
 }
-WeightResult WeightTopology::measure(const std::vector<ir::Vec3> &positions,const ir::Transform &world,bool character,double density) const {
+WeightResult WeightTopology::measure(const std::vector<ir::Vec3> &positions,const ir::Transform &world,bool character,double density,bool inspect) const {
   if(positions.empty()||positions.size()!=data_->vertices||data_->whole.triangles.empty()) throw std::runtime_error("对象没有可测量的面片网格");
   if(!std::isfinite(density)||density<0) throw std::runtime_error("密度必须为非负有限值");
   std::vector<V> p;V lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY};const auto &m=world.value;
@@ -94,8 +102,15 @@ WeightResult WeightTopology::measure(const std::vector<ir::Vec3> &positions,cons
   double min_height=INFINITY,max_height=-INFINITY;for(auto &v:p){v=v-center;const auto h=dot(v,up);min_height=std::min(min_height,h);max_height=std::max(max_height,h);}
   WeightResult result;result.height_cm=(max_height-min_height)*100;result.liters=volume(data_->whole,p,false,1);result.boundary_edges=data_->whole.boundary_edges;result.nonmanifold_edges=data_->whole.nonmanifold;
   if(character){const auto c=calibrate_weight(result.liters,result.height_cm);result.kg=c.kg;result.coefficient=c.kg_per_liter;result.branch=c.branch;
+    std::shared_ptr<WeightInspection> inspection;
+    if(inspect){inspection=std::make_shared<WeightInspection>();inspection->faces=data_->whole.faces;inspection->groups=data_->groups;for(auto v:p)inspection->positions.push_back({float(v.x),float(v.y),float(v.z)});}
     const double determinant=double(m[0])*(double(m[5])*m[10]-double(m[6])*m[9])-double(m[1])*(double(m[4])*m[10]-double(m[6])*m[8])+double(m[2])*(double(m[4])*m[9]-double(m[5])*m[8]);
-    for(const auto &r:data_->parts) {const double liters=volume(r,p,true,determinant<0?-1:1);result.parts.push_back({r.label,liters,liters*result.coefficient,r.triangles.size(),r.boundary_edges,r.nonmanifold});}
+    for(const auto &r:data_->parts) {
+      WeightPartMesh *part=nullptr;if(inspection){part=&inspection->parts.emplace_back();part->faces=r.source_faces;for(const auto &loop:r.boundaries)for(const auto &[a,b]:loop.edges)part->boundary.push_back({a,b});}
+      size_t caps=0,conflicts=0;const double liters=volume(r,p,true,determinant<0?-1:1,part,&caps,&conflicts);
+      result.parts.push_back({r.label,liters,liters*result.coefficient,r.triangles.size(),r.boundary_edges,r.nonmanifold,r.polygons,caps,conflicts});
+    }
+    result.inspection=std::move(inspection);
   }else{result.coefficient=density/1000;result.kg=result.liters*result.coefficient;}
   if(!std::isfinite(result.kg)) throw std::runtime_error("重量超出计算范围");
   if(result.boundary_edges||result.nonmanifold_edges) result.notes.push_back("网格存在开口或非流形边，重量仅供粗略参考");

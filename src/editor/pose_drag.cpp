@@ -26,9 +26,17 @@ void PoseDrag::begin(const runtime::Skin &skeleton,const ir::Mesh &mesh,const st
   proxy.positions=runtime::deform(proxy_skin_,effective,source_);active=true;result={};
 }
 bool PoseDrag::update(runtime::PosePointer pointer) {
-  if(!active||pointer.revision==pointer_revision_||!pointer.moved) return false;pointer_revision_=pointer.revision;moved=true;
+  if(!active||pointer.cancelled||pointer.serial!=press.serial||pointer.revision==pointer_revision_||(!pointer.moved&&!pointer.depth_steps&&!moved)) return false;
   const auto m=camera_.matrix();const float dx=(pointer.x-press.start_x)*pixel_scale_,dy=-(pointer.y-press.start_y)*pixel_scale_;
-  goal.position=inverse_.point({start_.x+m[0]*dx+m[1]*dy,start_.y+m[4]*dx+m[5]*dy,start_.z+m[8]*dx+m[9]*dy});
+  ir::Vec3 point={start_.x+m[0]*dx+m[1]*dy,start_.y+m[4]*dx+m[5]*dy,start_.z+m[8]*dx+m[9]*dy};
+  if(pointer.depth_steps) {
+    // 固定按下时的相机和目标，累计每格约 2% 的距离变化，避免对求解结果反复缩放。
+    // 沿当前屏幕射线拉近/推远，同时缩放横纵偏移，调节深度时屏幕位置不跳动。
+    const double ratio=std::exp(-.02*pointer.depth_steps);if(!std::isfinite(ratio)||ratio<=0) return false;
+    point={float(m[3]+(double(point.x)-m[3])*ratio),float(m[7]+(double(point.y)-m[7])*ratio),float(m[11]+(double(point.z)-m[11])*ratio)};
+    if(!std::isfinite(point.x)||!std::isfinite(point.y)||!std::isfinite(point.z))return false;
+  }
+  goal.position=inverse_.point(point);pointer_revision_=pointer.revision;moved=true;
   auto goals=pins_;goals.insert(goals.begin(),goal);result=runtime::solve_ik(solver_,solved_,chain_,goals,24);
   proxy.positions=runtime::deform(proxy_skin_,solved_,source_);bones.clear();
   const auto matrices=runtime::joint_transforms(solver_,solved_);
