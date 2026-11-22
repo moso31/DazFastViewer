@@ -29,7 +29,7 @@ ir::Vec3 direction(const ir::Transform &m,ir::Vec3 v) {const auto &a=m.value;ret
 float box_distance(const ir::Bounds &b,ir::Vec3 p) {
   const auto q=sub(p,{std::clamp(p.x,b.minimum.x,b.maximum.x),std::clamp(p.y,b.minimum.y,b.maximum.y),std::clamp(p.z,b.minimum.z,b.maximum.z)});return dot(q,q);
 }
-// 最近点由平面内投影及三个边界线段共同竞争，退化三角形仍有定义。
+}
 ir::Vec3 closest_barycentric(ir::Vec3 p,ir::Vec3 a,ir::Vec3 b,ir::Vec3 c) {
   const auto ab=sub(b,a),ac=sub(c,a),ap=sub(p,a);const double aa=dot(ab,ab),bb=dot(ac,ac),abac=dot(ab,ac),u=dot(ap,ab),v=dot(ap,ac),det=aa*bb-abac*abac;
   if(det>1e-12*aa*bb) {const double y=(bb*u-abac*v)/det,z=(aa*v-abac*u)/det;if(y>=0&&z>=0&&y+z<=1) return {float(1-y-z),float(y),float(z)};}
@@ -39,6 +39,7 @@ ir::Vec3 closest_barycentric(ir::Vec3 p,ir::Vec3 a,ir::Vec3 b,ir::Vec3 c) {
     const auto d=sub(p,add(vertices[i],mul(edge,t)));const float distance=dot(d,d);if(distance<best) {best=distance;result=add(mul(basis[i],1-t),mul(basis[j],t));}}
   return result;
 }
+namespace {
 class SurfaceIndex {
   struct Branch {ir::Bounds bounds;size_t begin=0,end=0;int left=-1,right=-1;};
   const ir::Mesh &mesh_;std::vector<size_t> triangles_;std::vector<Branch> branches_;

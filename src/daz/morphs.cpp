@@ -1,5 +1,6 @@
 #include "daz/morphs.h"
 #include "daz/documents.h"
+#include "daz/male_baby.h"
 #include <mutex>
 #include "diagnostics/load_profile.h"
 #include <algorithm>
@@ -123,6 +124,7 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
   const auto &native=context.native;const auto &overrides=context.overrides;
   struct CachedTarget {runtime::Target target;FormulaSource formulas;J report;};
   std::map<std::string,CachedTarget> cached_targets;
+  std::optional<MaleBabyAsset> male_baby;
   for(const auto object_index:objects) {
     const auto &object=loaded.objects[object_index];
     diagnostics::Scope object_scope(diagnostics::active?object.id:std::string{});
@@ -171,6 +173,8 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
       out.targets.push_back(std::move(target));out.formulas.emplace_back();continue;
     }
     auto target_key=key(object.geometry_file)+"#"+object.geometry_id;
+    const bool transfer_baby=target.character&&runtime::growth_male(target);
+    if(transfer_baby)target_key+="\ng8m-baby";
     // 来源节点证明属于本次实例；同几何的其他实例不能复用未经确认的节点 Morph。
     for(const auto &source:object.geometry_sources) if(!source.node.empty()) target_key+='\n'+key(source.file)+"#"+source.id+"?node="+source.node;
     // 内嵌定义的 parent 是资产几何，实际归属由 scene.modifiers 的实例 parent 决定。
@@ -487,6 +491,14 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
         {"source_vertex_count",m.source_vertex_count},{"source_offset_count",m.source_offset_count},{"geometry_validation",m.geometry_validation},{"repaired_references",m.repaired_references},
         {"unsupported",m.unsupported},{"visible",m.visible},{"auto_follow",m.auto_follow},{"initial",m.initial},{"min",m.minimum},{"max",m.maximum},
         {"dependency_count",dependencies[i].size()},{"node_dependencies",nodes},{"parameter_dependencies",parameters},{"unresolved_dependencies",unresolved}});
+    }
+    if(transfer_baby){
+      try {
+        if(!male_baby)male_baby=load_male_baby(roots);
+        append_male_baby(*male_baby,mesh,target,formula_source,items);
+      }catch(const std::exception &e){
+        out.report["diagnostics"].push_back({{"target",target.id},{"feature","g8m_baby"},{"reason",e.what()}});
+      }
     }
     J target_report={{"id",target.id},{"label",target.label},{"compatible_assets",allowed.size()}};
     target_report["scene_modifier_overrides"]=std::move(scene_overrides);

@@ -132,7 +132,11 @@
       if(!check(fatness&&fatness->isVisible()==character&&fatness->value()==snapshot_.values[extension_prop_].extension.fatness,"肥胖控件未正确恢复或显示"))return;
       const bool male=runtime::growth_male(document_->catalog.targets.at(size_t(extension_prop_)));
       auto *baby=extension_panel_->findChild<QCheckBox *>("GrowthBabyEnabled");
-      if(male&&!check(baby&&!baby->isEnabled()&&!baby->isChecked()&&baby->text().contains("G8M")&&!extension_panel_->findChild<QWidget *>("GrowthBabyDetails")->isVisible(),"男性面板刷新后丢失婴儿期限制"))return;
+      if(male){
+        const bool available=runtime::growth_baby_morph(document_->catalog.targets.at(size_t(extension_prop_)))!=nullptr;
+        const bool checked=available&&snapshot_.values[extension_prop_].extension.baby_enabled;
+        if(!check(baby&&baby->isEnabled()==available&&baby->isChecked()==checked&&extension_panel_->findChild<QWidget *>("GrowthBabyDetails")->isVisible()==checked,"男性面板与当前婴儿形态或衰减开关不一致"))return;
+      }
       if(character){
         if(test_stage_!=1)return;
         ++test_stage_;

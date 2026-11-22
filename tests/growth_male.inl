@@ -4,6 +4,31 @@ static void growth_male_checks(){
   male.auto_fit_base="/Genesis 8.1/Male";require(growth_male(male),"G8.1M 未识别");
   Target female;female.auto_fit_base="/Genesis 8/Female";female.label="Genesis 8 Male";
   require(!growth_male(female),"显示名改变了生长配方");
+  {
+    auto d=growth_document(true);auto &target=d.catalog.targets[0];auto &graph=d.formulas.graphs[0];
+    Morph m;m.channel_id="Genesis 8 Baby";m.label="Genesis 8 Baby (G8M)";m.id=std::string(male_baby_prefix)+m.channel_id;m.evaluable=true;
+    const auto index=target.morphs.size();target.morphs.push_back(m);
+    Channel c;c.binding.index=uint32_t(index);graph.morph_channels.push_back(int(graph.channels.size()));graph.channels.push_back(c);graph.prepare();
+    auto s=editor::initial_snapshot(d);auto next=s.values[0].extension;next.kind=ExtensionKind::growth;next.age=3.5;next.baby_enabled=true;next.curve.enabled=true;
+    require(editor::edit_growth(d,s,0,next).empty(),"男性 Baby 未参与正常生长编辑");
+    near(s.values[0].morphs[index],.3,1e-6,"男性 Baby 默认半程权重不正确");
+    const auto pos=std::find_if(target.morphs.begin(),target.morphs.end(),[](const auto &p){return p.label=="Youth Morph";})-target.morphs.begin();
+    near(s.values[0].morphs[pos],.8*.7,1e-6,"男性年龄配方未按剩余权重混合");
+    next.baby_blend=false;editor::edit_growth(d,s,0,next);near(s.values[0].morphs[pos],.8,1e-6,"关闭混合后未叠加完整男性配方");
+    next.baby_blend=true;editor::edit_growth(d,s,0,next);auto disk=editor::snapshot_json(d,s);
+    auto reopened=editor::initial_snapshot(d);editor::apply_snapshot_json(d,reopened,disk);require(s.values==reopened.values,"男性 Baby 保存重开丢失设置");
+    next.baby_enabled=false;editor::edit_growth(d,s,0,next);
+    require(s.values[0].morphs[index]==0&&s.values[0].extension.baby_scale_isolated,"复用编辑草稿关闭 Baby 后仍残留权重或丢失隔离状态");
+    auto legacy=disk;auto &old=legacy["objects"][target.id];old["morphs"].erase(m.id);old["extension"].erase("male_baby_version");
+    editor::apply_snapshot_json(d,reopened,legacy);require(!reopened.values[0].extension.baby_enabled&&!reopened.values[0].extension.baby_scale_isolated&&reopened.values[0].morphs[index]==0,"旧男性存档的无效标志意外开启 Baby");
+    auto absent=growth_document(true);auto restored=editor::initial_snapshot(absent);J warnings;
+    editor::apply_snapshot_json(absent,restored,disk,&warnings);
+    require(!restored.values[0].extension.baby_enabled&&!warnings.empty()&&!restored.values[0].unlimited_morphs.contains(m.id),"卸载移植依赖后未恢复常规男性生长");
+    near(restored.values[0].morphs[pos],.8,1e-6,"缺失资产时残留婴儿期衰减");
+    auto &v=restored.values[0];v.extension.baby_enabled=true;
+    require(apply_growth(absent.catalog.targets[0],v)==std::vector<std::string>{"Genesis 8 Baby (G8M)"},"缺少男性 Baby 时未报告驱动");
+    near(v.morphs[pos],.8,1e-6,"缺少男性 Baby 时仍压低其他形变");
+  }
   auto get=[](const auto &values,const char *name){for(const auto &v:values)if(v.label==name)return v.value;throw std::runtime_error("缺少男性生长测试通道");};
   for(double age:{0.,3.,8.,10.5,12.5,18.,50.}){
     const auto mid=growth_values(male,age,.5,.5),frame=growth_values(male,age,1,.5),fat=growth_values(male,age,.5,1);
@@ -90,6 +115,86 @@ static void growth_male_checks(){
   sn.age+=1;editor::edit_growth(small,ss,0,sn);check_scale(growth_curve_scale(sn.curve,3)+sn.sensitivity);
   auto restored=editor::initial_snapshot(small);editor::apply_snapshot_json(small,restored,editor::snapshot_json(small,ss));require(restored.values==ss.values,"男性缩放隔离保存重开丢失");
   runtime.evaluate(authored.values,authored.poses);near(runtime.effective_poses()[0][0].general_scale*.061,.061-.0445,1e-6,"撤销男性生长后根缩放公式未恢复");
+}
+
+static void real_male_baby(const fs::path &file,const fs::path &output){
+  std::cout.setf(std::ios::unitbuf);std::cout<<"Loading male Baby reference scene\n";
+  auto d=load(fs::absolute(file));const auto original=editor::initial_snapshot(d);auto saved=original;
+  auto scene=d.loaded.scene;runtime::DeformationRuntime runtime(scene,d.catalog.targets,d.skeletons.skins,d.formulas.graphs);
+  J report=J::array();
+  for(size_t t=0;t<d.catalog.targets.size();++t){
+    const auto &target=d.catalog.targets[t];if(!runtime::growth_male(target)||!editor::growth_character(d,t))continue;
+    const auto *baby=runtime::growth_baby_morph(target);
+    if(!baby){
+      for(const auto &diag:d.catalog.report["diagnostics"])if(diag.value("feature","")=="g8m_baby")std::cerr<<diag.dump()<<'\n';
+      for(const auto &m:target.morphs)if(m.id.starts_with(runtime::male_baby_prefix)&&(!m.unsupported.empty()||!m.limitation.empty()))std::cerr<<m.label<<" "<<m.unsupported<<" "<<m.limitation<<'\n';
+      throw std::runtime_error("真实男性角色缺少完整婴儿形态："+target.label);
+    }
+    std::cout<<"Checking "<<target.label<<'\n';
+    auto channel=[&](std::string_view id){
+      const auto i=std::find_if(target.morphs.begin(),target.morphs.end(),[&](const auto &m){return m.channel_id==id&&m.alias_morph<0&&m.evaluable;});
+      require(i!=target.morphs.end(),"未找到预期的男性 Baby 通道");return size_t(i-target.morphs.begin());
+    };
+    const auto &graph=d.formulas.graphs[t];const size_t skin=size_t(graph.skin);
+    const auto &rig=d.skeletons.skins[skin];const auto mesh=scene.instances[target.instance].mesh;
+    auto joint=[&](const std::string &id){auto it=std::find_if(rig.joints.begin(),rig.joints.end(),[&](const auto &j){return j.id==id;});require(it!=rig.joints.end(),"缺少测试骨骼");return size_t(it-rig.joints.begin());};
+    const auto shape=channel("G8Baby_Shape"),elbow=channel("G8BABY_FrArmBend_135_JCM_L"),knee=channel("G8BABY_ShinBend_130_JCM_L");
+    const auto blink=channel("ECTRLEyesClosedL"),eye=channel("G8BABY_EyesClosed_ADJ_L");
+    const auto forearm=joint("lForeArm"),shin=joint("lShin");
+    const auto &shape_morph=target.morphs[shape];
+    require(shape_morph.offset_count()==scene.meshes[mesh].positions.size()&&shape_morph.formula_count>=1134,"主形态顶点或骨架公式不完整");
+    require(std::count_if(target.morphs.begin(),target.morphs.end(),[](const auto &m){return m.id.starts_with(runtime::male_baby_prefix)&&m.evaluable;})==27,"Baby 移植通道不完整");
+    require(runtime::growth_baby_scale_formulas(target,graph).size()==1,"未唯一识别男性 Baby 根缩放");
+    auto s=original;auto next=s.values[t].extension;next.kind=runtime::ExtensionKind::growth;next.age=0;next.curve.enabled=true;
+    next.baby_enabled=false;next.baby_blend=false;next.baby_strength=1;next.baby_begin=0;next.baby_end=7;
+    s.poses[skin][forearm].rotation_degrees.y=-135;s.poses[skin][shin].rotation_degrees.x=130;
+    const auto blink_control=target.auto_fit_base.find("8.1")!=std::string::npos?channel("facs_jnt_EyeBlinkLeft"):blink;
+    runtime::set_parameter(target,s.values[t],blink_control,1);
+    auto evaluate=[&]{
+      const auto missing=editor::edit_growth(d,s,t,next);require(std::find(missing.begin(),missing.end(),"Genesis 8 Baby (G8M)")==missing.end(),"求值未使用男性 Baby");
+      runtime.evaluate(s.values,s.poses);
+      for(const auto &v:scene.meshes)for(const auto &p:v.positions)require(std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z),"身体或穿戴顶点非有限");
+      for(const auto &v:runtime.effective_poses())for(const auto &p:v)require(p.general_scale>0&&std::isfinite(p.general_scale),"骨架缩放无效");
+      for(const auto &v:runtime.graft_seams())require(v.max_gap_m<1e-5,"男性婴儿形态接缝分离");
+      for(size_t k=0;k<s.values.size();++k)if(k!=t)require(s.values[k]==original.values[k],"男性婴儿形态改写其他对象输入");
+    };
+    evaluate();const auto baseline=scene.meshes[mesh].positions;const auto rest_pose=runtime.effective_poses()[skin];
+    const auto neutral=runtime.effective()[t];near(neutral[eye]+neutral[elbow]+neutral[knee],0,1e-6,"未启用时触发 Baby 修正");
+    std::vector<uint32_t> followers;std::vector<std::vector<ir::Vec3>> follower_meshes;
+    const auto host_node=target.id.substr(0,target.id.rfind('/'));
+    for(const auto &f:d.catalog.targets)if((f.conform_target=="#"+host_node||f.conform_target==host_node)&&scene.instances[f.instance].visible){
+      const auto index=scene.instances[f.instance].mesh;followers.push_back(index);follower_meshes.push_back(scene.meshes[index].positions);
+    }
+    J cases=J::array();next.baby_enabled=true;
+    for(bool blend:{false,true})for(double age:{0.,3.5,7.,12.,0.}){
+      next.age=age;next.baby_blend=blend;evaluate();
+      const auto w=runtime::growth_baby_weight(next);const auto &weights=runtime.effective()[t];
+      near(weights[shape],w,1e-6,"男性形态未按年龄衰减");
+      const auto &pose=runtime.effective_poses()[skin];
+      near(weights[elbow],std::clamp(-double(pose[forearm].rotation_degrees.y)/135*w,0.,1.),2e-5,"男性屈肘修正错误");
+      near(weights[knee],std::clamp(double(pose[shin].rotation_degrees.x)/130*w,0.,1.),2e-5,"男性屈膝修正错误");
+      near(weights[eye],std::clamp(double(weights[blink])*w,0.,1.),2e-5,"男性闭眼修正错误");
+      near(pose[0].general_scale*rig.root_general_scale*s.values[t].transform.general_scale*100,runtime::growth_curve_scale(next.curve,age),2e-4,"Baby 重复改变根缩放");
+      if(!blend&&age==0){
+        require(scene.meshes[mesh].positions!=baseline&&pose[shin].center_offset_cm!=rest_pose[shin].center_offset_cm,"男性身体或膝关节未随婴儿形态改变");
+        require(weights[elbow]>.5&&weights[knee]>.5&&weights[eye]>.5,"实际姿势未触发动作修正");
+        for(size_t k=0;k<followers.size();++k)if(!follower_meshes[k].empty())require(scene.meshes[followers[k]].positions!=follower_meshes[k],"穿戴未跟随婴儿形态");
+      }
+      const auto weight=editor::measure_object(d,s,t);require(weight.height_cm>0&&std::isfinite(weight.height_cm)&&weight.kg>0&&std::isfinite(weight.kg),"男性婴儿期测量无效");
+      cases.push_back({{"age",age},{"blend",blend},{"baby",weights[shape]},{"eye",weights[eye]},{"elbow",weights[elbow]},{"knee",weights[knee]},{"height_cm",weight.height_cm},{"kg",weight.kg}});
+    }
+    auto preview=next;preview.baby_strength=.6;editor::edit_growth(d,saved,t,preview);
+    next.baby_enabled=false;next.baby_blend=false;evaluate();require(scene.meshes[mesh].positions==baseline,"关闭男性 Baby 未恢复原网格");
+    report.push_back({{"target",target.id},{"followers",followers.size()},{"cases",std::move(cases)}});
+  }
+  require(!report.empty(),"场景没有男性角色");fs::create_directories(output);
+  const auto path=output/(file.stem().string()+"-male-baby.dufex");editor::save_scene_extension(path,d,saved);
+  auto reopened=editor::load_scene_extension(path,{"H:/g1","H:/g3","C:/Users/Public/Documents/My DAZ 3D Library","C:/Users/xatia/Documents/DAZ 3D/Studio/My Library"},2);
+  require(editor::snapshot_json(*reopened.document,reopened.snapshot)==editor::snapshot_json(d,saved),"男性 Baby 保存重开不一致");
+  auto restored_scene=reopened.document->loaded.scene;runtime::DeformationRuntime restored(restored_scene,reopened.document->catalog.targets,reopened.document->skeletons.skins,reopened.document->formulas.graphs);
+  restored.evaluate(reopened.snapshot.values,reopened.snapshot.poses);runtime.evaluate(saved.values,saved.poses);
+  for(const auto &t:d.catalog.targets)if(runtime::growth_male(t))require(scene.meshes[scene.instances[t.instance].mesh].positions==restored_scene.meshes[restored_scene.instances[t.instance].mesh].positions,"男性 Baby 重开后实际网格不同");
+  std::ofstream(output/"report.json")<<report.dump(2);std::cout<<"PASS male Baby: "<<report.size()<<" figures, pose correctives, aging, isolated scale, follow, seams and save/reopen\n";
 }
 
 static void real_growth_genitalia(const fs::path &file){

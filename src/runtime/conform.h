@@ -14,6 +14,8 @@ struct SurfaceBinding {
   uint32_t polygon=0;
   size_t triangle=SIZE_MAX;
 };
+// 返回三角面最近点的重心坐标，包含退化面和边界线段。
+ir::Vec3 closest_barycentric(ir::Vec3 point,ir::Vec3 a,ir::Vec3 b,ir::Vec3 c);
 struct ConformLink {
   uint64_t geometry_key=0;
   size_t follower=0,source=0;

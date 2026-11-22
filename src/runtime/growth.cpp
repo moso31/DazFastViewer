@@ -129,10 +129,12 @@ double growth_baby_weight(const ObjectExtension &v) {
 }
 std::vector<uint32_t> growth_baby_scale_formulas(const Target &target,const FormulaGraph &graph) {
   std::vector<uint32_t> result;
+  const bool male=growth_male(target);
   for(uint32_t f=0;f<graph.expressions.size();++f){const auto &e=graph.expressions[f];
     if(!e.enabled||e.owner>=target.morphs.size())continue;
     const auto &b=graph.channels.at(e.output).binding;
-    if(b.property==Property::general_scale&&b.index==0&&target.morphs[e.owner].label=="G8Baby_Scale")result.push_back(f);
+    const auto &owner=target.morphs[e.owner];
+    if(b.property==Property::general_scale&&b.index==0&&owner.label=="G8Baby_Scale"&&(!male||owner.id.starts_with(male_baby_prefix)))result.push_back(f);
   }
   return result;
 }
@@ -149,41 +151,52 @@ void configure_growth_formulas(FormulaRuntime &runtime,const std::vector<uint32_
   for(auto f:formulas)runtime.set_enabled(f,!value.baby_scale_isolated);
   for(auto f:male_formulas)runtime.set_enabled(f,!value.male_scale_isolated);
 }
+namespace {
+const Morph *growth_channel(const Target &target,std::string_view label){
+  // 同名控制器优先使用该实例实际引用的根通道，避免与 DUF 中的 ERC 重复叠加。
+  const Morph *found=nullptr;int best=-1;
+  for(const auto &m:target.morphs)if(m.label==label&&m.alias_morph<0){
+    const int rank=(m.scene_channel?4:0)+(m.owner.find('/')==std::string::npos?2:0);
+    if(rank>best){best=rank;found=&m;}
+  }
+  return found;
+}
+bool usable(const Morph *m){return m&&m->evaluable&&m->unsupported.empty()&&!m->locked;}
+}
+const Morph *growth_baby_morph(const Target &target){
+  if(!growth_male(target)){
+    const auto *m=growth_channel(target,"Genesis 8 Baby");return usable(m)?m:nullptr;
+  }
+  const Morph *control=nullptr;
+  for(const auto &m:target.morphs)if(m.id.starts_with(male_baby_prefix)){
+    if(!usable(&m)||!m.limitation.empty())return nullptr;
+    if(m.channel_id=="Genesis 8 Baby")control=&m;
+  }
+  return control;
+}
 std::vector<std::string> apply_growth(const Target &target,Properties &values) {
   validate_extension(values.extension);std::vector<std::string> missing;
-  auto find=[&](const std::string &label){
-    // 商业角色可能附带与原生同名的控制器。优先更新该实例实际引用的参数，
-    // 避免向另一份控制器写值，与 DUF 已保存的 ERC 重复叠加。
-    auto match=[&](const auto &m){return m.label==label&&m.alias_morph<0;};
-    auto root=[&](const auto &m){return m.owner.empty()||m.owner.find('/')==std::string::npos;};
-    auto found=target.morphs.end();int best=-1;
-    for(auto i=target.morphs.begin();i!=target.morphs.end();++i)if(match(*i)) {
-      const int rank=(i->scene_channel?4:0)+(root(*i)?2:0);if(rank>best){best=rank;found=i;}
-    }
-    return found;
-  };
-  const auto baby=find("Genesis 8 Baby");
-  auto usable=[&](const auto &m){return m!=target.morphs.end()&&m->evaluable&&m->unsupported.empty()&&!m->locked;};
+  const auto *baby=growth_baby_morph(target);
   const bool male=growth_male(target);
   if(male)values.extension.male_scale_isolated=true;
-  const bool has_baby=!male&&usable(baby);const double weight=male?0:growth_baby_weight(values.extension);
-  auto write=[&](const auto &found,double value){
+  const double weight=growth_baby_weight(values.extension);
+  auto write=[&](const Morph *found,double value){
     // 脚本写值也服从资产限位；ERC 仍由正常求值链处理。
     if(found->clamped) value=std::clamp(value,double(found->minimum),double(found->maximum));
-    set_parameter(target,values,size_t(found-target.morphs.begin()),float(value));
+    set_parameter(target,values,size_t(found-target.morphs.data()),float(value));
   };
   const double age=values.extension.curve.enabled?std::min(values.extension.age,values.extension.curve.planned_age):values.extension.age;
   for(const auto &v:growth_values(target,age,values.extension.strength,values.extension.fatness)) {
-    const auto found=find(v.label);
+    const auto *found=growth_channel(target,v.label);
     if(!usable(found)){missing.push_back(v.label);continue;}
-    write(found,v.value*(has_baby&&values.extension.baby_blend?1-weight:1));
+    write(found,v.value*(baby&&values.extension.baby_blend?1-weight:1));
     // set_parameter 会为直接编辑解除限位；子项由 ERC 驱动时必须恢复资产限位，
     // 否则 Weight > 0 会同时得到负 Thin，Weight < 0 会同时得到负 Heavy。
     if(male&&(v.label=="Heavy"||v.label=="Thin"||v.label=="Bodybuilder Size"||v.label=="Bodybuilder Details"))values.unlimited_morphs.erase(found->id);
   }
   // 未启用过的角色不接管手工 Baby；关闭已启用的衰减时清零其权重并保留缩放隔离。
-  if(has_baby&&(values.extension.baby_enabled||values.extension.baby_scale_isolated)){write(baby,weight);values.extension.baby_scale_isolated=true;}
-  else if(weight>0)missing.push_back("Genesis 8 Baby");
+  if(baby&&(values.extension.baby_enabled||values.extension.baby_scale_isolated)){write(baby,weight);values.extension.baby_scale_isolated=true;}
+  else if(weight>0)missing.push_back(male?"Genesis 8 Baby (G8M)":"Genesis 8 Baby");
   return missing;
 }
 }

@@ -119,6 +119,7 @@ void normalize_object_extensions(const Document &d,Snapshot &s){
 std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t t,runtime::ObjectExtension next,bool apply_shape,double scale_step){
   runtime::validate_extension(next);if(!growth_character(d,t))throw std::runtime_error("请选择角色本体或其骨骼");
   const auto &old=snapshot.values.at(t);
+  next.baby_scale_isolated=old.extension.baby_scale_isolated||next.baby_scale_isolated;
   next.male_scale_isolated=old.extension.male_scale_isolated||next.male_scale_isolated||(runtime::growth_male(d.catalog.targets.at(t))&&next.curve.enabled);
   auto value=old;value.extension=next;std::vector<std::string> missing;
   // 关闭曲线或编辑未启用的曲线只保存参数，避免把现有 Scale 再做一遍浮点换算。

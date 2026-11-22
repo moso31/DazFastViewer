@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace dfv::ir {struct Instance;}
@@ -34,6 +35,9 @@ double growth_baby_weight(const ObjectExtension &value);
 struct Target;
 // 由角色原生基型识别，不根据角色显示名或所安装的异性 Clone 推断。
 bool growth_male(const Target &target);
+inline constexpr std::string_view male_baby_prefix="dfv/g8m-baby#";
+struct Morph;
+const Morph *growth_baby_morph(const Target &target);
 struct Skin;
 using GenitaliaJoints=std::array<size_t,9>;
 std::optional<GenitaliaJoints> growth_genitalia_joints(const Target &host,const ir::Instance &graft,const Skin &skin);

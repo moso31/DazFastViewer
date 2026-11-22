@@ -125,6 +125,7 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
     if(!std::isfinite(v.forefoot_uniformity)||v.forefoot_uniformity<0||v.forefoot_uniformity>1)throw std::runtime_error("前掌统一权重必须在 0–100% 之间");
     if(v.follow_smoothing_iterations<0||v.torso_correction_iterations<0)throw std::runtime_error("服装跟随次数不能为负数");
     j["objects"][target.id]={{"transform",transform(v.transform)},{"visible",v.visible},{"selectable",v.selectable},{"graft_enabled",v.graft_enabled},{"local_shadow",v.local_shadow},{"forefoot_uniformity",v.forefoot_uniformity},{"disabled_deformation_regions",v.disabled_deformation_regions},{"morphs",m},{"unlimited",v.unlimited_morphs},{"ground_ratio",v.ground_alignment_ratio},{"ground_offset_cm",v.ground_alignment_offset_cm},{"ground_body_only",v.ground_alignment_body_only},{"extension",extension(v.extension)},{"favorites",favorites(v.favorites)},{"physics",runtime::physics_json(v.physics)}};
+    if(runtime::growth_male(target))j["objects"][target.id]["extension"]["male_baby_version"]=1;
     j["objects"][target.id]["follow_smoothing_iterations"]=v.follow_smoothing_iterations;j["objects"][target.id]["torso_correction_iterations"]=v.torso_correction_iterations;
   }
   for(size_t i=0;i<s.poses.size();++i){const auto &skin=d.skeletons.skins[i];runtime::validate_pose(skin,s.poses[i]);J poses=J::object();for(size_t b=0;b<skin.joints.size();++b){const auto &p=s.poses[i][b];auto v=transform(p);v["center_offset_cm"]=vec(p.center_offset_cm);v["end_offset_cm"]=vec(p.end_offset_cm);v["orientation_offset_degrees"]=vec(p.orientation_offset_degrees);poses[skin.joints[b].id]=v;}j["poses"][skin.id]=poses;}
@@ -140,6 +141,7 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
 }
 void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibility){
   J migrated=J::array();
+  std::vector<size_t> restore_growth;
   cloud::Clouds clouds;for(const auto &value:j.value("clouds",J::array())){auto v=cloud::from_json(value);const auto *base=cloud::find(d.clouds,v->id);if(!base||cloud::find(clouds,v->id)||v->config.x!=base->config.x||v->config.y!=base->config.y||v->config.height!=base->config.height||v->config.thickness!=base->config.thickness)throw std::runtime_error("体积云快照引用无效");clouds.push_back(std::move(v));}
   water::Waters waters;for(const auto &value:j.value("waters",J::array())){auto w=water::from_json(value);const auto *base=water::find(d.waters,w->id);if(!base||water::find(waters,w->id)||w->config.x!=base->config.x||w->config.y!=base->config.y||w->config.level!=base->config.level)throw std::runtime_error("水体参数快照引用无效");waters.push_back(std::move(w));}
   auto next=s;next.parameter_settings=j.value("parameter_settings",J::object()).get<runtime::ParameterSettingsState>();next.city_views=city::views_from_json(j.value("cities",J::object()));for(const auto &[id,v]:next.city_views)if(std::none_of(d.cities.begin(),d.cities.end(),[&](const auto &c){return c->id==id;}))throw std::runtime_error("城市视图引用无效");
@@ -157,8 +159,19 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
     v.selectable=o.value("selectable",true);
     v.physics=runtime::physics_object_from_json(o.value("physics",J{}));
     v.favorites=read_favorites(o.value("favorites",J{}));v.unlimited_morphs=o.at("unlimited").get<std::set<std::string>>();
+    const bool male=runtime::growth_male(target);
+    // 旧版男性可能保存了从未参与求值的 Baby 开关。
+    const bool legacy_baby=male&&!o.at("extension").contains("male_baby_version");
+    if(legacy_baby){v.extension.baby_enabled=false;v.extension.baby_scale_isolated=false;}
+    const bool unavailable=male&&!runtime::growth_baby_morph(target);
+    if(legacy_baby||unavailable){
+      for(size_t i=0;i<target.morphs.size();++i)if(target.morphs[i].id.starts_with(runtime::male_baby_prefix))v.morphs[i]=target.morphs[i].initial;
+      std::erase_if(v.unlimited_morphs,[](const auto &mid){return mid.starts_with(runtime::male_baby_prefix);});
+    }
+    bool skipped_baby=false;
     for(const auto &[mid,value]:o.at("morphs").items()){
       const double saved=value.get<double>();if(!std::isfinite(saved)||std::abs(saved)>std::numeric_limits<float>::max())throw std::runtime_error("DUFEX Morph 数值无效");
+      if(unavailable&&mid.starts_with(runtime::male_baby_prefix)){skipped_baby=true;continue;}
       auto m=std::find_if(target.morphs.begin(),target.morphs.end(),[&](const auto &m){return m.id==mid;});
       if(m==target.morphs.end()){
         if(target.excluded_scene_morphs.contains(mid)){
@@ -169,11 +182,20 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
       }
       if(runtime::legacy_extension_channel(m->label))continue;
       v.morphs[size_t(m-target.morphs.begin())]=float(saved);
-    }runtime::sync_aliases(target,v);
+    }
+    if(unavailable){
+      const bool blended=v.extension.kind==runtime::ExtensionKind::growth&&v.extension.baby_blend&&runtime::growth_baby_weight(v.extension)>0;
+      if(v.extension.baby_enabled||skipped_baby)migrated.push_back({{"code","g8m_baby_unavailable"},{"target",id},{"id",id},{"message","缺少男性 Baby 移植所需的资产，已恢复常规生长形态"}});
+      v.extension.baby_enabled=false;
+      if(blended)restore_growth.push_back(t);
+    }
+    runtime::sync_aliases(target,v);
   }
   for(const auto &[id,poses]:j.at("poses").items()){const auto it=std::find_if(d.skeletons.skins.begin(),d.skeletons.skins.end(),[&](const auto &v){return v.id==id;});if(it==d.skeletons.skins.end())throw std::runtime_error("DUFEX 骨架不存在："+id);auto &out=next.poses.at(size_t(it-d.skeletons.skins.begin()));
     for(const auto &[bone,p]:poses.items()){auto b=std::find_if(it->joints.begin(),it->joints.end(),[&](const auto &v){return v.id==bone;});if(b==it->joints.end())throw std::runtime_error("DUFEX 骨骼不存在："+bone);auto &v=out.at(size_t(b-it->joints.begin()));read_transform(v,p);v.center_offset_cm=vector(p.at("center_offset_cm"));v.end_offset_cm=vector(p.at("end_offset_cm"));v.orientation_offset_degrees=vector(p.at("orientation_offset_degrees"));}runtime::validate_pose(*it,out);
   }
+  // 骨骼输入全部恢复后再补偿配方的根缩放，与正常生长编辑使用相同的实际 Scale。
+  for(auto t:restore_growth)edit_growth(d,next,t,next.values[t].extension);
   next.options=ir::options_from_json(j.at("options"));next.subdivision_levels=j.at("subdivision").get<std::map<std::string,int>>();for(const auto &[id,l]:next.subdivision_levels)if(l<0||l>6)throw std::runtime_error("DUFEX 细分等级无效");
   next.lights.clear();std::set<std::string> ids;for(const auto &l:j.at("lights")){ir::AreaLight v;v.id=l.at("id");if(!ids.insert(v.id).second)throw std::runtime_error("DUFEX 灯光身份重复");v.transform.value=l.at("transform").get<std::array<float,12>>();for(auto x:v.transform.value)if(!std::isfinite(x))throw std::runtime_error("DUFEX 灯光变换无效");v.power=vector(l.at("power"));v.width=l.at("width");v.height=l.at("height");v.angle=l.at("angle");const int kind=l.at("kind");if(kind<0||kind>3||!std::isfinite(v.width)||v.width<=0||!std::isfinite(v.height)||v.height<=0||!std::isfinite(v.angle))throw std::runtime_error("DUFEX 灯光参数无效");v.kind=ir::LightKind(kind);next.lights.push_back(v);}
   next.pose_pins.clear();for(const auto &p:j.value("pins",J::array())){auto skin=std::find_if(d.skeletons.skins.begin(),d.skeletons.skins.end(),[&](const auto &v){return v.id==p.at("skin").get<std::string>();});if(skin==d.skeletons.skins.end())throw std::runtime_error("固定关节的角色不存在");auto joint=std::find_if(skin->joints.begin(),skin->joints.end(),[&](const auto &v){return v.id==p.at("joint").get<std::string>();});if(joint==skin->joints.end())throw std::runtime_error("固定关节不存在");runtime::PosePin pin;pin.skin=int(skin-d.skeletons.skins.begin());pin.joint=int(joint-skin->joints.begin());pin.world=vector(p.at("world"));pin.position=p.at("position");pin.angle=p.at("angle");pin.world_orientation.value=p.at("orientation").get<std::array<float,12>>();for(auto v:pin.world_orientation.value)if(!std::isfinite(v))throw std::runtime_error("固定角度无效");next.pose_pins.push_back(pin);}

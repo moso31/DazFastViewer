@@ -96,7 +96,7 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   baby_end_->setToolTip(QStringLiteral("此年龄及以上，Genesis 8 Baby = 0。可尝试 3、5 或 7 岁；区间内线性衰减。"));
   auto *baby_form=new QFormLayout;baby_form->setContentsMargins(0,0,0,0);baby_form->addRow(QStringLiteral("起始强度"),baby_strength_);baby_form->addRow(QStringLiteral("衰减起始年龄"),baby_begin_);baby_form->addRow(QStringLiteral("衰减结束年龄"),baby_end_);baby_layout->addLayout(baby_form);
   baby_blend_=parameter_widgets::checkbox(QStringLiteral("与原生长参数混合（lerp）"),"GrowthBabyBlend");baby_layout->addWidget(baby_blend_);
-  baby_blend_->setToolTip(QStringLiteral("开启：Baby 越强，原 19 项生长形变越弱；关闭：叠加两套形变。Baby 的固定减 Scale 由生长缩放接管。"));
+  baby_blend_->setToolTip(QStringLiteral("勾选后，Baby 越强，当前角色的其他生长形变越弱。取消勾选可叠加两套形变。整体大小由生长缩放控制。"));
   connect(baby_begin_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.baby_begin=v;notify(true);});
   connect(baby_end_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.baby_end=v;notify(true);});
   connect(baby_strength_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.baby_strength=v;notify(true);});
@@ -129,7 +129,9 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   });
   connect(details_,&QToolButton::toggled,this,[this](bool on){parts_scroll_->setVisible(on);inspect_->setVisible(on);details_->setArrowType(on?Qt::DownArrow:Qt::RightArrow);});parameter_widgets::decorate(this,"extension/");hide();
 }
-void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection,bool male){
+void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection,const runtime::Target *target){
+  const bool male=target&&runtime::growth_male(*target);
+  const bool baby_available=!male||runtime::growth_baby_morph(*target);
   const bool reset=selection||v.kind!=value_.kind;value_=v;
   if(reset){has_result_=false;measurement_pending_=true;measured_={};inspect_->setEnabled(false);summary_->setText(QStringLiteral("等待测量…"));summary_->setToolTip({});status_->clear();status_->hide();parts_->clear();details_->setChecked(false);}
   setVisible(v.kind!=runtime::ExtensionKind::none);if(v.kind==runtime::ExtensionKind::none)return;
@@ -137,9 +139,10 @@ void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection,bool 
   for(const auto &[s,x]:std::vector<std::pair<QDoubleSpinBox *,double>>{{age_,v.age},{step_,v.age_step},{sense_,v.sensitivity},{strength_,v.strength},{fatness_,v.fatness},{density_,v.density},{multiplier_,v.scale_multiplier},{baby_begin_,v.baby_begin},{baby_end_,v.baby_end},{baby_strength_,v.baby_strength}}){QSignalBlocker block(s);s->setValue(x);}
   strength_->setToolTip(male?QStringLiteral("G8M：用 Stocky、Lithe 控制全身体架，Bodybuilder 补充肌肉，并调整肩胸和手脚比例。0.5 为中性，0 偏纤细，1 偏壮；肌肉随年龄逐步加入。"):
     QStringLiteral("控制骨架宽度与手脚比例；0.5 为原生长表中档，变化仍遵循年龄曲线。"));
-  baby_enabled_->setEnabled(!male);baby_enabled_->setChecked(!male&&v.baby_enabled);baby_details_->setVisible(!male&&v.baby_enabled);baby_blend_->setChecked(v.baby_blend);
-  baby_enabled_->setText(male?QStringLiteral("婴儿期衰减（G8M 暂不支持）"):QStringLiteral("启用婴儿期衰减"));
-  baby_enabled_->setToolTip(male?QStringLiteral("G8M 使用男性年龄形变和生长曲线，不应用 Genesis 8 Baby 或婴儿期混合。"):
+  baby_enabled_->setEnabled(baby_available);baby_enabled_->setChecked(baby_available&&v.baby_enabled);baby_details_->setVisible(baby_available&&v.baby_enabled);baby_blend_->setChecked(v.baby_blend);
+  baby_enabled_->setText(baby_available?QStringLiteral("启用婴儿期衰减"):QStringLiteral("婴儿期衰减（缺少可用的 G8M 婴儿形态）"));
+  baby_enabled_->setToolTip(!baby_available?QStringLiteral("请检查内容库中的 Sixus1 Genesis 8 Baby、Genesis 8 男女基础资产及其 Clone 和表情通道。"):
+    male?QStringLiteral("使用从本机 Sixus1 Baby 转换到男性骨架的形体和姿势修正，按年龄衰减。"):
     QStringLiteral("启用后按年龄应用 Baby 并显示衰减参数；关闭后恢复原生长形变，保留衰减设置。"));
   curve_enabled_->setChecked(v.curve.enabled);sense_->setEnabled(!v.curve.enabled);
   findChild<QPushButton *>("GrowthScaleDown")->setEnabled(!v.curve.enabled);findChild<QPushButton *>("GrowthScaleUp")->setEnabled(!v.curve.enabled);

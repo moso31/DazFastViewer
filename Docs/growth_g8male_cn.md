@@ -67,7 +67,7 @@ Stocky 的安装资产默认范围为 0～1，test7 的负值来自场景解除�
 
 ## 当前配方与缺失能力
 
-按 `Target::auto_fit_base` 的 `/Genesis 8/Male` 或 `/Genesis 8.1/Male` 选择男性配方，不依据角色名字，也不根据安装的异性 Clone 判断。G8.1M 共用此分支，真实资产验收先以 test7 的 G8M 为准。
+按 `Target::auto_fit_base` 的 `/Genesis 8/Male` 或 `/Genesis 8.1/Male` 选择男性配方。常规体态以 test7 和 17b 的 G8M 为参照，婴儿形态另覆盖原生 G8.1M。
 
 | 调节用途 | G8M 实现 | 支持边界 |
 | --- | --- | --- |
@@ -80,11 +80,11 @@ Stocky 的安装资产默认范围为 0～1，test7 的负值来自场景解除�
 | 局部丰满度 | Glutes Size、Portly | Portly 承接 BGM 的年龄与肥胖权重，以男性腰腹体积补充缺失的软组织表现 |
 | 女性专属形变 | 不写入 Breasts Size、Voluptuous、BGM Big Girl Pear Shape | 不作为男性运行时的缺失错误报告 |
 | 整组脚趾长度 | 暂不驱动 All Toes Length | 本机 G8M 标准 Body 资产没有对应控制器，保留已有脚趾形态 |
-| 婴儿期衰减 | 暂不支持 | 面板禁用此开关并解释原因；旧存档即使保留开启标记，也不衰减男性其他形变 |
+| 婴儿期衰减 | Sixus1 Genesis 8 Baby 的男性移植形态 | 在内容库找到完整的 Baby、男女基型和双向 Clone，并绑定到当前骨架后，面板开放衰减开关 |
 
 令 `m = clamp((年龄 - 8) / 8, 0, 1)`，`f = 0.35 + 0.65m`。Stocky 为 `max(0, 体格 - 0.5) × f`，Lithe 为 `max(0, 0.5 - 体格) × 2f`，Bodybuilder 为 `max(0, 体格 - 0.5) × m`。幼年仍可调整骨架，成年肌肉只在 8～16 岁渐入。
 
-肩胸宽度使用原 `GHD Width` 表值减去 `0.25m`，再分别乘以 0.3、0.2。Youth Head Proportion 等于非负 Youth Morph，Narrow 为其 0.625 倍，Adjust 为其 0.25 倍；1～6 岁对应 0.8／0.5／0.2，随后逐年减小，14 岁归零。0～1 岁沿用 1 岁形态，仍不提供 Baby。
+肩胸宽度使用原 `GHD Width` 表值减去 `0.25m`，再分别乘以 0.3、0.2。Youth Head Proportion 等于非负 Youth Morph，Narrow 为其 0.625 倍，Adjust 为其 0.25 倍。1～6 岁对应 0.8／0.5／0.2，随后逐年减小，14 岁归零。0～1 岁的常规配方沿用 1 岁形态，启用婴儿期后可叠加或混合 Baby。
 
 幼年 Head Propagating Scale 使用原表 30% 的缩头修正，并在 8～16 岁过渡到成年配方，保留 Growing Up 的头身比例变化；成年值仍随体格由 -0.05 变化到 0.05。
 
@@ -94,7 +94,15 @@ Heavy、Thin、Bodybuilder Size、Bodybuilder Details 每次清零的是**直接
 
 ## 生长曲线和存档
 
-“使用生长曲线”继续按当前年龄计算绝对 Scale，并补偿男性 Morph 的根缩放 ERC。规划年龄之后固定最终缩放与年龄形态，调整体格或肥胖仍然生效。0～1 岁可以计算曲线缩放，但没有 Baby 专用形体，不能视为完整婴儿适配。
+“使用生长曲线”按当前年龄计算绝对 Scale，并补偿男性 Morph 的根缩放 ERC。规划年龄之后固定最终缩放与年龄形态，调整体格或肥胖仍然生效。
+
+### 男性婴儿形态
+
+选中 G8M 或 G8.1M 角色，在生长面板勾选“启用婴儿期衰减”。默认起始强度为 0.6，从 0 岁线性衰减到 7 岁。勾选“与原生长参数混合”时，男性常规生长形变乘以剩余权重。取消勾选时，两套形变叠加。Baby 自带的整体缩小由生长模块接管，仍可单独设置曲线或每年增长。
+
+打开角色时，程序从配置的内容库读取 Sixus1 的 Genesis 8 Baby 和 Genesis 8 男女基础角色的异性 Clone。两套 Clone 和材质区域共同确定对应顶点，其余区域在对应的三角面内插值。生成的男性形态使用男性顶点编号，关节中心、末端和朝向以男性静止骨架为起点。随包的闭眼和关节弯曲修正从当前男性角色的表情或姿势通道取值，按 Baby 权重混入。转换在内存中完成。
+
+DUFEX 保存每个角色的衰减设置和形态权重。以前版本保存的男性开关按当时的关闭状态恢复。如果重开时内容库缺少移植资产，程序在兼容性记录中提示，并恢复常规男性生长形态。
 
 男性首次应用生长形态或启用曲线后，单独隔离 Youth Morph 对根节点的 `scale/general` 公式。该公式按 `-0.445 × Youth Morph` 扣减原始 Scale；例如 17b 中一名 Lee 的原始 Scale 只有 6.1%，幼年值会将它减成负数，无法再靠外层倍率补偿。隔离仅针对整体缩放，保留顶点和局部骨骼修正，整体尺寸由生长模块控制；关闭曲线后仍保留隔离，继续支持原有按年增长方式。
 
@@ -105,7 +113,7 @@ Heavy、Thin、Bodybuilder Size、Bodybuilder Details 每次清零的是**直接
 ## 实施和验收
 
 1. 在运行时增加男性配方和基型识别，保留女性算法入口及旧表。
-2. 将正式编辑与待提交参数清理接到同一配方；在面板提示男性体格含义和婴儿期限制。
+2. 将正式编辑与待提交参数清理接到同一配方，在面板显示男性体格含义和婴儿形态可用性。
 3. 验证男女识别、女性值不变、两个轴独立、超范围输入、资产锁定、往返编辑和规划年龄边界；增加旧身体输入清理、Heavy／Thin 正负向 ERC、6.1% 小缩放、曲线关闭、撤销及旧存档兼容检查。
 4. 使用 test7 和 17b 各两名男性检查实际网格、体积、骨骼缩放、GeoGraft 接缝及其他对象隔离；覆盖规划年龄 8、18、25 岁的曲线及 DUFEX 保存重开。导出标准站姿网格对照，单看 Morph 写值不算验收。
 5. 用真实 Qt 事件回归点击后滚轮调参、外层滚动、原生箭头及男女面板切换；按项目脚本构建 Release 并核对部署清单。
@@ -115,6 +123,7 @@ Heavy、Thin、Bodybuilder Size、Bodybuilder Details 每次清零的是**直接
 ```powershell
 build/vs2022/bin/Release/GrowthWeightTest.exe H:/G1/Scenes/test7.duf --male artifacts/g8male-v2/test7
 build/vs2022/bin/Release/GrowthWeightTest.exe H:/G1/Scenes/17b.duf --male artifacts/g8male-v2/17b
+build/vs2022/bin/Release/GrowthWeightTest.exe H:/G1/Scenes/test7.duf --male-baby artifacts/g8male-baby/test7
 ```
 
 输出包括 `report.json`、各体态的网格检查页面，以及独立的 `test7-male-growth.dufex`、`17b-male-growth.dufex`；原场景不改写。
@@ -135,4 +144,8 @@ test7 实际网格的统一比例正侧面对照见 [Lee 8](../artifacts/g8male-
 
 已按 `tools/build.ps1 -VisualStudio 2022 -Configuration Release` 完成构建，全部 59 项 CTest 通过，包括生长运行时和 Qt 参数交互。`out/vs2022/Release/build-manifest.json` 的 500 项源码散列和 101 项运行文件散列均与当前文件一致。正式入口为 `out/vs2022/Release/DazFastViewer.exe`。
 
-正式部署程序加载 test7 的 `Lee 8 (2)` 并经过后台测量刷新后，窗口验收通过：正确识别男性，体格、肥胖和生长曲线可用，婴儿期选项禁用且显示 G8M 限制。报告及截图位于 `artifacts/g8male-v2/editor-final/`。
+2026-11-16 的窗口验收使用当时的男性常规生长版本，记录位于 `artifacts/g8male-v2/editor-final/`。
+
+2026-11-22 的男性 Baby 验收覆盖 test7、17b 的四个 Lee 8 实例和一个原生 G8.1M。50 组年龄与混合模式检查覆盖了形体、根缩放、闭眼、屈肘和屈膝。关闭后恢复原网格，三个场景保存重开后的男性网格均与保存前一致。test7 和 17b 合计检查了 14 个可见的直接跟随对象，并检查了 GeoGraft 接缝。部署版编辑器打开 test7 的保存副本后，Lee 8 (2) 的婴儿期控件可用。示例使用原场景姿势和 0.6 起始强度，可直接打开 [test7 验证副本](../artifacts/g8male-baby/test7/test7-male-baby.dufex)。
+
+同次 VS2022 Release 验证通过全部 59 项 CTest。两名女性的 108 次婴儿期编辑及保存重开对照通过。部署清单覆盖 509 个源码文件和 101 个运行文件，散列与本机文件一致。

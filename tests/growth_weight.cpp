@@ -198,6 +198,7 @@ static void serialization(const fs::path &folder){
 #include "growth_male.inl"
 int main(int argc,char **argv){
   try{rules();volume();growth();baby_growth();growth_curve_checks();growth_composition();growth_male_checks();const auto folder=fs::temp_directory_path()/("dfv-growth-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(folder);serialization(folder);fs::remove_all(folder);
+    if(argc>3&&std::string(argv[2])=="--male-baby"){real_male_baby(fs::u8path(argv[1]),fs::u8path(argv[3]));return 0;}
     if(argc>2&&std::string(argv[2])=="--genitalia"){real_growth_genitalia(fs::u8path(argv[1]));return 0;}
     if(argc>3&&std::string(argv[2])=="--male"){real_growth_male(fs::u8path(argv[1]),fs::u8path(argv[3]));return 0;}
     if(argc>4&&std::string(argv[2])=="--inspect"){

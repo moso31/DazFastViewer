@@ -30,7 +30,7 @@
   }
   void bind_extension() {
     const int t=extension_target();if(chrome)chrome->weight_action()->setEnabled(t>=0);
-    if(!extension_panel_)return;extension_panel_->bind(t>=0?snapshot_.values.at(t).extension:runtime::ObjectExtension{},extension_bound_!=t,t>=0&&runtime::growth_male(document_->catalog.targets.at(t)));extension_bound_=t;
+    if(!extension_panel_)return;extension_panel_->bind(t>=0?snapshot_.values.at(t).extension:runtime::ObjectExtension{},extension_bound_!=t,t>=0?&document_->catalog.targets.at(t):nullptr);extension_bound_=t;
   }
   void enable_extension() {
     auto edit=history_edit(QStringLiteral("添加生长或密度参数"));
@@ -62,7 +62,9 @@
       if(next.kind==runtime::ExtensionKind::growth&&(shape||step!=0||(next.curve.enabled&&!runtime::same_growth_scale(next.curve,snapshot_.values[size_t(t)].extension.curve)))){
         missing=edit_growth(*document_,snapshot_,size_t(t),next,shape,step);
         const auto &target=document_->catalog.targets[size_t(t)];
-        std::erase_if(pending_parameters_,[&](const auto &p){if(p.first.first!=target.id)return false;for(const auto &m:target.morphs)if(!runtime::growth_male(target)&&m.label=="Genesis 8 Baby"&&m.id==p.first.second)return true;for(const auto &v:runtime::growth_values(target,next.age,next.strength,next.fatness))for(const auto &m:target.morphs)if(m.label==v.label&&m.id==p.first.second)return true;return false;});
+        const auto *baby=runtime::growth_baby_morph(target);
+        const auto recipe=runtime::growth_values(target,next.age,next.strength,next.fatness);
+        std::erase_if(pending_parameters_,[&](const auto &p){if(p.first.first!=target.id)return false;if(baby&&p.first.second==baby->id)return true;for(const auto &v:recipe)for(const auto &m:target.morphs)if(m.label==v.label&&m.id==p.first.second)return true;return false;});
         apply_parameters_->setEnabled(!pending_parameters_.empty());
       }else snapshot_.values[t].extension=next;
       for(const auto &[key,value]:curve_settings)snapshot_.parameter_settings[document_->catalog.targets[size_t(t)].id][key]=value;
@@ -85,7 +87,7 @@
       const bool object=snapshot_.values[t].extension.kind==runtime::ExtensionKind::density;if(object&&(state.weight_target!=t||!state.weight_positions))return;
       const bool different=measurement_document_!=document_.get()||measurement_target_!=t;
       measurement_document_=document_.get();measurement_generation_=document_->generation;measurement_revision_=snapshot_.revision;measurement_target_=t;
-      extension_panel_->bind(snapshot_.values[t].extension,different,runtime::growth_male(document_->catalog.targets.at(t)));extension_panel_->pending();measurements_.request(++measurement_serial_,document_,submitted_snapshot(),size_t(t),state.target_world[t],object?state.weight_positions:nullptr);
+      extension_panel_->bind(snapshot_.values[t].extension,different,&document_->catalog.targets.at(t));extension_panel_->pending();measurements_.request(++measurement_serial_,document_,submitted_snapshot(),size_t(t),state.target_world[t],object?state.weight_positions:nullptr);
     }
     const auto result=measurements_.result();if(result.serial==measurement_serial_&&result.serial!=measurement_displayed_){measurement_displayed_=result.serial;extension_panel_->result(result.weight,result.error);}
   }

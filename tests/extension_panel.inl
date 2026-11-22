@@ -81,10 +81,17 @@ static void extension_panel(QApplication &app){
   std::string scale="1";QTimer::singleShot(0,[&]{auto *dialog=qobject_cast<QDialog *>(app.activeModalWidget());if(!dialog)return;dialog->findChild<QLineEdit *>("MeasurementScale")->setText("1e2000");dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();});
   require(dfv::editor::edit_measurement_scale(&panel,scale)&&scale=="1e2000","测量倍率对话框未接收大数");panel.measurement_scale(scale);require(summary->text().contains("1.75e1997 km"),"大数倍率未显示");
   panel.bind({},true);panel.bind(value);require(summary->text()==QStringLiteral("等待测量…")&&!details->isChecked()&&!inspect->isEnabled(),"新注册对象继承了上一对象的测量显示");
-  const auto before_male=value;panel.bind(value,true,true);app.processEvents();
-  require(!baby_enabled->isEnabled()&&!baby_enabled->isChecked()&&!baby_details->isVisible()&&baby_enabled->text().contains("G8M"),"男性仍允许启用婴儿期衰减");
+  dfv::runtime::Target male;male.auto_fit_base="/Genesis 8/Male";
+  const auto before_male=value;panel.bind(value,true,&male);app.processEvents();
+  require(!baby_enabled->isEnabled()&&!baby_enabled->isChecked()&&!baby_details->isVisible()&&baby_enabled->text().contains("G8M"),"缺少移植资产时仍允许启用婴儿期衰减");
   QTest::mouseClick(baby_enabled,Qt::LeftButton);require(value==before_male,"绑定男性或点击禁用 Baby 改写了扩展");
   require(panel.findChild<QCheckBox *>("GrowthCurveEnabled")->isEnabled()&&strength->isEnabled()&&fatness->isEnabled(),"男性体格、肥胖或曲线被禁用");
   require(arrows(strength)==reference&&arrows(fatness)==reference,"男性面板改变了数值箭头样式");capture("-male.png",&panel);
-  panel.bind(value,true,false);require(baby_enabled->isEnabled()&&baby_enabled->isChecked()==value.baby_enabled,"切回女性未恢复婴儿期控件");
+  dfv::runtime::Morph m;m.channel_id="Genesis 8 Baby";m.id=std::string(dfv::runtime::male_baby_prefix)+m.channel_id;m.evaluable=true;male.morphs.push_back(m);
+  value.baby_enabled=false;panel.bind(value,true,&male);require(baby_enabled->isEnabled(),"有移植形态的男性未启用衰减控件");
+  QTest::mouseClick(baby_enabled,Qt::LeftButton,Qt::NoModifier,QPoint(8,baby_enabled->height()/2));app.processEvents();
+  require(value.baby_enabled&&baby_details->isVisible(),"男性 Baby 开关未派发生长编辑");
+  const auto initial_strength=value.baby_strength;baby_wheel(baby_strength,120);require(value.baby_strength==initial_strength,"切换男性后未点击就滚轮修改起始强度");
+  QTest::mouseClick(baby_strength,Qt::LeftButton);baby_wheel(baby_strength,120);require(value.baby_strength>initial_strength&&arrows(baby_strength)==reference,"男性起始强度未响应选中行滚轮或箭头样式改变");
+  panel.bind(value,true);require(baby_enabled->isEnabled()&&baby_enabled->isChecked()==value.baby_enabled,"切回女性未恢复婴儿期控件");
 }
