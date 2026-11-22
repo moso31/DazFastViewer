@@ -2220,6 +2220,7 @@ public:
     auto *reset=new QPushButton(QStringLiteral("重置选中对象"));properties->addWidget(reset);connect(reset,&QPushButton::clicked,this,[this] {reset_selected();});
     extension_panel_=new ExtensionPanel;properties->addWidget(extension_panel_);extension_panel_->changed=[this](runtime::ObjectExtension v,bool shape,double step){change_extension(v,shape,step);};extension_panel_->multiply_scale=[this](bool divide){multiply_extension(divide);};
     extension_panel_->prepare_curve_preview=[this]{return prepare_growth_preview();};extension_panel_->curve_edited=[this](auto v,const auto &settings){change_extension(v,false,0,settings);};
+    extension_panel_->has_active_genitalia=[this]{const int t=extension_target();return t>=0&&has_active_growth_genitalia(*document_,snapshot_,size_t(t));};
     physics_panel_=new PhysicsPanel;properties->addWidget(physics_panel_);physics_panel_->changed=[this](runtime::PhysicsObjectSettings value){change_physics(std::move(value));};
     physics_panel_->simulate=[this](bool reset){simulate_physics(reset);};physics_panel_->hovered=[this](int slot){std::vector<MaterialSurface> surfaces;if(document_&&selected_>=0&&slot>=0)surfaces.push_back({document_->catalog.targets[size_t(selected_)].instance,size_t(slot)});if(renderer_)renderer_->hover_materials(document_?document_->generation:0,surfaces);};
     ground_panel_=new GroundPanel;properties->addWidget(ground_panel_);ground_panel_->align=[this]{request_ground();};

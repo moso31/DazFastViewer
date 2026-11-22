@@ -8,7 +8,7 @@ int skin_index(const Document &d,size_t target){const auto i=d.catalog.targets.a
 double root_scale(const Document &d,const Snapshot &snapshot,size_t t,const runtime::Properties &p,bool validate_scales=false){
   const auto &g=d.formulas.graphs.at(t);if(g.skin<0)return 1;const auto &skin=d.skeletons.skins.at(g.skin);const auto &poses=snapshot.poses.at(g.skin);
   runtime::FormulaRuntime formula(g);
-  runtime::configure_growth_formulas(formula,runtime::growth_baby_scale_formulas(d.catalog.targets[t],g),p.extension);
+  runtime::configure_growth_formulas(formula,runtime::growth_baby_scale_formulas(d.catalog.targets[t],g),p.extension,runtime::growth_male_scale_formulas(d.catalog.targets[t],g));
   auto component=[](ir::Vec3 v,uint32_t a){return a==0?v.x:a==1?v.y:v.z;};
   for(size_t c=0;c<g.channels.size();++c){const auto &b=g.channels[c].binding;double value=0;
     if(b.property==runtime::Property::morph){if(g.morph_channels.at(b.index)!=int(c))continue;value=p.morphs.at(b.index);formula.set_unlimited(uint32_t(c),p.unlimited_morphs.contains(d.catalog.targets[t].morphs.at(b.index).id));}
@@ -59,7 +59,7 @@ public:
     }
     std::vector<std::vector<runtime::JointPose>> poses;const auto s=skin_index(d,target);if(s>=0)poses={snapshot.poses.at(s)};
     const auto &a=value.transform,&b=previous_.transform;
-    const bool same=cached_valid_&&value.morphs==previous_.morphs&&value.unlimited_morphs==previous_.unlimited_morphs&&poses==previous_poses_&&a.translation_cm==b.translation_cm&&a.rotation_degrees==b.rotation_degrees&&a.scale==b.scale&&a.general_scale==b.general_scale&&value.extension.kind==previous_.extension.kind&&value.extension.age==previous_.extension.age&&value.extension.strength==previous_.extension.strength&&value.extension.baby_scale_isolated==previous_.extension.baby_scale_isolated;
+    const bool same=cached_valid_&&value.morphs==previous_.morphs&&value.unlimited_morphs==previous_.unlimited_morphs&&poses==previous_poses_&&a.translation_cm==b.translation_cm&&a.rotation_degrees==b.rotation_degrees&&a.scale==b.scale&&a.general_scale==b.general_scale&&value.extension.kind==previous_.extension.kind&&value.extension.age==previous_.extension.age&&value.extension.strength==previous_.extension.strength&&value.extension.baby_scale_isolated==previous_.extension.baby_scale_isolated&&value.extension.male_scale_isolated==previous_.extension.male_scale_isolated;
     if(same&&world==previous_world_&&(!inspect||!character||cached_.inspection)){auto result=cached_;if(!character){result.coefficient=value.extension.density/1000;result.kg=result.liters*result.coefficient;}return result;}
     previous_=value;previous_poses_=poses;previous_world_=world;cached_valid_=false;
     const auto &loaded_world=d.loaded.scene.instances.at(d.catalog.targets.at(target).instance).transform;
@@ -98,6 +98,17 @@ bool growth_character(const Document &d,size_t t){
   auto has=[&](std::initializer_list<const char *> names){for(const auto &j:skin.joints)for(auto name:names)if(j.id==name||j.name==name)return true;return false;};
   return has({"hip","pelvis"})&&has({"head"})&&has({"lHand","l_hand"})&&has({"rHand","r_hand"})&&has({"lFoot","l_foot"})&&has({"rFoot","r_foot"});
 }
+bool has_active_growth_genitalia(const Document &d,const Snapshot &s,size_t host){
+  const auto &target=d.catalog.targets.at(host);
+  if(!runtime::growth_male(target))return false;
+  for(const auto graft:geograft_targets(d,host)){
+    const int skin=d.formulas.graphs.at(graft).skin;
+    if(skin<0||!s.values.at(graft).graft_enabled)continue;
+    const auto &instance=d.loaded.scene.instances.at(d.catalog.targets[graft].instance);
+    if(runtime::growth_genitalia_joints(target,instance,d.skeletons.skins.at(size_t(skin))))return true;
+  }
+  return false;
+}
 void normalize_object_extensions(const Document &d,Snapshot &s){
   for(size_t t=0;t<s.values.size();++t){
     auto &v=s.values[t];
@@ -107,9 +118,11 @@ void normalize_object_extensions(const Document &d,Snapshot &s){
 }
 std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t t,runtime::ObjectExtension next,bool apply_shape,double scale_step){
   runtime::validate_extension(next);if(!growth_character(d,t))throw std::runtime_error("请选择角色本体或其骨骼");
-  const auto &old=snapshot.values.at(t);auto value=old;value.extension=next;std::vector<std::string> missing;
+  const auto &old=snapshot.values.at(t);
+  next.male_scale_isolated=old.extension.male_scale_isolated||next.male_scale_isolated||(runtime::growth_male(d.catalog.targets.at(t))&&next.curve.enabled);
+  auto value=old;value.extension=next;std::vector<std::string> missing;
   // 关闭曲线或编辑未启用的曲线只保存参数，避免把现有 Scale 再做一遍浮点换算。
-  if(!apply_shape&&(!next.curve.enabled||runtime::same_growth_scale(next.curve,old.extension.curve))&&scale_step==0&&next.age==old.extension.age){snapshot.values[t].extension=std::move(next);return missing;}
+  if(!apply_shape&&(!next.curve.enabled||runtime::same_growth_scale(next.curve,old.extension.curve))&&scale_step==0&&next.age==old.extension.age&&next.male_scale_isolated==old.extension.male_scale_isolated){snapshot.values[t].extension=std::move(next);return missing;}
   const bool boundary_shape=next.curve.enabled&&next.curve.planned_age!=old.extension.curve.planned_age&&
     std::min(next.age,next.curve.planned_age)!=std::min(old.extension.age,old.extension.curve.planned_age);
   if(apply_shape||boundary_shape)missing=runtime::apply_growth(d.catalog.targets.at(t),value);

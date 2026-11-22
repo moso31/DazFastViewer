@@ -9,6 +9,7 @@
 #include <QPushButton>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QToolButton>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -58,6 +59,12 @@ protected:
     QVariantList ticks;
     for(double tick=axis_.low;tick<=axis_.high+axis_.step*.01;tick+=axis_.step){ticks.append(tick);const double y=point(0,tick).y();p.setPen(palette().mid().color());p.drawLine(QPointF(r.left(),y),QPointF(r.right(),y));p.setPen(palette().text().color());p.drawText(QRectF(0,y-9,52,18),Qt::AlignRight|Qt::AlignVCenter,QString::number(tick,'f',0));}
     setProperty("yTicks",ticks);setProperty("cmReady",bool(heights_));
+    const double half_years=curve_.planned_age/.5;
+    if(half_years<=r.width()/5){
+      p.setPen(palette().mid().color());
+      for(int i=0;i<=int(half_years);++i){const double x=point(i*.5,0).x();p.drawLine(QPointF(x,r.bottom()-4),QPointF(x,r.bottom()));}
+      p.setPen(palette().text().color());
+    }
     for(int i=0;i<=6;++i){const double x=r.left()+r.width()*i/6;p.drawText(QRectF(x-22,r.bottom()+3,44,18),Qt::AlignCenter,QString::number(curve_.planned_age*i/6,'g',4));}
     if(ready()){
       QPainterPath path;bool first=true;
@@ -137,7 +144,7 @@ public:
 };
 }
 bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std::string &units,
-    GrowthCurvePreview preview,GrowthCurveSettings &settings,GrowthCurveSettingsReader read_settings,const std::string &title){
+    GrowthCurvePreview preview,GrowthCurveSettings &settings,bool has_genitalia,GrowthCurveSettingsReader read_settings,const std::string &title){
   auto draft=value;GrowthCurveSettings edited_settings=settings;
   QDialog dialog(parent?parent->window():nullptr);dialog.setObjectName("GrowthCurveDialog");dialog.setWindowTitle(QString::fromStdString(title));
   auto *layout=new QVBoxLayout(&dialog);auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);layout->addWidget(scroll,1);
@@ -150,17 +157,33 @@ bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std
     fields->addRow(title,combo);auto *label=qobject_cast<QLabel *>(fields->labelForField(combo));
     if(label){combo->setProperty("numericLabel",QVariant::fromValue<QObject *>(label));label->setProperty("numericRow",QStringLiteral("extension/curve/")+combo->objectName());label->setProperty("numericLabel",QVariant::fromValue<QObject *>(label));}
   };
-  auto *birth=spin("GrowthCurveBirth",5),*adult=spin("GrowthCurveAdult",5),*minimum=spin("GrowthCurveMinimum");
+  auto *birth=spin("GrowthCurveBirth",5),*adult=spin("GrowthCurveAdult",5),*minimum=spin("GrowthCurveMinimum",.5);
   auto *planned=spin("GrowthCurvePlannedAge",1),*puberty=spin("GrowthCurvePubertyWeight");
   puberty->setToolTip(QStringLiteral("青春期峰值与减速阶段的基础增长乘以该权重。越高，青春期增长占比越多；按端点拟合可重新满足目标。"));
   planned->setToolTip(QStringLiteral("到达此年龄后停止增长，两图横轴同步到此年龄。修改此值不会改变任何阶段年龄或曲线形状；范围外的阶段仍会保留。"));
   form->addRow(QStringLiteral("规划到年龄"),planned);form->addRow(QStringLiteral("出生 Scale"),birth);form->addRow(QStringLiteral("成年 Scale（拟合目标）"),adult);
   form->addRow(QStringLiteral("青春期发育权重"),puberty);form->addRow(QStringLiteral("最低增长"),minimum);
   auto *mode=new QComboBox;mode->setObjectName("GrowthCurveMinimumMode");mode->addItems({QStringLiteral("参与拟合"),QStringLiteral("拟合后叠加")});combo_row(form,QStringLiteral("最低增长模式"),mode);
+  auto *genitalia=new QToolButton;genitalia->setObjectName("GrowthCurveGenitalia");genitalia->setText(QStringLiteral("Genitalia"));
+  genitalia->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);genitalia->setArrowType(Qt::RightArrow);genitalia->setCheckable(true);
+  genitalia->setEnabled(has_genitalia);genitalia->setToolTip(has_genitalia?
+    QStringLiteral("从青春期起点开始，按曲线增长速率平滑过渡到成年比例。若规划终点早于成年阶段，这段过渡按比例缩短。"):
+    QStringLiteral("在男性角色的 Geograft 组启用 Genesis 8 Male Genitalia 后可编辑。"));
+  left->addWidget(genitalia);
+  auto *genitalia_fields=new QWidget;genitalia_fields->setEnabled(has_genitalia);left->addWidget(genitalia_fields);
+  auto *genitalia_form=new QFormLayout(genitalia_fields);
+  auto *child_local=spin("GrowthCurveGenitaliaChild",5),*adult_local=spin("GrowthCurveGenitaliaAdult",5);
+  child_local->setSuffix(QStringLiteral(" %"));adult_local->setSuffix(QStringLiteral(" %"));
+  adult_local->setToolTip(QStringLiteral("成年模板保留 Gen3 与其他骨骼 150∶140 的比例。"));
+  genitalia_form->addRow(QStringLiteral("幼年 Scale"),child_local);genitalia_form->addRow(QStringLiteral("成年 Scale"),adult_local);
+  genitalia_fields->hide();
+  QObject::connect(genitalia,&QToolButton::toggled,genitalia_fields,[=](bool open){
+    genitalia_fields->setVisible(open);genitalia->setArrowType(open?Qt::DownArrow:Qt::RightArrow);
+  });
   auto *shape_group=new QGroupBox(QStringLiteral("曲线形状"));shape_group->setObjectName("GrowthCurveShapeParameters");left->addWidget(shape_group);
   auto *shape_layout=new QVBoxLayout(shape_group);auto *shape_form=new QFormLayout;shape_layout->addLayout(shape_form);
   auto *reference=new QComboBox;reference->setObjectName("GrowthCurveTemplate");reference->addItems({QStringLiteral("中间发育"),QStringLiteral("较早发育"),QStringLiteral("较晚发育"),QStringLiteral("自定义")});
-  reference->setToolTip(QStringLiteral("选择模板立即恢复全部阶段年龄、规划到年龄和基础增长。手动修改年龄后切换为自定义；按端点拟合保留当前形状。"));
+  reference->setToolTip(QStringLiteral("模板以当前成年阶段年龄为终点，按比例换算中间阶段年龄并就近对齐半岁格。规划到年龄独立设置。"));
   combo_row(shape_form,QStringLiteral("参考模板"),reference);
   auto *grid=new QGridLayout;shape_layout->addLayout(grid);grid->addWidget(new QLabel(QStringLiteral("阶段")),0,0);grid->addWidget(new QLabel(QStringLiteral("年龄")),0,1);
   auto *rate_title=new QLabel(QStringLiteral("每年增长"));rate_title->setAlignment(Qt::AlignRight|Qt::AlignVCenter);rate_title->setToolTip(QStringLiteral("该年龄的实际 Scale 每年增长，包含最低增长、青春期权重及拟合倍率，最多显示一位小数。"));grid->addWidget(rate_title,0,2);
@@ -201,6 +224,7 @@ bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std
   auto refresh=[&]{
     const auto &c=draft.curve;auto set=[](QDoubleSpinBox *s,double v){QSignalBlocker block(s);s->setValue(v);};
     set(birth,c.birth_scale);set(adult,c.adult_scale);set(minimum,c.minimum_growth);set(planned,c.planned_age);set(puberty,c.puberty_weight);
+    set(child_local,c.genitalia_child_scale);set(adult_local,c.genitalia_adult_scale);
     {QSignalBlocker a(mode),b(reference),h(height_unit),g(growth_unit);mode->setCurrentIndex(int(c.minimum_mode));reference->setCurrentIndex(c.shape.reference_template);height_unit->setCurrentIndex(c.height_in_cm?1:0);growth_unit->setCurrentIndex(c.growth_in_cm?1:0);}
     for(size_t i=0;i<ages.size();++i){set(ages[i],c.shape.points[i].age);auto rate=QString::number(runtime::growth_curve_rate(c,c.shape.points[i].age),'f',1);if(rate.endsWith(".0"))rate.chop(2);rates[i]->setText(rate);}
     if(calibrated_age!=c.planned_age)heights.reset();if(hover_age)hover_age=std::min(*hover_age,std::floor(c.planned_age));height_error.clear();bind_plot();++serial;debounce.start();
@@ -213,6 +237,8 @@ bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std
   QObject::connect(birth,&QDoubleSpinBox::valueChanged,&dialog,[&](double v){edit([&](auto &c){c.birth_scale=v;});});
   QObject::connect(adult,&QDoubleSpinBox::valueChanged,&dialog,[&](double v){edit([&](auto &c){c.adult_scale=v;});});
   QObject::connect(minimum,&QDoubleSpinBox::valueChanged,&dialog,[&](double v){edit([&](auto &c){c.minimum_growth=v;});});
+  QObject::connect(child_local,&QDoubleSpinBox::valueChanged,&dialog,[&](double v){edit([&](auto &c){c.genitalia_child_scale=v;});});
+  QObject::connect(adult_local,&QDoubleSpinBox::valueChanged,&dialog,[&](double v){edit([&](auto &c){c.genitalia_adult_scale=v;});});
   QObject::connect(planned,&QDoubleSpinBox::valueChanged,&dialog,[&](double v){edit([&](auto &c){runtime::resize_growth_curve(c,v);});});
   QObject::connect(puberty,&QDoubleSpinBox::valueChanged,&dialog,[&](double v){edit([&](auto &c){c.puberty_weight=v;});});
   QObject::connect(height_unit,&QComboBox::currentIndexChanged,&dialog,[&](int v){edit([&](auto &c){c.height_in_cm=v==1;});});
@@ -239,7 +265,7 @@ bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std
 }
 int growth_curve_preview(){
   runtime::ObjectExtension example;example.kind=runtime::ExtensionKind::growth;example.curve.enabled=true;GrowthCurveSettings settings;
-  edit_growth_curve(nullptr,example,"1",[](const runtime::ObjectExtension &v,bool){runtime::WeightResult result;result.height_cm=1.8*runtime::growth_curve_scale(v.curve,v.age);return result;},settings,{},"生长曲线调试（示例身高：Scale 100 = 180 cm）");
+  edit_growth_curve(nullptr,example,"1",[](const runtime::ObjectExtension &v,bool){runtime::WeightResult result;result.height_cm=1.8*runtime::growth_curve_scale(v.curve,v.age);return result;},settings,false,{},"生长曲线调试（示例身高：Scale 100 = 180 cm）");
   return 0;
 }
 

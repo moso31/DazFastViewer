@@ -18,6 +18,9 @@ struct GrowthCurveShape {
 struct GrowthCurve {
   bool enabled=false;
   double birth_scale=30,adult_scale=100,minimum_growth=0;
+  // test7 的两套局部骨骼 Scale，以 DAZ 显示的百分比保存。
+  double genitalia_child_scale=80,genitalia_adult_scale=140;
+  static constexpr double genitalia_adult_gen3_ratio=150./140.;
   double planned_age=18,puberty_weight=1,growth_factor=1;
   bool height_in_cm=false,growth_in_cm=false;
   GrowthMinimumMode minimum_mode=GrowthMinimumMode::fit;
@@ -37,4 +40,5 @@ bool same_growth_scale(const GrowthCurve &a,const GrowthCurve &b);
 double growth_stage_weight(const GrowthCurve &curve,size_t stage);
 double growth_curve_scale(const GrowthCurve &curve,double age);
 double growth_curve_rate(const GrowthCurve &curve,double age);
+double growth_puberty_progress(const GrowthCurve &curve,double age);
 }

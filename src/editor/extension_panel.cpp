@@ -80,7 +80,8 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   connect(curve_edit,&QPushButton::clicked,this,[this,notify]{
     auto draft=value_;GrowthCurveSettings settings;auto *binding=parameter_widgets::context(this);
     const auto preview=prepare_curve_preview?prepare_curve_preview():GrowthCurvePreview{};
-    if(edit_growth_curve(this,draft,measurement_scale_,preview,settings,[binding](const auto &key,const auto &defaults){return binding->get(key,defaults);})){
+    if(edit_growth_curve(this,draft,measurement_scale_,preview,settings,has_active_genitalia&&has_active_genitalia(),
+        [binding](const auto &key,const auto &defaults){return binding->get(key,defaults);})){
       value_.curve=draft.curve;if(curve_edited)curve_edited(value_,settings);else{for(const auto &[key,s]:settings)binding->commit(key,s,[]{});notify(false);}
     }
   });
@@ -128,13 +129,18 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   });
   connect(details_,&QToolButton::toggled,this,[this](bool on){parts_scroll_->setVisible(on);inspect_->setVisible(on);details_->setArrowType(on?Qt::DownArrow:Qt::RightArrow);});parameter_widgets::decorate(this,"extension/");hide();
 }
-void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection){
+void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection,bool male){
   const bool reset=selection||v.kind!=value_.kind;value_=v;
   if(reset){has_result_=false;measurement_pending_=true;measured_={};inspect_->setEnabled(false);summary_->setText(QStringLiteral("等待测量…"));summary_->setToolTip({});status_->clear();status_->hide();parts_->clear();details_->setChecked(false);}
   setVisible(v.kind!=runtime::ExtensionKind::none);if(v.kind==runtime::ExtensionKind::none)return;
   const bool character=v.kind==runtime::ExtensionKind::growth;header_->setText(character?QStringLiteral("生长与体重"):QStringLiteral("密度与重量"));growth_->setVisible(character);density_row_->setVisible(!character);details_->setVisible(character);
   for(const auto &[s,x]:std::vector<std::pair<QDoubleSpinBox *,double>>{{age_,v.age},{step_,v.age_step},{sense_,v.sensitivity},{strength_,v.strength},{fatness_,v.fatness},{density_,v.density},{multiplier_,v.scale_multiplier},{baby_begin_,v.baby_begin},{baby_end_,v.baby_end},{baby_strength_,v.baby_strength}}){QSignalBlocker block(s);s->setValue(x);}
-  baby_enabled_->setChecked(v.baby_enabled);baby_details_->setVisible(v.baby_enabled);baby_blend_->setChecked(v.baby_blend);
+  strength_->setToolTip(male?QStringLiteral("G8M：用 Stocky、Lithe 控制全身体架，Bodybuilder 补充肌肉，并调整肩胸和手脚比例。0.5 为中性，0 偏纤细，1 偏壮；肌肉随年龄逐步加入。"):
+    QStringLiteral("控制骨架宽度与手脚比例；0.5 为原生长表中档，变化仍遵循年龄曲线。"));
+  baby_enabled_->setEnabled(!male);baby_enabled_->setChecked(!male&&v.baby_enabled);baby_details_->setVisible(!male&&v.baby_enabled);baby_blend_->setChecked(v.baby_blend);
+  baby_enabled_->setText(male?QStringLiteral("婴儿期衰减（G8M 暂不支持）"):QStringLiteral("启用婴儿期衰减"));
+  baby_enabled_->setToolTip(male?QStringLiteral("G8M 使用男性年龄形变和生长曲线，不应用 Genesis 8 Baby 或婴儿期混合。"):
+    QStringLiteral("启用后按年龄应用 Baby 并显示衰减参数；关闭后恢复原生长形变，保留衰减设置。"));
   curve_enabled_->setChecked(v.curve.enabled);sense_->setEnabled(!v.curve.enabled);
   findChild<QPushButton *>("GrowthScaleDown")->setEnabled(!v.curve.enabled);findChild<QPushButton *>("GrowthScaleUp")->setEnabled(!v.curve.enabled);
   round_->setChecked(v.scale_round);auto *round=static_cast<RoundButton *>(round_);if(reset||round->digits!=v.scale_round_exponent)round->cancel();round->digits=v.scale_round_exponent;

@@ -2,6 +2,7 @@
 #include "runtime/deformation.h"
 #include "runtime/growth_tables.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <stdexcept>
 #include <string_view>
@@ -50,6 +51,76 @@ std::vector<GrowthValue> growth_values(double age,double strength,double fatness
   }
   return result;
 }
+bool growth_male(const Target &target) {
+  auto base=target.auto_fit_base;
+  std::transform(base.begin(),base.end(),base.begin(),[](unsigned char c){return char(std::tolower(c));});
+  return base=="/genesis 8/male"||base=="/genesis 8.1/male";
+}
+namespace {
+constexpr std::array<std::string_view,9> genitalia_bones={"Gen1","Gen2","Gen3","Gen4","Gen5","Gen6","Testes","rTeste","lTeste"};
+}
+std::optional<GenitaliaJoints> growth_genitalia_joints(const Target &host,const ir::Instance &graft,const Skin &skin){
+  if(graft.shell_source>=0||graft.graft_source!=int(host.instance)||!growth_male(host)||
+     skin.joints.empty()||skin.joints.front().id!="G8MGenitalia")return std::nullopt;
+  GenitaliaJoints result;
+  for(size_t i=0;i<genitalia_bones.size();++i){
+    const auto joint=std::find_if(skin.joints.begin(),skin.joints.end(),[&](const auto &j){return j.id==genitalia_bones[i];});
+    if(joint==skin.joints.end())return std::nullopt;
+    result[i]=size_t(joint-skin.joints.begin());
+  }
+  return result;
+}
+std::optional<std::array<float,9>> growth_genitalia_scales(const ObjectExtension &host,bool graft_enabled){
+  const auto &c=host.curve;
+  if(!graft_enabled||host.kind!=ExtensionKind::growth||!c.enabled)return std::nullopt;
+  const double progress=growth_puberty_progress(c,host.age);
+  std::array<float,9> scales;
+  for(size_t i=0;i<scales.size();++i){
+    const double adult=genitalia_bones[i]=="Gen3"?c.genitalia_adult_scale*GrowthCurve::genitalia_adult_gen3_ratio:c.genitalia_adult_scale;
+    scales[i]=float(std::lerp(c.genitalia_child_scale,adult,progress)/100.);
+  }
+  return scales;
+}
+std::vector<GrowthValue> growth_values(const Target &target,double age,double strength,double fatness) {
+  auto result=growth_values(age,strength,fatness);
+  if(!growth_male(target))return result;
+  // test7 的壮实端使用 Stocky + Bodybuilder；纤细端用正向 Lithe 近似
+  // 原场景的负 Stocky + Lithe，避免依赖场景解除 Stocky 的资产限位。
+  const double mature=std::clamp((age-8)/8,0.0,1.0);
+  const double frame=.35+.65*mature;
+  double width=0,portly=0,youth=0;
+  for(auto &v:result) {
+    if(v.label=="GHD Width")width=v.value-.25*mature;
+    else if(v.label=="BGM Big Girl Pear Shape")portly=v.value;
+    else if(v.label=="Hand Propagating Scale"||v.label=="Foot Propagating Scale")
+      v.value=std::lerp(v.value,.2*(strength-.5),mature);
+    // 幼年减少缩头修正，保留男性 Growing Up 自身的头身比例变化。
+    else if(v.label=="Head Propagating Scale")v.value=std::lerp(v.value*.3,v.value+.1*(strength-1),mature);
+    else if(v.label=="Fingers Length")v.value*=.25;
+    else if(v.label=="Foot Length")v.value*=5.0/12;
+    // 男性 Growing Up 只提供非负 Youth Morph，成年不反向外推幼态。
+    else if(v.label=="Youth Morph")youth=v.value=std::max(0.0,v.value);
+  }
+  std::erase_if(result,[](const auto &v){return v.label=="Breasts Size"||v.label=="Voluptuous"||
+    v.label=="GHD Width"||v.label=="BGM Big Girl Pear Shape"||v.label=="All Toes Length";});
+  // 全身体架由 Stocky / Lithe 承担，肩胸仅保留局部修正，避免重复增宽。
+  result.push_back({"Shoulders Width",width*.3});
+  result.push_back({"Chest Width",width*.2});
+  result.push_back({"Stocky",std::max(0.0,strength-.5)*frame});
+  result.push_back({"Lithe",std::max(0.0,.5-strength)*2*frame});
+  result.push_back({"Bodybuilder",std::max(0.0,strength-.5)*mature});
+  // 与 Youth Morph 同步退出；幼态不能成为成年体型的场景隐含偏置。
+  result.push_back({"Youth Head Proportion",youth});
+  result.push_back({"Youth Shape Narrow",youth*.625});
+  result.push_back({"Youth Shape Adjust",youth*.25});
+  // 用男性腰腹丰满度承接缺失的软组织体积；Weight 仍是唯一胖瘦总控。
+  result.push_back({"Portly",portly});
+  // 归零的是子通道的直接输入，实际形变仍由总控 ERC 驱动。
+  // 每次绝对写入，清除旧场景和上次编辑的残留，不能把总控值再写给子项。
+  for(const auto *label:{"Heavy","Thin","Bodybuilder Size","Bodybuilder Details"})result.push_back({label,0});
+  for(const auto &v:result)if(!std::isfinite(v.value))throw std::runtime_error("男性生长计算结果超出有效数值范围");
+  return result;
+}
 double growth_baby_weight(const ObjectExtension &v) {
   validate_extension(v);
   if(!v.baby_enabled)return 0;
@@ -65,8 +136,18 @@ std::vector<uint32_t> growth_baby_scale_formulas(const Target &target,const Form
   }
   return result;
 }
-void configure_growth_formulas(FormulaRuntime &runtime,const std::vector<uint32_t> &formulas,const ObjectExtension &value) {
+std::vector<uint32_t> growth_male_scale_formulas(const Target &target,const FormulaGraph &graph) {
+  std::vector<uint32_t> result;if(!growth_male(target))return result;
+  for(uint32_t f=0;f<graph.expressions.size();++f){const auto &e=graph.expressions[f];
+    if(!e.enabled||e.owner>=target.morphs.size())continue;
+    const auto &b=graph.channels.at(e.output).binding;
+    if(b.property==Property::general_scale&&b.index==0&&target.morphs[e.owner].label=="Youth Morph")result.push_back(f);
+  }
+  return result;
+}
+void configure_growth_formulas(FormulaRuntime &runtime,const std::vector<uint32_t> &formulas,const ObjectExtension &value,const std::vector<uint32_t> &male_formulas) {
   for(auto f:formulas)runtime.set_enabled(f,!value.baby_scale_isolated);
+  for(auto f:male_formulas)runtime.set_enabled(f,!value.male_scale_isolated);
 }
 std::vector<std::string> apply_growth(const Target &target,Properties &values) {
   validate_extension(values.extension);std::vector<std::string> missing;
@@ -83,17 +164,22 @@ std::vector<std::string> apply_growth(const Target &target,Properties &values) {
   };
   const auto baby=find("Genesis 8 Baby");
   auto usable=[&](const auto &m){return m!=target.morphs.end()&&m->evaluable&&m->unsupported.empty()&&!m->locked;};
-  const bool has_baby=usable(baby);const double weight=growth_baby_weight(values.extension);
+  const bool male=growth_male(target);
+  if(male)values.extension.male_scale_isolated=true;
+  const bool has_baby=!male&&usable(baby);const double weight=male?0:growth_baby_weight(values.extension);
   auto write=[&](const auto &found,double value){
     // 脚本写值也服从资产限位；ERC 仍由正常求值链处理。
     if(found->clamped) value=std::clamp(value,double(found->minimum),double(found->maximum));
     set_parameter(target,values,size_t(found-target.morphs.begin()),float(value));
   };
   const double age=values.extension.curve.enabled?std::min(values.extension.age,values.extension.curve.planned_age):values.extension.age;
-  for(const auto &v:growth_values(age,values.extension.strength,values.extension.fatness)) {
+  for(const auto &v:growth_values(target,age,values.extension.strength,values.extension.fatness)) {
     const auto found=find(v.label);
     if(!usable(found)){missing.push_back(v.label);continue;}
     write(found,v.value*(has_baby&&values.extension.baby_blend?1-weight:1));
+    // set_parameter 会为直接编辑解除限位；子项由 ERC 驱动时必须恢复资产限位，
+    // 否则 Weight > 0 会同时得到负 Thin，Weight < 0 会同时得到负 Heavy。
+    if(male&&(v.label=="Heavy"||v.label=="Thin"||v.label=="Bodybuilder Size"||v.label=="Bodybuilder Details"))values.unlimited_morphs.erase(found->id);
   }
   // 未启用过的角色不接管手工 Baby；关闭已启用的衰减时清零其权重并保留缩放隔离。
   if(has_baby&&(values.extension.baby_enabled||values.extension.baby_scale_isolated)){write(baby,weight);values.extension.baby_scale_isolated=true;}

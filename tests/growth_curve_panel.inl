@@ -30,10 +30,28 @@ static void growth_curve_panel(QApplication &app){
   auto ready=[&](QWidget *plot){auto *info=plot->findChild<QLabel *>("GrowthCurveHoverInfo");for(int i=0;i<80&&!info->text().contains(" cm");++i)QTest::qWait(30);require(info->isVisible()&&info->text().contains(" cm"),"悬停身高没有完成换算");return info;};
   auto capture=[&](QDialog *dialog,const char *suffix){const auto prefix=qEnvironmentVariable("DFV_EXTENSION_CAPTURE");if(!prefix.isEmpty())require(dialog->grab().save(prefix+suffix),"曲线截图失败");};
   open([&](QDialog *dialog){
+    auto *toggle=dialog->findChild<QToolButton *>("GrowthCurveGenitalia");
+    require(toggle&&!toggle->isEnabled()&&!control(dialog,"GrowthCurveGenitaliaChild")->isEnabled(),"缺少已启用附件时仍可编辑局部比例");
+  },false);
+  panel.has_active_genitalia=[] {return true;};
+  open([&](QDialog *dialog){
     auto *shape=dialog->findChild<QWidget *>("GrowthCurveShapeParameters");require(shape&&dialog->findChild<QWidget *>("GrowthCurveMainParameters"),"参数分组缺失");
     require(!dialog->findChild<QDoubleSpinBox *>("GrowthCurvePeak")&&!dialog->findChild<QDoubleSpinBox *>("GrowthCurvePreviewAge")&&!dialog->findChild<QLabel *>("GrowthCurveScaleSummary"),"已取消的峰值快捷项或预览控件仍存在");
     require(shape->findChildren<QToolButton *>("rangeButton").empty()&&shape->findChildren<QToolButton *>("precisionButton").empty(),"曲线形状仍有范围精度按钮");
-    require(control(dialog,"GrowthCurvePlannedAge")->singleStep()==1&&control(dialog,"GrowthCurveBirth")->singleStep()==5&&control(dialog,"GrowthCurveAdult")->singleStep()==5,"主要参数默认步进错误");
+    require(control(dialog,"GrowthCurvePlannedAge")->singleStep()==1&&control(dialog,"GrowthCurveBirth")->singleStep()==5&&control(dialog,"GrowthCurveAdult")->singleStep()==5&&control(dialog,"GrowthCurveMinimum")->singleStep()==.5,"主要参数默认步进错误");
+    auto *toggle=dialog->findChild<QToolButton *>("GrowthCurveGenitalia");
+    auto *child_local=control(dialog,"GrowthCurveGenitaliaChild"),*adult_local=control(dialog,"GrowthCurveGenitaliaAdult");
+    require(toggle->isEnabled()&&!child_local->isVisible()&&child_local->singleStep()==5&&adult_local->singleStep()==5,"附件折叠或默认步进错误");
+    QTest::mouseClick(toggle,Qt::LeftButton);app.processEvents();capture(dialog,"-genitalia.png");dialog->resize(800,440);app.processEvents();
+    auto *outer=dialog->findChild<QScrollArea *>();outer->verticalScrollBar()->setValue(0);wheel(child_local,-120);
+    require(child_local->isVisible()&&child_local->value()==80&&adult_local->value()==140&&outer->verticalScrollBar()->value()>0,"未选中附件行吞掉滚轮或默认比例错误");
+    auto arrow_rects=[&]{QStyleOptionSpinBox opt;opt.initFrom(child_local);opt.rect=child_local->rect();opt.frame=true;opt.buttonSymbols=child_local->buttonSymbols();opt.stepEnabled=QAbstractSpinBox::StepUpEnabled|QAbstractSpinBox::StepDownEnabled;
+      auto rect=[&](auto part){return child_local->style()->subControlRect(QStyle::CC_SpinBox,&opt,part,child_local);};return std::array{rect(QStyle::SC_SpinBoxUp),rect(QStyle::SC_SpinBoxDown)};};
+    outer->ensureWidgetVisible(child_local);const auto arrows=arrow_rects();
+    QTest::mouseClick(child_local,Qt::LeftButton);wheel(child_local,120);wheel(adult_local,-120);
+    require(child_local->value()==85&&adult_local->value()==140&&arrows==arrow_rects(),"附件选中行步进或原生箭头布局错误");
+    toggle->click();toggle->click();wheel(child_local,120);require(child_local->value()==85,"收起后仍保留旧滚轮选中");
+    toggle->click();dialog->resize(1080,860);app.processEvents();
     for(int i=0;i<8;++i){require(control(dialog,("GrowthCurveStageAge"+std::to_string(i)).c_str())->singleStep()==.5,"阶段默认步进错误");const auto name="GrowthCurveStageRate"+QString::number(i);auto *label=dialog->findChild<QLabel *>(name);require(label&&!dialog->findChild<QDoubleSpinBox *>(name)&&(label->alignment()&Qt::AlignRight),"每年增长没有使用右对齐只读标签");const auto parts=label->text().split('.');require(parts.size()==1||parts.back().size()<=1,"每年增长显示超过一位小数");}
     require(control(dialog,"GrowthCurveStageAge5")->value()==12.5&&control(dialog,"GrowthCurveStageAge6")->value()==15,"峰值和减速默认年龄错误");
     auto *reference=dialog->findChild<QComboBox *>("GrowthCurveTemplate");std::array<double,8> original_ages{};for(int i=0;i<8;++i)original_ages[i]=control(dialog,("GrowthCurveStageAge"+std::to_string(i)).c_str())->value();
@@ -42,17 +60,17 @@ static void growth_curve_panel(QApplication &app){
     control(dialog,"GrowthCurvePlannedAge")->setValue(25);for(int i=0;i<8;++i)require(control(dialog,("GrowthCurveStageAge"+std::to_string(i)).c_str())->value()==(i==5?13.5:original_ages[i]),"规划年龄拉伸了阶段");
     control(dialog,"GrowthCurveStageAge7")->setValue(22);require(control(dialog,"GrowthCurvePlannedAge")->value()==25&&control(dialog,"GrowthCurveStageAge6")->value()==15,"成年阶段影响其他参数");
     control(dialog,"GrowthCurveStageAge5")->setValue(16);require(control(dialog,"GrowthCurveStageAge5")->value()==13.5&&!dialog->findChild<QLabel *>("GrowthCurveError")->text().isEmpty(),"相邻阶段冲突未拒绝");
-    reference->setCurrentIndex(0);require(control(dialog,"GrowthCurveStageAge5")->value()==12.5&&control(dialog,"GrowthCurveStageAge6")->value()==15&&control(dialog,"GrowthCurvePlannedAge")->value()==18,"模板没有恢复默认年龄");
+    reference->setCurrentIndex(0);require(control(dialog,"GrowthCurveStageAge5")->value()==15.5&&control(dialog,"GrowthCurveStageAge6")->value()==18.5&&control(dialog,"GrowthCurveStageAge7")->value()==22&&control(dialog,"GrowthCurvePlannedAge")->value()==25,"模板没有按成年年龄缩放并就近对齐");
     auto *b=control(dialog,"GrowthCurveMinimum");auto *fit=dialog->findChild<QPushButton *>("GrowthCurveFit");b->setValue(4);fit->click();require(!dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->isEnabled(),"无解拟合仍可提交");
     dialog->findChild<QComboBox *>("GrowthCurveMinimumMode")->setCurrentIndex(1);fit->click();
     auto *hp=dialog->findChild<QWidget *>("GrowthCurveHeightPlot"),*gp=dialog->findChild<QWidget *>("GrowthCurveGrowthPlot");
     QTest::mouseClick(hp,Qt::LeftButton,Qt::NoModifier,QPoint(90,40));require(!hp->property("hoverAge").isValid(),"左键点击仍选择虚线年龄");
-    const auto pos=mouse(hp,10.6,18);auto *info=ready(hp);require(hp->property("hoverAge").toDouble()==11&&gp->property("hoverAge").toDouble()==11&&info->text().contains(QStringLiteral("年龄：11")),"悬停未选取最近整数年龄或同步两图");
+    const auto pos=mouse(hp,10.6,25);auto *info=ready(hp);require(hp->property("hoverAge").toDouble()==11&&gp->property("hoverAge").toDouble()==11&&info->text().contains(QStringLiteral("年龄：11")),"悬停未选取最近整数年龄或同步两图");
     require(hp->rect().contains(info->geometry())&&std::abs(info->x()-pos.x())<200&&std::abs(info->y()-pos.y())<150,"悬停提示没有放在鼠标附近或越界");
     QTest::mouseClick(hp,Qt::LeftButton,Qt::NoModifier,QPoint(60,45));require(hp->property("hoverAge").toDouble()==11,"左键点击改变了悬停虚线");
-    mouse(hp,18,18);info=ready(hp);require(info->text().contains("172")&&info->text().contains("344 cm"),"悬停成年结果换算错误");
-    auto expected=value.extension.curve;expected.minimum_growth=4;expected.minimum_mode=runtime::GrowthMinimumMode::additive;runtime::fit_growth_curve(expected);
-    const auto shown=dialog->findChild<QLabel *>("GrowthCurveStageRate5")->text().toDouble();require(std::abs(shown-runtime::growth_curve_rate(expected,12.5))<=.051,"每年增长仍显示基础值而非实际增长");
+    mouse(hp,25,25);info=ready(hp);require(info->text().contains("200")&&info->text().contains("400 cm"),"悬停规划终点结果换算错误");
+    auto expected=value.extension.curve;runtime::set_growth_stage_age(expected,7,22);runtime::resize_growth_curve(expected,25);runtime::apply_growth_template(expected,0);expected.minimum_growth=4;expected.minimum_mode=runtime::GrowthMinimumMode::additive;runtime::fit_growth_curve(expected);
+    const auto shown=dialog->findChild<QLabel *>("GrowthCurveStageRate5")->text().toDouble();require(std::abs(shown-runtime::growth_curve_rate(expected,15.5))<=.051,"每年增长仍显示基础值而非实际增长");
     capture(dialog,"-hover.png");QEvent leave(QEvent::Leave);QApplication::sendEvent(hp,&leave);require(!hp->property("hoverAge").isValid()&&!gp->property("hoverAge").isValid()&&!info->isVisible(),"离开图表未清除虚线和浮层");
     require(value==original,"悬停或草稿修改了场景");auto *binding=dynamic_cast<editor::parameter_widgets::Context *>(dialog->findChild<QObject *>("ParameterWidgetContext"));binding->commit("extension/curve/GrowthCurveBirth",{false,0,100,2.5},[]{});
   },false);
@@ -78,7 +96,10 @@ static void growth_curve_panel(QApplication &app){
   },true);
   require(value.extension.curve.planned_age==25&&value.extension.curve.height_in_cm&&value.extension.curve.growth_in_cm&&correct_scale(),"参数没有保存");
   value.transform.general_scale=1.234;
-  open([&](QDialog *dialog){dialog->findChild<QComboBox *>("GrowthCurveHeightUnit")->setCurrentIndex(0);dialog->findChild<QComboBox *>("GrowthCurveGrowthUnit")->setCurrentIndex(0);},true);
+  open([&](QDialog *dialog){dialog->findChild<QComboBox *>("GrowthCurveHeightUnit")->setCurrentIndex(0);dialog->findChild<QComboBox *>("GrowthCurveGrowthUnit")->setCurrentIndex(0);
+    dialog->findChild<QToolButton *>("GrowthCurveGenitalia")->click();auto *s=control(dialog,"GrowthCurveGenitaliaAdult");s->selectAll();QTest::keyClicks(s,"187.25");QTest::keyClick(s,Qt::Key_Return);
+  },true);
+  require(value.extension.curve.genitalia_adult_scale==187.25&&value.extension.curve.genitalia_child_scale==80,"局部比例提交或先前取消错误");
   require(value.transform.general_scale==1.234,"单位选择修改手工 Scale");const auto scale=value.transform.general_scale;enabled->click();require(!value.extension.curve.enabled&&value.transform.general_scale==scale,"关闭曲线改变 Scale");
   std::string sample_error;QTimer::singleShot(0,[&]{auto *dialog=qobject_cast<QDialog *>(app.activeModalWidget());try{require(dialog&&dialog->windowTitle().contains(QStringLiteral("示例身高")),"独立调试入口未打开示例编辑器");dialog->resize(1080,760);app.processEvents();auto *plot=dialog->findChild<QWidget *>("GrowthCurveHeightPlot");mouse(plot,18,18);auto *info=ready(plot);require(info->text().contains("180 cm"),"独立调试示例身高错误");capture(dialog,"-standalone.png");}catch(const std::exception &e){sample_error=e.what();}if(dialog)dialog->reject();});
   require(editor::growth_curve_preview()==0,"独立调试入口失败");if(!sample_error.empty())throw std::runtime_error(sample_error);

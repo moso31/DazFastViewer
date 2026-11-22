@@ -65,9 +65,9 @@ static void volume(){
   require(part.faces.size()==36&&finger.parts[12].polygons==18,"小指没有完整计入三节面组");near(finger.parts[12].liters,3000,1e-9,"小指统计混入另一侧");
   std::set<uint32_t> groups;for(auto f:part.faces)groups.insert(finger.inspection->faces.at(f).group);require(groups==std::set<uint32_t>{0,1,2},"分色范围与三节小指统计不一致");
 }
-static editor::Document growth_document(){
+static editor::Document growth_document(bool male=false){
   editor::Document d;d.generation=1;d.loaded.scene.meshes={cube()};ir::Instance instance;instance.id="figure/mesh";d.loaded.scene.instances={instance};
-  runtime::Target t;t.id=instance.id;t.instance=0;for(const auto &v:runtime::growth_values(3,.5)){runtime::Morph m;m.id=m.label=v.label;m.evaluable=true;m.minimum=-2;m.maximum=2;t.morphs.push_back(m);}d.catalog.targets={t};
+  runtime::Target t;t.id=instance.id;t.instance=0;if(male)t.auto_fit_base="/Genesis 8/Male";for(const auto &v:runtime::growth_values(t,3,.5,.5)){runtime::Morph m;m.id=m.label=v.label;m.evaluable=true;m.minimum=-2;m.maximum=2;t.morphs.push_back(m);}d.catalog.targets={t};
   runtime::Skin skin;skin.id="figure";for(const char *name:{"hip","head","lHand","rHand","lFoot","rFoot"}){runtime::Joint j;j.id=name;skin.joints.push_back(j);}skin.initial.resize(skin.joints.size());d.skeletons.skins={skin};daz::AssetObject actor;actor.figure=true;actor.content_type="Actor/Character";d.loaded.objects={actor};
   runtime::FormulaGraph graph;graph.skin=0;for(size_t i=0;i<t.morphs.size();++i){runtime::Channel c;c.binding.index=uint32_t(i);graph.morph_channels.push_back(int(graph.channels.size()));graph.channels.push_back(c);}
   runtime::Channel root;root.binding={runtime::Property::general_scale,0,0};root.initial=1;graph.channels.push_back(root);
@@ -144,9 +144,12 @@ static void serialization(const fs::path &folder){
   s.values[0].extension.fatness=1.25;s.values[1].extension.fatness=-.125;
   s.values[0].extension.scale_multiplier=1.25;s.values[0].extension.scale_round=true;s.values[0].extension.scale_round_exponent=-4;
   s.values[0].extension.age=0;s.values[0].extension.baby_enabled=true;s.values[0].extension.baby_begin=.25;s.values[0].extension.baby_end=7;s.values[0].extension.baby_strength=.65;s.values[0].extension.baby_blend=false;s.values[0].extension.baby_scale_isolated=true;
+  s.values[1].extension.male_scale_isolated=true;
   s.parameter_settings[d.catalog.targets[0].id]["extension/GrowthBabyEnd"]={true,0,10,.25};
   s.values[0].extension.curve.enabled=true;s.values[0].extension.curve.minimum_growth=1.25;s.values[0].extension.curve.minimum_mode=runtime::GrowthMinimumMode::additive;runtime::apply_growth_template(s.values[0].extension.curve,2);runtime::fit_growth_curve(s.values[0].extension.curve);runtime::move_growth_peak(s.values[0].extension.curve,13.375);
   s.parameter_settings[d.catalog.targets[0].id]["extension/curve/GrowthCurveMinimum"]={false,0,8,.125};
+  s.values[0].extension.curve.genitalia_child_scale=72.5;s.values[0].extension.curve.genitalia_adult_scale=157.5;
+  s.parameter_settings[d.catalog.targets[0].id]["extension/curve/GrowthCurveGenitaliaChild"]={false,0,100,2.5};
   {auto &c=s.values[0].extension.curve;runtime::resize_growth_curve(c,25);c.puberty_weight=2.5;c.height_in_cm=true;c.growth_in_cm=true;}
   s.values[0].favorites.emplace();s.values[1].favorites.emplace();s.control_favorites.emplace();
   s.values[0].favorites->nodes[""]["transform/general_scale"]=false;s.values[1].favorites->nodes[""]["transform/general_scale"]=true;
@@ -156,8 +159,10 @@ static void serialization(const fs::path &folder){
   s.parameter_settings[d.catalog.targets[0].id]["parameters//special/follow_smoothing_iterations"]={true,0,400,1};
   auto saved=editor::snapshot_json(d,s);auto bad=saved;bad["objects"][d.catalog.targets[1].id]["extension"]["density"]=-1;bool rejected=false;try{editor::apply_snapshot_json(d,s,bad);}catch(...){rejected=true;}require(rejected&&editor::snapshot_json(d,s)==saved,"失败覆盖留下部分修改");
   bad=saved;bad["objects"][d.catalog.targets[1].id]["extension"]["fatness"]="invalid";rejects([&]{editor::apply_snapshot_json(d,s,bad);},"非法肥胖存档未拒绝");require(editor::snapshot_json(d,s)==saved,"非法肥胖存档留下部分修改");
-  auto legacy=saved;legacy.erase("control_favorites");for(auto &object:legacy["objects"]){object.erase("favorites");for(const char *key:{"fatness","baby_enabled","baby_begin","baby_end","baby_strength","baby_blend","baby_scale_isolated"})object["extension"].erase(key);}auto old=editor::initial_snapshot(d);editor::apply_snapshot_json(d,old,legacy);
+  auto legacy=saved;legacy.erase("control_favorites");for(auto &object:legacy["objects"]){object.erase("favorites");for(const char *key:{"fatness","baby_enabled","baby_begin","baby_end","baby_strength","baby_blend","baby_scale_isolated","male_scale_isolated"})object["extension"].erase(key);for(const char *key:{"genitalia_child_scale","genitalia_adult_scale"})object["extension"]["growth_curve"].erase(key);}auto old=editor::initial_snapshot(d);editor::apply_snapshot_json(d,old,legacy);
+  require(old.values[0].extension.curve.genitalia_child_scale==80&&old.values[0].extension.curve.genitalia_adult_scale==140,"旧存档未使用 test7 局部模板");
   require(old.values[0].extension.fatness==.5&&old.values[1].extension.fatness==.5,"旧存档肥胖默认值错误");
+  require(!old.values[1].extension.male_scale_isolated,"旧存档自动改变了男性根缩放公式");
   require(!old.values[0].extension.baby_enabled&&old.values[0].extension.baby_end==7&&old.values[0].extension.baby_strength==.6&&old.values[0].extension.baby_blend&&!old.values[0].extension.baby_scale_isolated,"旧场景的婴儿期默认设置或外形隔离状态错误");
   require(!old.control_favorites&&!old.values[0].favorites,"旧版扩展未保留收藏迁移入口");
   {auto without=saved;for(auto &object:without["objects"]){object.erase("follow_smoothing_iterations");object.erase("torso_correction_iterations");}auto restored=editor::initial_snapshot(d);editor::apply_snapshot_json(d,restored,without);require(restored.values[0].follow_smoothing_iterations==96&&restored.values[0].torso_correction_iterations==192,"旧存档的服装跟随默认次数错误");}
@@ -174,7 +179,7 @@ static void serialization(const fs::path &folder){
   previous["reference_template"]=0;previous["adult_age"]=previous["planned_age"];previous["chart_age_max"]=40;previous.erase("shape");previous.erase("planned_age");previous.erase("growth_factor");
   editor::apply_snapshot_json(d,migrated,previous_curve);require(migrated.values[0].extension.curve.shape.reference_template==runtime::GrowthCurveShape::custom_template,"旧曲线未作为自定义形状保留");
   for(double age:{0.,3.,8.,18.,25.,50.})near(runtime::growth_curve_scale(migrated.values[0].extension.curve,age),runtime::growth_curve_scale(s.values[0].extension.curve,age),1e-9,"旧 PCHIP 曲线迁移改变实际 Scale");
-  for(const auto *key:{"planned_age","growth_factor","puberty_weight"}){bad=saved;bad["objects"][d.catalog.targets[0].id]["extension"]["growth_curve"][key]=-1;rejected=false;try{editor::apply_snapshot_json(d,s,bad);}catch(...){rejected=true;}require(rejected&&editor::snapshot_json(d,s)==saved,"新增曲线参数无效存档未原子拒绝");}
+  for(const auto *key:{"planned_age","growth_factor","puberty_weight","genitalia_child_scale","genitalia_adult_scale"}){bad=saved;bad["objects"][d.catalog.targets[0].id]["extension"]["growth_curve"][key]=-1;rejected=false;try{editor::apply_snapshot_json(d,s,bad);}catch(...){rejected=true;}require(rejected&&editor::snapshot_json(d,s)==saved,"新增曲线参数无效存档未原子拒绝");}
   bad=saved;bad["objects"][d.catalog.targets[0].id]["extension"]["growth_curve"]["shape"]["points"][2][0]=0;rejected=false;try{editor::apply_snapshot_json(d,s,bad);}catch(...){rejected=true;}require(rejected&&editor::snapshot_json(d,s)==saved,"无效曲线存档产生部分覆盖");
   bad=saved;bad["objects"][d.catalog.targets[1].id]["favorites"]["nodes"][""]["transform/general_scale"]="invalid";rejected=false;try{editor::apply_snapshot_json(d,s,bad);}catch(...){rejected=true;}require(rejected&&editor::snapshot_json(d,s)==saved,"错误收藏格式产生部分覆盖");
   const auto sidecar=editor::extension_path(file);editor::save_scene_extension(sidecar,d,s);auto restored=editor::load_scene_extension(sidecar,{folder},77);require(editor::snapshot_json(*restored.document,restored.snapshot)==saved,"保存重开数据不一致");require(daz::read_document_file(file)==original,"修改了源 DUF");
@@ -190,8 +195,11 @@ static void serialization(const fs::path &folder){
 }
 #include "growth_curve_real.inl"
 #include "growth_composition.inl"
+#include "growth_male.inl"
 int main(int argc,char **argv){
-  try{rules();volume();growth();baby_growth();growth_curve_checks();growth_composition();const auto folder=fs::temp_directory_path()/("dfv-growth-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(folder);serialization(folder);fs::remove_all(folder);
+  try{rules();volume();growth();baby_growth();growth_curve_checks();growth_composition();growth_male_checks();const auto folder=fs::temp_directory_path()/("dfv-growth-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(folder);serialization(folder);fs::remove_all(folder);
+    if(argc>2&&std::string(argv[2])=="--genitalia"){real_growth_genitalia(fs::u8path(argv[1]));return 0;}
+    if(argc>3&&std::string(argv[2])=="--male"){real_growth_male(fs::u8path(argv[1]),fs::u8path(argv[3]));return 0;}
     if(argc>4&&std::string(argv[2])=="--inspect"){
       const auto file=fs::u8path(argv[1]),output=fs::u8path(argv[4]);const std::string identity=argv[3];fs::create_directories(output);
       std::cout<<"正在加载面片检查示例场景"<<std::endl;

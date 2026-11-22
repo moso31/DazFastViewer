@@ -130,8 +130,34 @@
       if(!check(extension_panel_->findChild<QDoubleSpinBox *>("ObjectDensity")->isVisible()==!character&&extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge")->isVisible()==character,"重量面板显示了错误参数集"))return;
       auto *fatness=extension_panel_->findChild<QDoubleSpinBox *>("GrowthFatness");
       if(!check(fatness&&fatness->isVisible()==character&&fatness->value()==snapshot_.values[extension_prop_].extension.fatness,"肥胖控件未正确恢复或显示"))return;
+      const bool male=runtime::growth_male(document_->catalog.targets.at(size_t(extension_prop_)));
+      auto *baby=extension_panel_->findChild<QCheckBox *>("GrowthBabyEnabled");
+      if(male&&!check(baby&&!baby->isEnabled()&&!baby->isChecked()&&baby->text().contains("G8M")&&!extension_panel_->findChild<QWidget *>("GrowthBabyDetails")->isVisible(),"男性面板刷新后丢失婴儿期限制"))return;
+      if(character){
+        if(test_stage_!=1)return;
+        ++test_stage_;
+        const bool available=has_active_growth_genitalia(*document_,snapshot_,size_t(extension_prop_));
+        bool inspected=false;QTimer inspect;inspect.setSingleShot(true);
+        connect(&inspect,&QTimer::timeout,this,[&]{
+          auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());if(!dialog)return;
+          auto *toggle=dialog->findChild<QToolButton *>("GrowthCurveGenitalia");
+          auto *child=dialog->findChild<QDoubleSpinBox *>("GrowthCurveGenitaliaChild");
+          auto *adult=dialog->findChild<QDoubleSpinBox *>("GrowthCurveGenitaliaAdult");
+          inspected=toggle&&child&&adult&&toggle->isEnabled()==available&&!child->isVisible()&&!adult->isVisible();
+          if(inspected&&available){
+            toggle->click();const auto &curve=snapshot_.values[extension_prop_].extension.curve;
+            inspected=child->isVisible()&&adult->isVisible()&&std::abs(child->value()-curve.genitalia_child_scale)<1e-8&&std::abs(adult->value()-curve.genitalia_adult_scale)<1e-8;
+            QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
+            inspected=dialog->grab().save(QString::fromStdWString((output_/"growth-curve-genitalia.png").wstring()))&&inspected;
+          }
+          dialog->reject();
+        });
+        inspect.start(0);extension_panel_->findChild<QPushButton *>("GrowthCurveEdit")->click();
+        if(!check(inspected,"当前角色的 Genitalia 曲线入口或端点错误"))return;
+        extension_checks_.push_back({{"check","growth-curve-genitalia"},{"available",available}});
+      }
       for(size_t t=0;t<snapshot_.values.size();++t)if(water::find(document_->waters,document_->catalog.targets[t].id)&&!check(!snapshot_.values[t].selectable,"旧存档水体仍可在视口选中"))return;
-      extension_checks_.push_back({{"check","weight-module-assignment"},{"id",document_->catalog.targets[extension_prop_].id},{"character",character},{"kind",int(snapshot_.values[extension_prop_].extension.kind)},{"fatness",fatness->value()}});
+      extension_checks_.push_back({{"check","weight-module-assignment"},{"id",document_->catalog.targets[extension_prop_].id},{"character",character},{"male",male},{"baby_enabled_control",baby&&baby->isEnabled()},{"kind",int(snapshot_.values[extension_prop_].extension.kind)},{"fatness",fatness->value()}});
       screen_save("weight-module.png");finish_test(true);return;
     }
     if(test_stage_==0){

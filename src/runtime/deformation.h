@@ -23,7 +23,7 @@ class DeformationRuntime {
   struct PushCache {std::vector<ir::Vec3> input,output;bool initialized=false;};
   std::map<uint32_t,PushCache> push_before_,push_after_;
   std::vector<std::unique_ptr<FormulaRuntime>> formulas_;
-  std::vector<std::vector<uint32_t>> baby_scale_formulas_;
+  std::vector<std::vector<uint32_t>> baby_scale_formulas_,male_scale_formulas_;
   std::vector<Properties> previous_;
   std::vector<std::vector<JointPose>> previous_poses_;
   std::vector<std::vector<float>> effective_;
@@ -34,6 +34,8 @@ class DeformationRuntime {
   std::vector<SurfaceAttachment> surface_attachments_;
   struct Graft {uint32_t follower,source;ir::Transform relative;bool initialized=false;};
   std::vector<Graft> grafts_;
+  struct GenitaliaBinding {size_t host;GenitaliaJoints joints;};
+  std::map<size_t,GenitaliaBinding> genitalia_;
   struct GraftMask {uint32_t follower,source;bool switchable;};
   std::vector<GraftMask> graft_masks_;
   std::vector<std::set<uint32_t>> mask_bases_;

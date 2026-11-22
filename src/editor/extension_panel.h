@@ -27,9 +27,10 @@ public:
   std::function<void(runtime::ObjectExtension,bool,double)> changed;
   std::function<void(bool)> multiply_scale;
   std::function<GrowthCurvePreview()> prepare_curve_preview;
+  std::function<bool()> has_active_genitalia;
   std::function<void(runtime::ObjectExtension,const GrowthCurveSettings &)> curve_edited;
   std::function<void(const runtime::WeightResult &,const std::string &)> inspect_requested;
-  void bind(const runtime::ObjectExtension &value,bool new_selection=false);
+  void bind(const runtime::ObjectExtension &value,bool new_selection=false,bool male=false);
   void expand();
   void pending();
   void result(const runtime::WeightResult &value,const std::string &error={});

@@ -54,7 +54,19 @@ static void growth_curve_checks(){
   c.adult_scale=c.birth_scale;fit_growth_curve(c);require(c.shape==custom_shape&&c.growth_factor==0,"零额外增长丢失形状");
   c.adult_scale=123;fit_growth_curve(c);near(growth_curve_scale(c,18),123,1e-9,"零增长后无法基于保留形状恢复拟合");
   resize_growth_curve(c,25);require(c.shape.reference_template==GrowthCurveShape::custom_template,"规划年龄编辑未标记自定义");
-  apply_growth_template(c,1);require(c.shape.reference_template==1&&c.planned_age==18,"参考模板未恢复规划年龄");near(c.shape.points[5].age,11.7,0,"参考模板未恢复峰值年龄");near(c.shape.points[3].age,5,0,"参考模板未恢复儿童期年龄");
+  apply_growth_template(c,1);require(c.shape.reference_template==1&&c.planned_age==25&&c.shape.points.back().age==18,"切换模板改变了规划或成年年龄");near(c.shape.points[5].age,11.5,0,"较早峰值未对齐半岁");near(c.shape.points[3].age,5,0,"参考模板未恢复儿童期年龄");
+  set_growth_stage_age(c,7,22.25);const auto factor=c.growth_factor;
+  apply_growth_template(c,2);const auto late=c.shape;
+  const std::array<double,8> stretched{0,1,2.5,6,10,17,19.5,22.25};
+  for(size_t i=0;i<stretched.size();++i)near(c.shape.points[i].age,stretched[i],0,"中间阶段未围绕小数成年年龄等比拉伸并就近对齐");
+  apply_growth_template(c,1);apply_growth_template(c,2);require(c.shape==late&&c.planned_age==25&&c.growth_factor==factor,"反复切换模板累计漂移或改变了拟合倍率");
+  for(double short_age:{3.5,3.001,2.,.01}){
+    auto short_curve=GrowthCurve{};
+    for(size_t i=1;i<8;++i)short_curve.shape.points[i].age=short_age*i/7.;
+    apply_growth_template(short_curve,2);validate_growth_curve(short_curve);
+    near(short_curve.shape.points.back().age,short_age,1e-15,"短模板丢失成年年龄");
+    if(short_age==3.5)for(size_t i=1;i<7;++i)near(short_curve.shape.points[i].age,i*.5,0,"短模板未保留所有可用半岁格");
+  }
   for(auto &p:c.shape.points)p.rate=0;const auto empty=c;rejected=false;try{fit_growth_curve(c);}catch(...){rejected=true;}require(rejected&&c==empty,"零面积形状被偷偷替换或未提示无解");
 
   c=GrowthCurve{};near(c.shape.points[5].age,12.5,0,"默认峰值年龄不是 12.5");near(c.shape.points[6].age,15,0,"默认减速年龄不是 15");
@@ -63,5 +75,16 @@ static void growth_curve_checks(){
   for(double age:{8.,25.,.5,50.}){resize_growth_curve(c,age);require(c.shape==stages&&c.growth_factor==multiplier,"规划年龄改变形状或增长倍率");fit_growth_curve(c);near(growth_curve_scale(c,age),100,1e-9,"独立规划边界拟合错误");c.growth_factor=multiplier;}
   set_growth_stage_age(c,7,22);require(c.planned_age==50&&c.shape.points[6].age==15,"成年阶段修改影响规划年龄或减速阶段");
   const auto valid=c;rejected=false;try{set_growth_stage_age(c,5,16);}catch(...){rejected=true;}require(rejected&&c==valid,"阶段顺序冲突未原子拒绝");
+
+  ObjectExtension host;host.kind=ExtensionKind::growth;host.curve.enabled=true;
+  require(!growth_genitalia_scales(host,false),"停用附件仍有局部缩放");
+  for(double age:{0.,3.,8.}){host.age=age;const auto values=*growth_genitalia_scales(host,true);for(auto v:values)near(v,.8,1e-6,"幼年模板错误");}
+  host.age=12;const auto middle=*growth_genitalia_scales(host,true);
+  const double share=(growth_curve_scale(host.curve,12)-growth_curve_scale(host.curve,8))/(growth_curve_scale(host.curve,18)-growth_curve_scale(host.curve,8));
+  near(middle[0],.8+.6*share*share*(3-2*share),1e-6,"局部缩放没有使用生长曲线的实际速率");
+  for(double age:{18.,19.,90.}){host.age=age;const auto values=*growth_genitalia_scales(host,true);for(size_t i=0;i<values.size();++i)near(values[i],i==2?1.5:1.4,1e-6,"成年局部模板错误或继续增长");}
+  host.curve.growth_factor=0;host.age=13;near(growth_puberty_progress(host.curve,13),.5,1e-10,"恒定身高的阶段过渡错误");
+  host.curve.planned_age=4;near(growth_puberty_progress(host.curve,4),1,0,"缩短规划后未达到成年端点");
+  host.curve.enabled=false;require(!growth_genitalia_scales(host,true),"关闭曲线仍有局部缩放");
 
 }

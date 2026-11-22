@@ -2,9 +2,11 @@
 #include "runtime/growth_curve.h"
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
+namespace dfv::ir {struct Instance;}
 namespace dfv::runtime {
 enum class ExtensionKind {none,growth,density};
 struct ObjectExtension {
@@ -15,6 +17,8 @@ struct ObjectExtension {
   bool baby_enabled=false,baby_blend=true;
   // 首次启用婴儿期后隔离 Baby 的根缩放 ERC；关闭后保留隔离，避免重新触发负缩放。
   bool baby_scale_isolated=false;
+  // G8M 首次应用生长或曲线后隔离 Youth Morph 的根缩放，整体尺寸交给生长模块。
+  bool male_scale_isolated=false;
   bool scale_round=false;
   int scale_round_exponent=1;
   GrowthCurve curve;
@@ -28,11 +32,19 @@ std::vector<GrowthValue> growth_values(double age,double strength);
 std::vector<GrowthValue> growth_values(double age,double strength,double fatness);
 double growth_baby_weight(const ObjectExtension &value);
 struct Target;
+// 由角色原生基型识别，不根据角色显示名或所安装的异性 Clone 推断。
+bool growth_male(const Target &target);
+struct Skin;
+using GenitaliaJoints=std::array<size_t,9>;
+std::optional<GenitaliaJoints> growth_genitalia_joints(const Target &host,const ir::Instance &graft,const Skin &skin);
+std::optional<std::array<float,9>> growth_genitalia_scales(const ObjectExtension &host,bool graft_enabled);
+std::vector<GrowthValue> growth_values(const Target &target,double age,double strength,double fatness);
 struct Properties;
 struct FormulaGraph;
 class FormulaRuntime;
 std::vector<uint32_t> growth_baby_scale_formulas(const Target &target,const FormulaGraph &graph);
-void configure_growth_formulas(FormulaRuntime &runtime,const std::vector<uint32_t> &formulas,const ObjectExtension &value);
+std::vector<uint32_t> growth_male_scale_formulas(const Target &target,const FormulaGraph &graph);
+void configure_growth_formulas(FormulaRuntime &runtime,const std::vector<uint32_t> &formulas,const ObjectExtension &value,const std::vector<uint32_t> &male_formulas={});
 // 一次写入全部年龄形变，返回未提供或不可求值的参数名。
 std::vector<std::string> apply_growth(const Target &target,Properties &values);
 }
