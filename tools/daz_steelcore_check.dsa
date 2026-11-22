@@ -1,0 +1,125 @@
+// 用独立 DAZ Studio 实例验证可调铁网；所有输出均放在指定的验收目录。
+(function () {
+    var root = App.scriptArgs[0], output = App.scriptArgs[1];
+    var report = {status: "RUNNING", version: App.versionString, cases: []};
+    function readJson(path) {
+        var f = new DzFile(path);
+        if (!f.open(DzFile.ReadOnly)) throw Error("Cannot read " + path);
+        var value = JSON.parse(f.read()); f.close(); return value;
+    }
+    function writeJson(path, value) {
+        var f = new DzFile(path);
+        if (!f.open(DzFile.WriteOnly)) throw Error("Cannot write " + path);
+        f.write(JSON.stringify(value)); f.close();
+    }
+    function save() { writeJson(output + "/daz-check.json", report); }
+    function require(ok, message) { if (!ok) throw Error(message); }
+    function xyz(p) { return [p.x, p.y, p.z]; }
+    function distance(a, b) {
+        var dx=a[0]-b[0], dy=a[1]-b[1], dz=a[2]-b[2];
+        return Math.sqrt(dx*dx+dy*dy+dz*dz);
+    }
+    var figure, object, controls, manifest, baseline, gridIds = [], otherIds = [];
+    function bind() {
+        figure = Scene.findNodeByLabel("SteelcoreCrate Adjustable");
+        require(figure, "Missing figure"); object = figure.getObject(); controls = [];
+        for (var i=0; i<manifest.controls.length; i++) {
+            var p = figure.findProperty(manifest.controls[i]);
+            require(p, "Missing control " + manifest.controls[i]); controls.push(p);
+        }
+    }
+    function geometry() {
+        object.forceCacheUpdate(figure);
+        var mesh=object.getCachedGeom();
+        require(mesh && mesh.getNumVertices()===manifest.vertices, "Vertex count mismatch");
+        return mesh;
+    }
+    function setValues(values) {
+        for (var i=0;i<4;i++) controls[i].setValue(values[i]);
+        return geometry();
+    }
+    function verify(name, values, exportMesh) {
+        var mesh=setValues(values), counts=[], maxFrameError=0;
+        for (var d=0;d<2;d++) {
+            var rods=manifest.rods[d===0?"Horizontal":"Vertical"], active=0;
+            for (var r=0;r<rods.length;r++) {
+                var rod=rods[r], ids=rod.vertices, start=xyz(mesh.getVertex(ids[0])), span=0;
+                for(var v=1;v<ids.length;v++) span=Math.max(span,distance(start,xyz(mesh.getVertex(ids[v]))));
+                if(span>.01) active++;
+                if(r<values[d]) {
+                    require(span>50, name+": active rod shortened");
+                    // 对径顶点距离应按粗细倍数变化；弯曲横杆也按截面中心缩放。
+                    var opposite=ids[rod.ring_size/2];
+                    var diameter=distance(start,xyz(mesh.getVertex(opposite)));
+                    var expected=baseline[d][r]*values[d+2];
+                    require(Math.abs(diameter-expected)<.002, name+": diameter mismatch " + d + "/" + r + " " + diameter + "/" + expected);
+                } else require(span<.002, name+": unused rod visible");
+            }
+            require(active===values[d], name+": rod count mismatch " + active);counts.push(active);
+        }
+        for(var j=0;j<otherIds.length;j++)
+            maxFrameError=Math.max(maxFrameError,distance(otherIds[j][1],xyz(mesh.getVertex(otherIds[j][0]))));
+        require(maxFrameError<.002,name+": non-M13 geometry changed");
+        if(exportMesh) {
+            var points=[];for(var v=0;v<gridIds.length;v++)points.push([gridIds[v],xyz(mesh.getVertex(gridIds[v]))]);
+            writeJson(output+"/"+name+"-vertices.json",points);
+        }
+        report.cases.push({name:name,values:values,counts:counts,frame_error_cm:maxFrameError});save();
+    }
+    try {
+        save(); manifest=readJson(root+"/steelcore-grid-manifest.json");
+        App.getContentMgr().addContentDirectory(root,false);
+        App.getContentMgr().addContentDirectory(manifest.source_root,false);
+        require(App.getContentMgr().openFile(root+"/"+manifest.scene,false),"Scene load failed");
+        bind();report.loaded=true;save();
+        // 先展开所有预留杆，记录每根原截面的直径，后续检查不同数量与粗细组合。
+        var mesh=setValues([manifest.maximum,manifest.maximum,1,1]), lookup={}, directions=["Horizontal","Vertical"];
+        baseline=[];
+        for(var d=0;d<2;d++) {
+            var rods=manifest.rods[directions[d]], diameters=[];
+            for(var r=0;r<rods.length;r++) {
+                var ids=rods[r].vertices;
+                diameters.push(distance(xyz(mesh.getVertex(ids[0])),xyz(mesh.getVertex(ids[rods[r].ring_size/2]))));
+                for(var v=0;v<ids.length;v++){gridIds.push(ids[v]);lookup[ids[v]]=true;}
+            }
+            baseline.push(diameters);
+        }
+        for(var v=0;v<manifest.original_vertices;v++)if(!lookup[v])otherIds.push([v,xyz(mesh.getVertex(v))]);
+        verify("default",[2,9,1,1],true);
+        for(var n=0;n<=manifest.maximum;n++) {
+            verify("horizontal-"+n,[n,9,.5,1],false);
+            verify("vertical-"+n,[2,n,1,1.5],false);
+        }
+        verify("empty-thick",[0,0,3,3],true);
+        verify("dense-thin",[manifest.maximum,manifest.maximum,.35,.35],true);
+        verify("mixed",[7,13,.6,1.2],true);
+        var door=figure.findNodeChild("Door",true);require(door,"Missing Door bone");
+        var before=xyz(geometry().getVertex(gridIds[0]));
+        door.getYRotControl().setValue(-45);mesh=geometry();
+        require(distance(before,xyz(mesh.getVertex(gridIds[0])))>1,"Door did not move grid");
+        var moved=[];for(var v=0;v<gridIds.length;v++)moved.push([gridIds[v],xyz(mesh.getVertex(gridIds[v]))]);
+        writeJson(output+"/door-open-vertices.json",moved);
+        door.getYRotControl().setValue(0);verify("door-reset",[7,13,.6,1.2],false);
+        report.door=true;save();
+        var roundtrip=output+"/roundtrip.duf";
+        var io=App.getAssetIOMgr(), filter=io.getFilter(io.findFilter("DzSceneAssetFilter"));
+        var options=new DzFileIOSettings();filter.getDefaultOptions(options);
+        options.setBoolValue("RunSilent",true);options.setBoolValue("CompressOutput",false);
+        require(io.doSaveWithOptions(filter,options,true,roundtrip,output,"").valueOf()===0,"Scene save failed");
+        Scene.clear();require(App.getContentMgr().openFile(roundtrip,false),"Scene reload failed");
+        bind();var saved=[];for(var i=0;i<4;i++)saved.push(controls[i].getValue());
+        var expectedSaved=[7,13,.6,1.2];
+        for(var i=0;i<4;i++)require(Math.abs(saved[i]-expectedSaved[i])<.000001,"Saved values changed: "+saved);
+        verify("roundtrip",saved,true);
+        report.roundtrip=true;
+        require(App.getContentMgr().openFile(manifest.source,true),"Original model merge failed");
+        var original=Scene.findNodeByLabel("SteelcoreCrate");require(original,"Missing original model");
+        original.getObject().forceCacheUpdate(original);
+        var originalBefore=xyz(original.getObject().getCachedGeom().getVertex(gridIds[0]));
+        verify("alongside-original",[manifest.maximum,manifest.maximum,.5,.5],false);
+        original.getObject().forceCacheUpdate(original);
+        require(distance(originalBefore,xyz(original.getObject().getCachedGeom().getVertex(gridIds[0])))<.00001,"Original model was affected");
+        report.independent=true;report.status="PASS";save();
+    } catch(e) {report.status="FAIL";report.error=String(e);save();}
+    App.delayedExit();
+})();

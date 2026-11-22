@@ -1,0 +1,115 @@
+// 独立 DAZ 实例验收：铁网隐藏、玻璃默认值、五种原材质、保存重载及开门采样。
+(function () {
+    var root=App.scriptArgs[0], output=App.scriptArgs[1];
+    var report={status:"RUNNING",version:App.versionString,cases:[],presets:[]};
+    function read(path) {var f=new DzFile(path);if(!f.open(DzFile.ReadOnly))throw Error(path);var d=JSON.parse(f.read());f.close();return d;}
+    function write(path,d) {var f=new DzFile(path);if(!f.open(DzFile.WriteOnly))throw Error(path);f.write(JSON.stringify(d));f.close();}
+    function save(){write(output+"/daz-check.json",report);}
+    function require(ok,message){if(!ok)throw Error(message);}
+    function xyz(v){return [v.x,v.y,v.z];}
+    function distance(a,b){var x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2];return Math.sqrt(x*x+y*y+z*z);}
+    var manifest,figure,object,controls,glass;
+    function materials(node){var s=node.getObject().getCurrentShape(),map={};for(var i=0;i<s.getNumMaterials();i++){var m=s.getMaterial(i);map[m.getName()]=m;}return map;}
+    function bind(){
+        figure=Scene.findNodeByLabel("SteelcoreCrate Glass");require(figure,"Missing glass model");
+        object=figure.getObject();controls=[];
+        for(var i=0;i<manifest.controls.length;i++){var p=figure.findProperty(manifest.controls[i]);require(p,manifest.controls[i]);controls.push(p);}
+        glass=materials(figure).Glass;require(glass,"Missing independent Glass surface");
+    }
+    function select(node){Scene.selectAllNodes(false);node.select(true);Scene.setPrimarySelection(node);}
+    function geometry(){object.forceCacheUpdate(figure);var m=object.getCachedGeom();require(m.getNumVertices()===manifest.vertices,"Vertex count changed");return m;}
+    function values(v){for(var i=0;i<v.length;i++)controls[i].setValue(v[i]);return geometry();}
+    function snapshot(material){
+        var result={},props=material.getPropertyList();
+        for(var i=0;i<props.length;i++){
+            var p=props[i];if(!p.getValue)continue;
+            var v=p.getValue(),name=p.getName();
+            if(typeof v==="number"||typeof v==="string"||typeof v==="boolean")result[name]=v;
+            else if(v && typeof v.red!=="undefined")result[name]=[v.red,v.green,v.blue];
+            if(p.getMapValue){var image=p.getMapValue();result[name+" image"]=image?image.getFilename():null;}
+        }
+        return result;
+    }
+    function sameValues(a,b,label){
+        for(var key in a){
+            require(typeof b[key]!=="undefined",label+": missing "+key);
+            if(typeof a[key]==="number")require(Math.abs(a[key]-b[key])<.00001,label+": "+key+" "+a[key]+" != "+b[key]);
+            else require(JSON.stringify(a[key])===JSON.stringify(b[key]),label+": "+key);
+        }
+    }
+    function exportGeometry(name,mesh){var all=[];for(var i=0;i<mesh.getNumVertices();i++)all.push(xyz(mesh.getVertex(i)));write(output+"/"+name+"-vertices.json",all);}
+    function checkGrid(name,v,exportAll){
+        var mesh=values(v),counts=[];
+        for(var d=0;d<2;d++){
+            var rods=manifest.rods[d===0?"Horizontal":"Vertical"],active=0;
+            for(var r=0;r<rods.length;r++){
+                var ids=rods[r].vertices,first=xyz(mesh.getVertex(ids[0])),span=0;
+                for(var k=1;k<ids.length;k++)span=Math.max(span,distance(first,xyz(mesh.getVertex(ids[k]))));
+                if(span>.001)active++;
+                if(v[4]===1)require(span<.001,"Hidden grid remains visible");
+            }
+            require(active===(v[4]===1?0:v[d]),name+": count mismatch");counts.push(active);
+        }
+        var a=manifest.glass_vertices[0],b=manifest.glass_vertices[manifest.glass_vertices.length*3/4];
+        require(Math.abs(distance(xyz(mesh.getVertex(a)),xyz(mesh.getVertex(b)))-.6)<.001,"Glass thickness changed");
+        if(exportAll)exportGeometry(name,mesh);
+        report.cases.push({name:name,values:v,counts:counts});save();
+    }
+    try {
+        save();manifest=read(App.scriptArgs.length>2?App.scriptArgs[2]:root+"/steelcore-glass-manifest.json");
+        App.getContentMgr().addContentDirectory(root,false);App.getContentMgr().addContentDirectory(manifest.source_root,false);
+        require(App.getContentMgr().openFile(root+"/"+manifest.scene,false),"Load failed");bind();
+        report.glass_default=snapshot(glass);
+        require(Math.abs(report.glass_default["Refraction Weight"]-1)<.00001,"Glass transmission default");
+        require(Math.abs(report.glass_default["Refraction Index"]-1.52)<.00001,"Glass IOR default");
+        require(!report.glass_default["Thin Walled"],"Glass must have solid thickness");
+        checkGrid("default",[2,9,1,1,1],true);
+        checkGrid("visible-maximum",[20,20,3,3,0],true);
+        checkGrid("hidden-maximum",[20,20,3,3,1],false);
+        checkGrid("visible-mixed",[7,13,.6,1.2,0],true);
+        checkGrid("hide-mixed",[7,13,.6,1.2,1],false);
+        checkGrid("restore-mixed",[7,13,.6,1.2,0],false);
+        // 用真实骨骼变换输出玻璃和三个活动门参考点，供独立几何穿插检查。
+        values([20,20,3,3,0]);var door=figure.findNodeChild("Door",true);require(door,"Missing Door");
+        var poses=[],anchors=[4852,4884,4916];
+        var angles=[];for(var tenth=0;tenth<=50;tenth++)angles.push(-tenth/10);
+        for(var integer=6;integer<=140;integer++)angles.push(-integer);
+        for(var sample=0;sample<angles.length;sample++){
+            var angle=angles[sample];
+            door.getYRotControl().setValue(angle);var mesh=geometry(),p=[],a=[];
+            for(var i=0;i<manifest.glass_vertices.length;i++)p.push(xyz(mesh.getVertex(manifest.glass_vertices[i])));
+            for(var i=0;i<anchors.length;i++)a.push(xyz(mesh.getVertex(anchors[i])));
+            poses.push({angle:angle,glass:p,anchors:a});
+        }
+        door.getYRotControl().setValue(0);write(output+"/door-poses.json",{anchor_ids:anchors,poses:poses});
+        report.door_pose_samples=poses.length;save();
+        // 以原模型接受同一预设后的完整材质参数为参照。
+        require(App.getContentMgr().openFile(manifest.source,true),"Original merge failed");
+        var original=Scene.findNodeByLabel("SteelcoreCrate");require(original,"Original missing");
+        glass.findProperty("Glossy Roughness").setValue(.11);glass.findProperty("Refraction Index").setValue(1.6);
+        var protectedGlass=snapshot(glass);
+        for(var preset=1;preset<=5;preset++){
+            var path=manifest.source_root+"/Props/SteelcoreCrate/Material/M0"+preset+".duf";
+            select(original);require(App.getContentMgr().openFile(path,true),"Original preset failed");
+            var expected=materials(original),actual=materials(figure);
+            select(figure);require(App.getContentMgr().openFile(path,true),"Glass model preset failed");
+            for(var i=1;i<=15;i++){
+                var name="M"+(i<10?"0":"")+i;
+                sameValues(snapshot(expected[name]),snapshot(actual[name]),"Preset "+preset+" / "+name);
+            }
+            sameValues(protectedGlass,snapshot(glass),"Glass changed by preset "+preset);
+            report.presets.push({name:"M0"+preset,matched_surfaces:15,glass_unchanged:true});save();
+        }
+        values([7,13,.6,1.2,1]);select(figure);
+        var io=App.getAssetIOMgr(),filter=io.getFilter(io.findFilter("DzSceneAssetFilter")),settings=new DzFileIOSettings();
+        filter.getDefaultOptions(settings);settings.setBoolValue("RunSilent",true);settings.setBoolValue("CompressOutput",false);
+        require(io.doSaveWithOptions(filter,settings,true,output+"/roundtrip.duf",output,"").valueOf()===0,"Save failed");
+        Scene.clear();require(App.getContentMgr().openFile(output+"/roundtrip.duf",false),"Reload failed");bind();
+        var saved=[];for(var i=0;i<controls.length;i++)saved.push(controls[i].getValue());
+        var expectedSaved=[7,13,.6,1.2,1];for(var i=0;i<saved.length;i++)require(Math.abs(saved[i]-expectedSaved[i])<.000001,"Saved morph changed");
+        sameValues(protectedGlass,snapshot(glass),"Saved Glass changed");
+        checkGrid("roundtrip",saved,false);checkGrid("roundtrip-restore",[7,13,.6,1.2,0],false);
+        report.roundtrip=true;report.status="PASS";save();
+    }catch(e){report.status="FAIL";report.error=String(e);save();}
+    App.delayedExit();
+})();
