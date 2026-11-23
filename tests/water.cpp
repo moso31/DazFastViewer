@@ -72,6 +72,19 @@ int main(){try{
   check(!editor::vertex_displacement(coarse.positions,ocean_mesh.positions,true),"expanding mesh was treated as vertex-corresponding");
   const std::vector<ir::Vec3> rest{{0,0,0},{1,1,1}},deformed{{0,3,4},{1,1,1}};
   check(editor::vertex_displacement(rest,deformed,true)==5,"ordinary model displacement diagnostic regressed");check(!editor::vertex_displacement(rest,deformed,false),"same-count remesh invented vertex correspondence");
+  {
+    ir::Transform world{{.5f,-.75f,0,3,.75f,.5f,0,-2,0,0,2,4}};
+    ir::Bounds expected;for(auto p:ocean_mesh.positions)expected.add(world.point(p));
+    const auto all=editor::world_vertex_bounds(ocean_mesh.positions,world);
+    check(all.minimum==expected.minimum&&all.maximum==expected.maximum,"parallel world bounds differ from the vertex scan");
+    ir::Mesh mesh;mesh.positions={{0,0,0},{1,0,0},{0,1,0},{1,1,0},{9,9,9}};
+    mesh.triangles={{{0,1,2}},{{2,1,3}},{{2,3,4}}};const std::array groups{3,3,1};
+    const auto selected=editor::region_vertices(mesh,groups,3);
+    check(selected==std::vector<uint32_t>{0,1,2,3},"head region must include each shared vertex once");
+    expected={};for(size_t i=0;i<4;++i)expected.add(world.point(mesh.positions[i]));
+    const auto head=editor::world_vertex_bounds(mesh.positions,world,std::span<const uint32_t>(selected));
+    check(head.minimum==expected.minimum&&head.maximum==expected.maximum&&editor::world_vertex_bounds(mesh.positions,world,std::span<const uint32_t>{}).empty,"partial or empty head bounds differ from the vertex scan");
+  }
   const auto folder=fs::temp_directory_path()/("dfv-water-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(folder);auto file=folder/"columns.duf";water_fixture::write(file);auto d=water_fixture::load(file);
   auto water=std::make_shared<water::Water>();water->id="native-water";water->config.width=water->config.length=128;water->config.coast=true;water->config.scan_scene=false;water->config.precision=1;
   for(const auto &o:d.loaded.objects)water->config.sources.push_back({o.id,true});water::install(d,water);auto snapshot=editor::initial_snapshot(d);snapshot.options.environment=ir::default_options(true);snapshot.options.tonemapper=ir::default_options(false);

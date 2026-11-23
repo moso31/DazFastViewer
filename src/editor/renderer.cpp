@@ -93,6 +93,7 @@ void Renderer::run(std::stop_token stop) {
   std::atomic<size_t> gpu_device_bytes{0},gpu_host_bytes{0};
   std::ofstream progress_log(output_/"cycles-progress.log");std::string last_progress;
   HoverOverlay overlay;runtime::PickingScene picking;std::vector<runtime::JointRegions> regions;std::vector<uint8_t> pickable;bool geometry_dirty=true;uint64_t clicks=0,pick_revision=0;
+  std::vector<std::vector<uint32_t>> head_indices;
   std::vector<bool> pick_selectable;std::map<std::string,NodeProperties> pick_nodes;
   auto refresh_pickable=[&](const Document &d,const Snapshot &s,const ir::Scene &scene,bool force){
     std::vector<bool> selectable;selectable.reserve(s.values.size());for(const auto &p:s.values)selectable.push_back(p.selectable);
@@ -233,7 +234,7 @@ void Renderer::run(std::stop_token stop) {
       refiner.cancel();refine_pending=false;refine_frames.clear();refined_collision={};
       runtime.reset();render_scene_ptr.reset();pending_runtime.reset();pending_scene.reset();pending_document.reset();
       runtime_document.reset();runtime_source.reset();runtime_frames.reset();
-      current.reset();picking={};regions.clear();pickable.clear();instance_groups.reset();geometry_dirty=true;
+      current.reset();picking={};regions.clear();head_indices.clear();pickable.clear();instance_groups.reset();geometry_dirty=true;
       previous_positions.clear();displacements.clear();powerpose_reference.clear();
       pose_drag.active=powerpose_drag.active=gizmo_drag.active=false;pose_recovery={};pose_paused=false;gizmo_valid=false;
       queued.clear();clay_wait=false;gpu_revision=0;
@@ -402,7 +403,12 @@ void Renderer::run(std::stop_token stop) {
         clay_revision=UINT64_MAX;
         runtime_document=document;runtime_source=group_source;runtime_frames=group_frames;
         regions.clear();regions.resize(render_scene_ptr->instances.size());refresh_pickable(*current,desired,*render_scene_ptr,true);pick_revision=desired.revision;applied_materials=desired.material_overrides;
-        for(const auto &skin:current->skeletons.skins) regions.at(skin.instance)=runtime::joint_regions(render_scene_ptr->meshes.at(render_scene_ptr->instances.at(skin.instance).mesh),skin);
+        head_indices.assign(regions.size(),{});
+        for(const auto &skin:current->skeletons.skins){
+          const auto &mesh=render_scene_ptr->meshes.at(render_scene_ptr->instances.at(skin.instance).mesh);
+          auto &region=regions.at(skin.instance);region=runtime::joint_regions(mesh,skin);
+          head_indices[skin.instance]=region_vertices(mesh,region.body,region.head);
+        }
         geometry_dirty=true;edit_affects_render=false;previous_positions.clear();
         applied_revision=attempted_revision=desired.revision;
         gpu_revision=applied_revision;queued.clear();clay_wait=false;pose_recovery={};
@@ -986,7 +992,7 @@ void Renderer::run(std::stop_token stop) {
         const bool all=state.instance_bounds.size()!=render_scene.instances.size();state.instance_bounds.resize(render_scene.instances.size());state.instance_geometry_bounds.resize(render_scene.instances.size());
         for(uint32_t i=0;i<render_scene.instances.size();++i){const auto &instance=render_scene.instances[i];
           if(!all&&std::none_of(delta.instances.begin(),delta.instances.end(),[&](const auto &e){return e.index==i;})&&std::none_of(delta.visibility.begin(),delta.visibility.end(),[&](const auto &e){return e.index==i;})&&std::none_of(delta.meshes.begin(),delta.meshes.end(),[&](const auto &e){return e.index==instance.mesh;}))continue;
-          auto &bounds=state.instance_geometry_bounds[i];bounds={};for(auto p:render_scene.meshes[instance.mesh].positions)bounds.add(instance.transform.point(p));state.instance_bounds[i]=instance.visible?bounds:ir::Bounds{};
+          auto &bounds=state.instance_geometry_bounds[i];bounds=world_vertex_bounds(render_scene.meshes[instance.mesh].positions,instance.transform);state.instance_bounds[i]=instance.visible?bounds:ir::Bounds{};
         }
         state.group_worlds.clear();for(const auto &id:group_frames->hierarchy.groups)state.group_worlds[id]=group_world(*group_source,render_scene,id,runtime->effective_poses(),&*group_frames);
       }
@@ -1008,9 +1014,8 @@ void Renderer::run(std::stop_token stop) {
         if(!mesh_changed&&!std::any_of(delta.instances.begin(),delta.instances.end(),[&](const auto &e){return e.index==target.instance;})) continue;
         const auto &base=current->loaded.scene.meshes[mesh].positions;const auto &positions=render_scene.meshes[mesh].positions;
         auto bounds=state.instance_geometry_bounds.at(target.instance);state.bounds[t]=bounds;
-        ir::Bounds head;const auto &region=regions[target.instance];
-        if(region.head>=0) for(size_t t=0;t<region.body.size();++t) if(region.body[t]==region.head) for(auto v:render_scene.meshes[mesh].triangles[t].vertices) head.add(render_scene.instances[target.instance].transform.point(positions[v]));
-        state.head_bounds[t]=head;
+        const auto &head=head_indices[target.instance];
+        state.head_bounds[t]=head.size()==positions.size()?bounds:world_vertex_bounds(positions,render_scene.instances[target.instance].transform,std::span<const uint32_t>(head));
         if(mesh_changed)displacements[t]=vertex_displacement(base,positions,!water::find(current->waters,target.id)).value_or(0);
         }
         state.max_displacement=displacements.empty()?0:*std::max_element(displacements.begin(),displacements.end());
