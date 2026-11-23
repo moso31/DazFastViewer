@@ -8,7 +8,8 @@ static void growth_curve_panel(QApplication &app){
   QWidget host;QVBoxLayout host_layout(&host);editor::ExtensionPanel panel;host_layout.addWidget(&panel);host.resize(390,580);panel.bind(value.extension,true);host.show();app.processEvents();
   int applications=0;panel.changed=[&](auto next,bool shape,double step){editor::edit_growth(document,snapshot,0,next,shape,step);++applications;panel.bind(value.extension);};
   panel.curve_edited=[&](auto next,const editor::GrowthCurveSettings &settings){panel.changed(next,false,0);auto *binding=editor::parameter_widgets::context(&panel);for(const auto &[key,s]:settings)binding->commit(key,s,[]{});};
-  panel.prepare_curve_preview=[]{return editor::GrowthCurvePreview([](const auto &v,bool){runtime::WeightResult r;r.height_cm=2*runtime::growth_curve_scale(v.curve,v.age);return r;});};
+  const auto calibration=std::make_shared<editor::GrowthCurveCalibration>();std::atomic<unsigned> measurements=0;
+  panel.prepare_curve_preview=[&]{return editor::GrowthCurveSource{[&](const auto &v,bool){++measurements;runtime::WeightResult r;r.height_cm=2*runtime::growth_curve_scale(v.curve,v.age);return r;},calibration};};
   auto *enabled=panel.findChild<QCheckBox *>("GrowthCurveEnabled");auto *age=panel.findChild<QDoubleSpinBox *>("GrowthAge");auto *edit=panel.findChild<QPushButton *>("GrowthCurveEdit");
   enabled->click();require(value.extension.curve.enabled&&!panel.findChild<QDoubleSpinBox *>("GrowthSensitivity")->isEnabled()&&!panel.findChild<QPushButton *>("GrowthScaleUp")->isEnabled(),"启用曲线未禁用旧增长入口");
   auto correct_scale=[&]{return std::abs(value.transform.general_scale*100-runtime::growth_curve_scale(value.extension.curve,value.extension.age))<1e-9;};require(correct_scale(),"启用曲线未立即应用当前年龄");
@@ -96,8 +97,11 @@ static void growth_curve_panel(QApplication &app){
   },true);
   require(value.extension.curve.planned_age==25&&value.extension.curve.height_in_cm&&value.extension.curve.growth_in_cm&&correct_scale(),"参数没有保存");
   value.transform.general_scale=1.234;
+  const auto calibrated=measurements.load();require(calibrated>0,"身高标定缺少样本");
   open([&](QDialog *dialog){dialog->findChild<QComboBox *>("GrowthCurveHeightUnit")->setCurrentIndex(0);dialog->findChild<QComboBox *>("GrowthCurveGrowthUnit")->setCurrentIndex(0);
     dialog->findChild<QToolButton *>("GrowthCurveGenitalia")->click();auto *s=control(dialog,"GrowthCurveGenitaliaAdult");s->selectAll();QTest::keyClicks(s,"187.25");QTest::keyClick(s,Qt::Key_Return);
+    auto *plot=dialog->findChild<QWidget *>("GrowthCurveHeightPlot");plot->grab();
+    require(plot->property("cmReady").toBool()&&measurements==calibrated,"重开或调节局部端点重复标定了宿主身高");
   },true);
   require(value.extension.curve.genitalia_adult_scale==187.25&&value.extension.curve.genitalia_child_scale==80,"局部比例提交或先前取消错误");
   require(value.transform.general_scale==1.234,"单位选择修改手工 Scale");const auto scale=value.transform.general_scale;enabled->click();require(!value.extension.curve.enabled&&value.transform.general_scale==scale,"关闭曲线改变 Scale");

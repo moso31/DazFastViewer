@@ -2,6 +2,7 @@
 #include "viewport/overlay.h"
 #include "viewport/display.h"
 #include "editor/group_transforms.h"
+#include "runtime/conform.h"
 #include "util/half.h"
 #include <QImage>
 #include <filesystem>
@@ -15,6 +16,14 @@ int main(){
     glViewport(0,0,400,240);glDrawBuffer(GL_BACK);GLint bits=0;glGetIntegerv(GL_STENCIL_BITS,&bits);check(bits>=8,"选择遮罩缺少 stencil 缓冲");
     auto picture=[&](const char *name){QImage image(400,240,QImage::Format_RGBA8888);glReadPixels(0,0,400,240,GL_RGBA,GL_UNSIGNED_BYTE,image.bits());image=image.flipped(Qt::Vertical);image.save(QString("artifacts/experience-feedback/overlay/")+name+".png");return image;};
     CameraState camera;camera.target={0,0,0};camera.yaw=camera.pitch=0;camera.distance=3;
+    {ir::Scene dense;auto mesh=plane(-1,-.1f);auto right=plane(.1f,1);
+      mesh.positions.insert(mesh.positions.end(),right.positions.begin(),right.positions.end());mesh.triangles.resize(40002,mesh.triangles.front());
+      mesh.triangles.back().vertices={4,5,6};mesh.triangles.back().material_slot=1;dense.meshes.push_back(std::move(mesh));dense.instances.resize(1);
+      const std::vector<runtime::AttachmentPreview> attachments{{0,0,{}}};HoverOverlay cached;cached.update(dense,{},&attachments);
+      cached.draw_pose(camera,400,240,{},{},{},{});const auto sampled=picture("sampled-attachment");
+      check(sampled.pixelColor(250,130).red()<40&&cached.triangle_count(0)==40002&&cached.surface_count(0,1)==1,"代理采样或精确面计数有误");
+      const std::vector<std::pair<size_t,size_t>> selection{{0,1}};cached.draw(camera,400,240,-1,-1,nullptr,&selection);
+      check(picture("exact-attachment-surface").pixelColor(250,130).red()>45,"采样以外的材质三角面未高亮");cached.release();}
     {ir::Scene cache_scene;cache_scene.meshes={plane(-1,1)};cache_scene.instances.resize(1);cache_scene.instances[0].id="kept";HoverOverlay cache;cache.update(cache_scene,{});check(cache.geometry_builds()==1,"initial overlay cache not compiled");
       auto added=cache_scene.instances[0];added.id="added";cache_scene.instances.push_back(added);cache.update(cache_scene,{});check(cache.geometry_builds()==2,"append recompiled existing overlay");cache_scene.instances.erase(cache_scene.instances.begin());cache.update(cache_scene,{});check(cache.geometry_builds()==2,"delete recompiled surviving overlay");
       cache_scene.meshes[0].positions[0].z+=.1f;cache.update(cache_scene,{});check(cache.geometry_builds()==3,"changed geometry reused stale overlay");cache_scene.meshes[0].hidden_polygons={0};cache.update(cache_scene,{});check(cache.geometry_builds()==4&&cache.triangle_count(0)==0,"mask edit reused stale overlay");cache.release();cache.update(cache_scene,{});check(cache.geometry_builds()==5,"released overlay reused deleted GL handles");cache.release();}
@@ -39,6 +48,11 @@ int main(){
     const auto part=picture("joint-through-highlight");check(part.pixelColor(230,140)==yellow&&part.pixelColor(170,100).red()==51,"穿透选区没有保持部位范围");
     scene.meshes[0].triangles[1].material_slot=1;overlay.update(scene,{});const std::vector<std::pair<size_t,size_t>> surfaces{{0,0},{1,0}};glClear(GL_COLOR_BUFFER_BIT);overlay.draw(camera,400,240,-1,-1,nullptr,&surfaces);
     const auto material=picture("material-through-highlight");check(material.pixelColor(230,140)==yellow&&material.pixelColor(170,100).red()==51&&overlay.surface_count(0,0)==1,"子材质遮罩范围错误或重复混色");
+    const auto builds=overlay.geometry_builds();auto &mesh=scene.meshes[0];const auto original=mesh.positions;
+    for(auto &p:mesh.positions)p.x+=2;ir::Delta moved_mesh;moved_mesh.meshes.push_back({0,mesh.positions});overlay.apply(scene,{region},moved_mesh);
+    glClear(GL_COLOR_BUFFER_BIT);overlay.draw(camera,400,240,-1,-1,nullptr,&surfaces);
+    check(overlay.geometry_builds()==builds&&picture("updated-material-mask").pixelColor(230,140).red()==51,"坐标更新重建拓扑或遮罩使用了旧顶点");
+    mesh.positions=original;moved_mesh.meshes[0].positions=original;overlay.apply(scene,{region},moved_mesh);
     scene.instances[0].visible=false;overlay.update(scene,{});glClear(GL_COLOR_BUFFER_BIT);overlay.draw(camera,400,240,0,-1,&members);
     // 隐藏对象不参与遮罩；同时取消选择前方物体。
     glClear(GL_COLOR_BUFFER_BIT);const std::vector<uint32_t> hidden{0};overlay.draw(camera,400,240,0,-1,&hidden);

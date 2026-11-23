@@ -172,19 +172,22 @@ void SkinningRuntime::retarget(size_t follower,size_t source,const std::vector<i
   for(int j:mapping)if(j>=int(skins_.at(source).joints.size()))throw std::runtime_error("跨代骨骼索引越界");
   retargets_[follower]={source,mapping};dirty_.insert(follower);
 }
-ir::Delta SkinningRuntime::evaluate(ir::Delta delta) {
+ir::Delta SkinningRuntime::evaluate(ir::Delta delta,const std::vector<bool> &required) {
   diagnostics::Scope scope("skin_evaluate");
   for(size_t i=0;i<skins_.size();++i) {const auto mesh=scene_.instances[skins_[i].instance].mesh;
     for(const auto &edit:delta.meshes) if(edit.index==mesh) {sources_[i]=edit.positions;dirty_.insert(i);}}
   for(const auto &[follower,r]:retargets_)if(dirty_.contains(r.source))dirty_.insert(follower);
-  for(auto i:dirty_) {
+  for(auto dirty=dirty_.begin();dirty!=dirty_.end();) {
+    const size_t i=*dirty;
+    if(!required.empty()&&!required.at(skins_[i].instance)){++dirty;continue;}
     const auto mesh=scene_.instances[skins_[i].instance].mesh;const auto &skin=uniform_forefeet_.contains(i)?uniform_forefeet_.at(i):skins_[i];std::vector<ir::Vec3> result;
     if(const auto it=retargets_.find(i);it!=retargets_.end()){const auto &r=it->second;result=deform_retargeted(skin,skins_[r.source],r.mapping,poses_[i],poses_[r.source],sources_[i]);}
     else result=deform(skin,poses_[i],sources_[i]);scene_.meshes[mesh].positions=result;
     auto it=std::find_if(delta.meshes.begin(),delta.meshes.end(),[&](const auto &e) {return e.index==mesh;});
     if(it==delta.meshes.end()) delta.meshes.push_back({mesh,std::move(result)});else it->positions=std::move(result);
     ++stats_.evaluations;stats_.vertices+=sources_[i].size();stats_.joints+=poses_[i].size();
+    dirty=dirty_.erase(dirty);
   }
-  dirty_.clear();return delta;
+  return delta;
 }
 }

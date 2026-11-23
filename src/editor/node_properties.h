@@ -25,8 +25,8 @@ inline NodeProperties ancestor_properties(const Document &d,const Snapshot &s,co
   return result;
 }
 // 父组只影响求值副本，重新开启父组时保留子对象原有的独立开关。
-inline std::vector<runtime::Properties> scene_properties(const Document &d,const Snapshot &s) {
-  auto values=s.values;const ObjectHierarchy h(d,false);
+inline std::vector<runtime::Properties> scene_properties(const Document &d,const Snapshot &s,const ObjectHierarchy &h) {
+  auto values=s.values;
   for(size_t t=0;t<values.size();++t){const auto state=ancestor_properties(d,s,h,h.targets[t]);values[t].visible&=state.visible;values[t].selectable&=state.selectable;
     // 云的范围参数是快照编辑；通过既有变换求值保留组参考框架和撤销语义。
     const auto &id=d.catalog.targets[t].id;const auto *base=cloud::find(d.clouds,id),*edited=cloud::find(s.cloud_overrides,id);
@@ -35,26 +35,32 @@ inline std::vector<runtime::Properties> scene_properties(const Document &d,const
   }
   return values;
 }
+inline std::vector<runtime::Properties> scene_properties(const Document &d,const Snapshot &s) {
+  return scene_properties(d,s,ObjectHierarchy(d,false));
+}
 inline std::vector<uint8_t> scene_pick_mask(const Document &d,const Snapshot &s,const ir::Scene &scene) {
-  auto mask=runtime::viewport_pick_mask(scene,d.catalog.targets);const auto values=scene_properties(d,s);
+  const ObjectHierarchy h(d,false);auto mask=runtime::viewport_pick_mask(scene,d.catalog.targets);const auto values=scene_properties(d,s,h);
   const auto children=runtime::visibility_children(scene,d.catalog.targets);std::vector<size_t> disabled;std::vector<bool> selectable(values.size());
   for(size_t t=0;t<values.size();++t){selectable[t]=values[t].selectable&&!water::find(d.waters,d.catalog.targets[t].id);if(!selectable[t])disabled.push_back(t);}
   while(!disabled.empty()){const auto t=disabled.back();disabled.pop_back();for(auto child:children[t])if(selectable[child]){selectable[child]=false;disabled.push_back(child);}}
   for(size_t t=0;t<values.size();++t)if(!selectable[t])mask.at(d.catalog.targets[t].instance)=0;
-  const ObjectHierarchy h(d,false);
   for(size_t i=0;i<scene.instances.size();++i)if(scene.instances[i].prototype>=0&&!ancestor_properties(d,s,h,h.instances[i]).selectable)mask[i]=0;
   return mask;
 }
-inline void apply_instance_node_visibility(const Document &d,const Snapshot &s,ir::Scene &scene,ir::Delta *delta=nullptr) {
-  const ObjectHierarchy h(d,false);
+inline void apply_instance_node_visibility(const Document &d,const Snapshot &s,ir::Scene &scene,const ObjectHierarchy &h,ir::Delta *delta) {
   for(size_t i=0;i<scene.instances.size();++i)if(scene.instances[i].prototype>=0){
     bool visible=ancestor_properties(d,s,h,h.instances[i]).visible;
     for(const auto &n:d.loaded.nodes)if(n.id==scene.instances[i].instance_node){visible&=n.visible;break;}
     auto &instance=scene.instances[i];if(instance.visible!=visible){instance.visible=visible;if(delta)delta->visibility.push_back({uint32_t(i),visible});}
   }
 }
+inline void apply_instance_node_visibility(const Document &d,const Snapshot &s,ir::Scene &scene,ir::Delta *delta=nullptr) {
+  apply_instance_node_visibility(d,s,scene,ObjectHierarchy(d,false),delta);
+}
 // 开关属于可编辑对象；求值时沿角色所有权扩展到衣物、毛发、Shell 和 GeoGraft。
 inline void apply_local_shadow_groups(const Document &d,const Snapshot &s,ir::Scene &scene,ir::Delta *delta=nullptr) {
+  if(std::none_of(s.values.begin(),s.values.end(),[](const auto &p){return p.local_shadow;})&&
+     std::none_of(scene.instances.begin(),scene.instances.end(),[](const auto &i){return i.local_shadow;}))return;
   const auto children=runtime::visibility_children(scene,d.catalog.targets);
   std::vector<bool> selected(s.values.size()),enabled(scene.instances.size());std::vector<size_t> pending;
   for(size_t t=0;t<s.values.size();++t)if(s.values[t].local_shadow){selected[t]=true;pending.push_back(t);}

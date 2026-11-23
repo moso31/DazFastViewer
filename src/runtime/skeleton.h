@@ -69,7 +69,7 @@ public:
   void set_forefoot(size_t skin,float strength,const ir::Mesh &reference);
   void retarget(size_t follower,size_t source,const std::vector<int> &mapping);
   // 接收 Morph 输出，缓存蒙皮前顶点；绝不以上一次蒙皮结果作为输入。
-  ir::Delta evaluate(ir::Delta before={});
+  ir::Delta evaluate(ir::Delta before={},const std::vector<bool> &required={});
   const auto &stats() const {return stats_;}
   const auto &source(size_t skin) const {return sources_.at(skin);}
 };

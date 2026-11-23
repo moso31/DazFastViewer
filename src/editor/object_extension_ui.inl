@@ -38,12 +38,28 @@
     if(v.extension.kind==runtime::ExtensionKind::none||(v.extension.kind==runtime::ExtensionKind::growth&&!growth_character(*document_,size_t(t)))){v.extension={};v.extension.kind=growth_character(*document_,size_t(t))?runtime::ExtensionKind::growth:runtime::ExtensionKind::density;send();}
     bind_extension();extension_panel_->expand();auto *d=findChild<QDockWidget *>(QStringLiteral("对象属性与 Morph"));if(d){d->show();d->raise();}
   }
-  GrowthCurvePreview prepare_growth_preview() const {
+  struct HeightReference {
+    std::weak_ptr<const Document> document;
+    int target=-1;
+    runtime::Properties body;
+    std::vector<runtime::JointPose> pose;
+    ir::Transform parent_frame;
+    std::shared_ptr<GrowthCurveCalibration> calibration;
+  } height_reference_;
+  GrowthCurveSource prepare_growth_preview() {
     const int t=extension_target();if(t<0)return {};
     auto document=document_;auto source=submitted_snapshot();const auto state=renderer_->status();std::optional<ir::Transform> world;
     if(state.generation==document->generation&&state.applied_revision==source.revision&&size_t(t)<state.target_world.size())world=state.target_world[size_t(t)];
+    const auto &target=document->catalog.targets[t];const auto &loaded=document->loaded.scene.instances[target.instance].transform;
+    const auto local=runtime::parameter_transform(source.values[t].transform,target,loaded)*loaded;
+    const auto parent=world&&*world!=local?*world*ir::inverse(local):ir::Transform{};
+    auto body=source.values[t];body.extension.curve={};body.extension.age=0;body.transform.general_scale=1;
+    const int skin=document->formulas.graphs[t].skin;const auto pose=skin>=0?source.poses.at(skin):std::vector<runtime::JointPose>{};
+    auto &ref=height_reference_;
+    if(ref.document.lock()!=document||ref.target!=t||ref.body!=body||ref.pose!=pose||ref.parent_frame!=parent)
+      ref={document,t,std::move(body),pose,parent,std::make_shared<GrowthCurveCalibration>()};
     auto measure=make_object_measurement(document,size_t(t));
-    return [document=std::move(document),source=std::move(source),world,t,measure=std::move(measure)](const runtime::ObjectExtension &value,bool force_shape){
+    return {[document=std::move(document),source=std::move(source),world,t,measure=std::move(measure)](const runtime::ObjectExtension &value,bool force_shape){
       const auto &before_shape=source.values[size_t(t)].extension;
       auto preview=source;preview.values[size_t(t)].extension.curve.enabled=false;edit_growth(*document,preview,size_t(t),value,force_shape||value.age!=before_shape.age||value.strength!=before_shape.strength||value.fatness!=before_shape.fatness);auto preview_world=world;
       if(world){const auto &target=document->catalog.targets[size_t(t)];const auto &loaded=document->loaded.scene.instances[target.instance].transform;
@@ -52,7 +68,7 @@
         preview_world=*world*ir::inverse(before)*after;
       }
       return measure(preview,preview_world);
-    };
+    },ref.calibration};
   }
   void change_extension(runtime::ObjectExtension next,bool shape,double step,const GrowthCurveSettings &curve_settings={}) {
     auto edit=history_edit(QStringLiteral("修改生长与密度参数"));

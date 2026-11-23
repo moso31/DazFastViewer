@@ -69,9 +69,22 @@ void PickingScene::update(const ir::Scene &scene,const std::vector<uint8_t> &pic
 }
 void PickingScene::mesh(const ir::Scene &scene,uint32_t index) {
   auto &tree=meshes_.at(index);tree.faces.clear();tree.branches.clear();const auto &mesh=scene.meshes.at(index);
+  tree.source_faces=mesh.triangles.size();
   tree.faces.reserve(mesh.triangles.size());
   for(size_t t=0;t<mesh.triangles.size();++t) {if(!mesh.draws(mesh.triangles[t])) continue;const auto &v=mesh.triangles[t].vertices;tree.faces.push_back({mesh.positions[v[0]],mesh.positions[v[1]],mesh.positions[v[2]],-1,int(t)});}
   if(!tree.faces.empty()) build(tree,0,int(tree.faces.size()));++stats_.mesh_builds;
+}
+void PickingScene::refit(const ir::Scene &scene,uint32_t index) {
+  auto &tree=meshes_[index];const auto &source=scene.meshes[index];
+  if(tree.source_faces!=source.triangles.size()||!source.water_foam.empty()){mesh(scene,index);return;}
+  // 叶节点保留完整的原三角形编号。形变只更新三个顶点和自底向上的包围盒。
+  for(auto &f:tree.faces){const auto &v=source.triangles[f.triangle].vertices;f.a=source.positions[v[0]];f.b=source.positions[v[1]];f.c=source.positions[v[2]];}
+  for(auto it=tree.branches.rbegin();it!=tree.branches.rend();++it){
+    auto &b=it->bounds;b={};
+    if(it->left<0){for(int t=it->begin;t<it->end;++t){const auto &f=tree.faces[t];b.add(f.a);b.add(f.b);b.add(f.c);}}
+    else for(auto child:{it->left,it->right}){const auto &box=tree.branches[child].bounds;b.add(box.minimum);b.add(box.maximum);}
+  }
+  ++stats_.mesh_builds;
 }
 void PickingScene::set_pickable(const ir::Scene &scene,const std::vector<uint8_t> &pickable) {
   if(pickable.size()!=instances_.size())throw std::runtime_error("射线对象掩码数量不一致");
@@ -89,8 +102,10 @@ void PickingScene::instance(const ir::Scene &scene,uint32_t index) {
 }
 void PickingScene::apply(const ir::Scene &scene,const ir::Delta &delta) {
   std::vector<uint8_t> dirty(instances_.size());
-  for(const auto &e:delta.masks)if(used_meshes_.at(e.index)) {mesh(scene,e.index);for(size_t i=0;i<instances_.size();++i)if(instances_[i].mesh==e.index)dirty[i]=1;}
-  for(const auto &e:delta.meshes) if(used_meshes_.at(e.index)) {mesh(scene,e.index);for(size_t i=0;i<instances_.size();++i) if(instances_[i].mesh==e.index) dirty[i]=1;}
+  std::set<uint32_t> masks;for(const auto &e:delta.masks)if(used_meshes_.at(e.index))masks.insert(e.index);
+  auto changed=masks;for(const auto &e:delta.meshes)if(used_meshes_.at(e.index))changed.insert(e.index);
+  for(auto m:changed){if(masks.contains(m))mesh(scene,m);else refit(scene,m);}
+  for(size_t i=0;i<instances_.size();++i)if(changed.contains(instances_[i].mesh))dirty[i]=1;
   for(const auto &e:delta.instances) dirty.at(e.index)=1;
   for(const auto &e:delta.visibility) dirty.at(e.index)=1;
   for(uint32_t i=0;i<dirty.size();++i) if(dirty[i]) instance(scene,i);

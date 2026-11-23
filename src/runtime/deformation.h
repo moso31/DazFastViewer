@@ -28,6 +28,18 @@ class DeformationRuntime {
   std::vector<std::vector<JointPose>> previous_poses_;
   std::vector<std::vector<float>> effective_;
   std::vector<std::vector<JointPose>> effective_poses_;
+  std::vector<std::vector<JointPose>> poses_before_rigidity_;
+  std::vector<std::vector<float>> previous_followed_;
+  bool formula_cache_current_=false;
+  std::vector<bool> pending_local_formulas_;
+  struct PreparedShape {
+    std::vector<Properties> values;
+    std::vector<std::vector<JointPose>> poses,resolved;
+    std::vector<std::vector<float>> weights,followed;
+    bool ready=false;
+    bool matches(const std::vector<Properties> &v,const std::vector<std::vector<JointPose>> &p) const {return values==v&&poses==p;}
+  };
+  std::optional<PreparedShape> prepared_shape_;
   struct Attachment {size_t target,skin,joint;ir::Transform figure,inverse_bind;};
   std::vector<Attachment> attachments_;
   struct SurfaceAttachment {size_t target,source;ir::Transform frame;std::vector<ir::Vec3> reference;int skin=-1;};
@@ -46,16 +58,20 @@ class DeformationRuntime {
   bool collision_enabled_=true;
   GeometryDependencies geometry_dependencies_;
   std::vector<bool> required_instances_;
+  std::vector<AttachmentPreview> preview_candidates_;
+  bool defer_attachments_=false,attachment_changed_=false;
+  std::vector<bool> foreground_required() const;
   ir::Delta collide(ir::Delta delta);
   ir::Delta push(ir::Delta delta,bool post_smooth);
   void update_garment_collision(const std::vector<Properties> &values);
   void cross_fit_collision_reference(CollisionRuntime &collision);
   bool same_shape(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses) const;
+  bool same_body_inputs(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses) const;
   ir::Delta follow_surfaces(ir::Delta delta,const std::vector<std::vector<JointPose>> &resolved);
   ir::Delta weld_grafts(ir::Delta delta);
   void bind_graft_masks();
   ir::Delta activate_grafts(const std::vector<Properties> &values,ir::Delta delta);
-  void feed(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,std::vector<std::vector<float>> &weights,std::vector<std::vector<JointPose>> &resolved,std::vector<std::vector<float>> *followed=nullptr);
+  void feed(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,std::vector<std::vector<float>> &weights,std::vector<std::vector<JointPose>> &resolved,std::vector<std::vector<float>> *followed=nullptr,bool allow_local=false);
 public:
   DeformationRuntime(ir::Scene &scene,const std::vector<Target> &targets,const std::vector<Skin> &skins,const std::vector<FormulaGraph> &graphs,const DeformationRuntime *reuse=nullptr,ConformPreparation preparation=ConformPreparation::full);
   // 调用方同时复制当前 Scene；共享不可变资产，独立复制所有可变求值缓存。
@@ -64,6 +80,8 @@ public:
   // One-way preview policy. A separate runtime supplies the fully corrected result;
   // its collision caches must never be fed our uncorrected preview geometry.
   void defer_collision() {collision_enabled_=false;}
+  const auto &attachment_previews() const {return preview_candidates_;}
+  void defer_attachments() {defer_attachments_=true;}
   bool needs_refinement(const ir::Delta &delta) const;
   PayloadProgress prepare(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,bool retry=false);
   // Reuse shape caches when only Group reference frames changed. False requires a

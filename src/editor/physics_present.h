@@ -19,7 +19,7 @@ struct PreparedPhysics {
   std::vector<double> displacements;
 };
 inline std::shared_ptr<PreparedPhysics> prepare_physics_present(std::shared_ptr<PhysicsResult> result,std::shared_ptr<const Document> document,
-    Window &window,const std::vector<runtime::JointRegions> &regions,const std::vector<uint8_t> &pickable) {
+    Window &window,const std::vector<runtime::JointRegions> &regions,const std::vector<uint8_t> &pickable,const std::vector<runtime::AttachmentPreview> &attachments) {
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
   auto prepared=std::make_shared<PreparedPhysics>();prepared->result=std::move(result);const auto &scene=*prepared->result->scene;
   prepared->picking.prepare_delta(scene,prepared->result->delta,pickable);
@@ -29,7 +29,7 @@ inline std::shared_ptr<PreparedPhysics> prepare_physics_present(std::shared_ptr<
     ir::Bounds head;const auto &r=regions[target.instance];if(r.head>=0)for(size_t f=0;f<r.body.size();++f)if(r.body[f]==r.head)for(auto v:mesh.triangles[f].vertices)head.add(i.transform.point(mesh.positions[v]));prepared->head_bounds.push_back(head);
   }
   for(auto index:meshes){const auto &mesh=scene.meshes[index];uint64_t h=14695981039346656037ull;for(auto p:mesh.positions)for(float x:{p.x,p.y,p.z}){h^=std::bit_cast<uint32_t>(x);h*=1099511628211ull;}prepared->hashes[index]=h;}
-  try {GLContext::Binding binding(window.prepare_context);prepared->overlay.prepare_delta(scene,regions,prepared->result->delta);glFinish();}
+  try {GLContext::Binding binding(window.prepare_context);prepared->overlay.prepare_delta(scene,regions,prepared->result->delta,&attachments);glFinish();}
   catch(...){try{GLContext::Binding binding(window.prepare_context);prepared->overlay.release();}catch(...){}throw;}
   return prepared;
 }

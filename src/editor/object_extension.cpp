@@ -5,9 +5,8 @@
 namespace dfv::editor {
 namespace {
 int skin_index(const Document &d,size_t target){const auto i=d.catalog.targets.at(target).instance;for(size_t s=0;s<d.skeletons.skins.size();++s)if(d.skeletons.skins[s].instance==i)return int(s);return -1;}
-double root_scale(const Document &d,const Snapshot &snapshot,size_t t,const runtime::Properties &p,bool validate_scales=false){
+double root_scale(runtime::FormulaRuntime &formula,const Document &d,const Snapshot &snapshot,size_t t,const runtime::Properties &p,bool validate_scales=false){
   const auto &g=d.formulas.graphs.at(t);if(g.skin<0)return 1;const auto &skin=d.skeletons.skins.at(g.skin);const auto &poses=snapshot.poses.at(g.skin);
-  runtime::FormulaRuntime formula(g);
   runtime::configure_growth_formulas(formula,runtime::growth_baby_scale_formulas(d.catalog.targets[t],g),p.extension,runtime::growth_male_scale_formulas(d.catalog.targets[t],g));
   auto component=[](ir::Vec3 v,uint32_t a){return a==0?v.x:a==1?v.y:v.z;};
   for(size_t c=0;c<g.channels.size();++c){const auto &b=g.channels[c].binding;double value=0;
@@ -127,7 +126,8 @@ std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t
   const bool boundary_shape=next.curve.enabled&&next.curve.planned_age!=old.extension.curve.planned_age&&
     std::min(next.age,next.curve.planned_age)!=std::min(old.extension.age,old.extension.curve.planned_age);
   if(apply_shape||boundary_shape)missing=runtime::apply_growth(d.catalog.targets.at(t),value);
-  const double base_before=root_scale(d,snapshot,t,old),base_after=root_scale(d,snapshot,t,value,true);
+  runtime::FormulaRuntime formula(d.formulas.graphs.at(t));
+  const double base_before=root_scale(formula,d,snapshot,t,old),base_after=root_scale(formula,d,snapshot,t,value,true);
   const double before=runtime::decimal_derived_double(base_before*old.transform.general_scale*100);
   if(next.curve.enabled&&scale_step!=0)throw std::runtime_error("使用生长曲线时请编辑曲线，旧每年增长按钮不可用");
   const double after=next.curve.enabled?runtime::growth_curve_scale(next.curve,next.age):
@@ -141,7 +141,7 @@ std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t
 void multiply_growth_scale(const Document &d,Snapshot &snapshot,size_t t,bool divide){
   if(!growth_character(d,t))throw std::runtime_error("请选择角色本体或其骨骼");
   auto value=snapshot.values.at(t);const auto &settings=value.extension;runtime::validate_extension(settings);
-  const double base=root_scale(d,snapshot,t,value);
+  runtime::FormulaRuntime formula(d.formulas.graphs.at(t));const double base=root_scale(formula,d,snapshot,t,value);
   double percent=runtime::decimal_derived_double(base*value.transform.general_scale*100);
   percent=runtime::decimal_derived_double(divide?percent/settings.scale_multiplier:percent*settings.scale_multiplier);
   if(settings.scale_round){

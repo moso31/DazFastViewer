@@ -13,6 +13,7 @@
 #include <memory>
 #include <thread>
 #include <future>
+#include <condition_variable>
 
 namespace dfv::editor {
 struct ViewportCapture {int size=0;std::vector<unsigned char> rgba;std::array<float,6> view{};};
@@ -122,6 +123,7 @@ class Renderer {
   Telemetry telemetry_;
   std::unique_ptr<Window> window_;
   std::mutex mutex_;
+  std::condition_variable edit_wake_;
   struct CaptureRequest {uint64_t generation,revision,camera_epoch;std::promise<ViewportCapture> result;};
   std::unique_ptr<CaptureRequest> capture_;
   struct WaterRequest {uint64_t generation,revision;water::Water water;std::promise<water::Inputs> result;};

@@ -74,6 +74,9 @@ public:
     for(uint32_t i=0;i<scene.instances.size();++i){const auto &v=scene.instances[i];for(auto source:{v.prototype,v.graft_source,v.shell_source,v.shell_root})if(source>=0)add(i,uint32_t(source));for(auto source:meshes[v.mesh])add(i,source);}
   }
   void add(uint32_t follower,uint32_t source){if(follower!=source)sources_.at(follower).push_back(source);}
+  bool used_as_source(uint32_t instance) const {
+    return std::any_of(sources_.begin(),sources_.end(),[&](const auto &sources){return std::find(sources.begin(),sources.end(),instance)!=sources.end();});
+  }
   std::vector<bool> required(const ir::Scene &scene,const std::vector<Target> &targets,const std::vector<Properties> &values) const {
     const auto visible=effective_visibility(targets,children_,values);std::vector<bool> needed(scene.instances.size());std::vector<uint32_t> pending;
     auto mark=[&](uint32_t i){if(!needed[i]){needed[i]=true;pending.push_back(i);}};

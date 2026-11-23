@@ -11,7 +11,7 @@ struct PickingStats {uint64_t mesh_builds=0,instance_updates=0;};
 class PickingScene {
   struct Face {ir::Vec3 a,b,c;int instance,triangle;};
   struct Branch {ir::Bounds bounds;int begin=0,end=0,left=-1,right=-1;};
-  struct MeshTree {std::vector<Face> faces;std::vector<Branch> branches;};
+  struct MeshTree {std::vector<Face> faces;std::vector<Branch> branches;size_t source_faces=0;};
   struct Instance {uint32_t mesh=0;std::array<double,9> inverse{};ir::Vec3 translation;ir::Bounds bounds;bool visible=false,pickable=true;};
   std::vector<MeshTree> meshes_;
   std::vector<Instance> instances_;
@@ -19,6 +19,7 @@ class PickingScene {
   PickingStats stats_;
   int build(MeshTree &mesh,int begin,int end);
   void mesh(const ir::Scene &scene,uint32_t index);
+  void refit(const ir::Scene &scene,uint32_t index);
   void instance(const ir::Scene &scene,uint32_t index);
 public:
   void update(const ir::Scene &scene,const std::vector<uint8_t> &pickable={});

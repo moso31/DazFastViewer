@@ -79,7 +79,7 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   connect(curve_enabled_,&QCheckBox::clicked,this,[this,notify](bool on){value_.curve.enabled=on;notify(false);});
   connect(curve_edit,&QPushButton::clicked,this,[this,notify]{
     auto draft=value_;GrowthCurveSettings settings;auto *binding=parameter_widgets::context(this);
-    const auto preview=prepare_curve_preview?prepare_curve_preview():GrowthCurvePreview{};
+    const auto preview=prepare_curve_preview?prepare_curve_preview():GrowthCurveSource{};
     if(edit_growth_curve(this,draft,measurement_scale_,preview,settings,has_active_genitalia&&has_active_genitalia(),
         [binding](const auto &key,const auto &defaults){return binding->get(key,defaults);})){
       value_.curve=draft.curve;if(curve_edited)curve_edited(value_,settings);else{for(const auto &[key,s]:settings)binding->commit(key,s,[]{});notify(false);}

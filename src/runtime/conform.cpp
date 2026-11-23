@@ -1,4 +1,5 @@
 #include "runtime/conform.h"
+#include <tuple>
 #include "runtime/geometry_key.h"
 #include "runtime/rigid_follow.h"
 #include "runtime/fit_profile.h"
@@ -304,6 +305,10 @@ void ConformRuntime::project(const std::vector<std::vector<float>> &weights,Morp
   diagnostics::Scope scope("conform_project");
   if(preparation_!=ConformPreparation::full)throw std::logic_error("只校验的形变运行时不能用于求值");
   if(projection_inputs_.size()!=links_.size())projection_inputs_.resize(links_.size());
+  // 同一次求值内，几个附件常从同一宿主投射同一组活动 Morph。源位移和局部旋转完全相同。
+  struct Field {std::vector<ir::Vec3> offsets;std::vector<ir::Transform> rotations;std::vector<uint8_t> ready;};
+  using FieldKey=std::tuple<size_t,std::string,std::vector<size_t>>;
+  std::map<FieldKey,Field> fields;
   for(auto target:order_) {evaluation_checkpoint();const auto *l=link(target);if(!l||!required.at(targets_[target].instance)) continue;const auto i=size_t(link_for_target_[target]);std::vector<float> current;current.reserve(l->projected_morphs.size());
     const auto &settings=values.at(settings_owner_[target]);
     const std::pair iterations{l->torso_envelope.empty()?24:settings.follow_smoothing_iterations,l->torso_envelope.empty()?0:settings.torso_correction_iterations};
@@ -311,9 +316,17 @@ void ConformRuntime::project(const std::vector<std::vector<float>> &weights,Morp
     for(auto m:l->projected_morphs) current.push_back(weights.at(l->source).at(m));
     if(same_iterations&&current==previous_weights_[i]&&source_revisions_[i]==revisions_[l->source]&&follow_revisions_[i]==morph.follow_revision(target)) continue;
     diagnostics::Scope target_scope(diagnostics::active?targets_[target].id:std::string{});
-    std::vector<ir::Vec3> source(vertex_counts_[l->source]);if(!offsets_[l->source].empty()) source=offsets_[l->source];
-    if(l->cross_base)for(size_t v=0;v<source.size();++v)source[v]=add(source[v],l->base_offsets[v]);
-    for(size_t m=0;m<current.size();++m) if(current[m]!=0) for(const auto &d:targets_[l->source].morphs[l->projected_morphs[m]].data()) source[d.vertex]=add(source[d.vertex],mul(d.delta,current[m]));
+    std::vector<size_t> active;
+    for(size_t m=0;m<current.size();++m)if(current[m]!=0)active.push_back(l->projected_morphs[m]);
+    Field local;
+    // 跨基型包含此绑定专属的基础位移。超大宿主单独处理，使临时内存保持有界。
+    auto &field=l->cross_base||vertex_counts_[l->source]>100000?local:fields[{l->source,l->reference_shape,active}];
+    auto &source=field.offsets;
+    if(source.empty()){
+      source=offsets_[l->source];source.resize(vertex_counts_[l->source]);
+      if(l->cross_base)for(size_t v=0;v<source.size();++v)source[v]=add(source[v],l->base_offsets[v]);
+      for(auto m:active)for(const auto &d:targets_[l->source].morphs[m].data())source[d.vertex]=add(source[d.vertex],mul(d.delta,weights[l->source][m]));
+    }
     // 只比较实际绑定及其旋转邻域。脚部 JCM 变化不应重算上衣的整个投射和平滑场。
     auto &input=projection_inputs_[i];
     if(input.vertices.empty()&&!l->surface.empty()){
@@ -327,16 +340,22 @@ void ConformRuntime::project(const std::vector<std::vector<float>> &weights,Morp
     bool same=same_iterations&&input.offsets.size()==input.vertices.size()&&follow_revisions_[i]==morph.follow_revision(target);
     for(size_t k=0;same&&k<input.vertices.size();++k)same=input.offsets[k]==source[input.vertices[k]];
     if(same){previous_weights_[i]=std::move(current);source_revisions_[i]=revisions_[l->source];continue;}
-    const auto &frames=surface_frames_.at({l->source,l->reference_shape});std::vector<ir::Transform> rotations(source.size());std::vector<uint8_t> needed(source.size());
-    for(const auto &b:l->surface)for(auto v:b.vertices)needed[v]=1;
-    auto rotate_vertex=[&](size_t v){
-      if(!needed[v])return;const auto &neighbors=frames.neighborhoods[v];if(neighbors.empty())return;
-      const auto first=source[neighbors.front()];if(std::all_of(neighbors.begin(),neighbors.end(),[&](auto n){return source[n]==first;}))return;
-      std::vector<ir::Vec3> a,b;a.reserve(neighbors.size());b.reserve(neighbors.size());
-      for(auto n:neighbors){a.push_back(frames.reference[n]);b.push_back(add(frames.reference[n],source[n]));}rotations[v]=fit_rigid(a,b);
+    const auto &frames=surface_frames_.at({l->source,l->reference_shape});auto &rotations=field.rotations;
+    if(rotations.empty()){rotations.resize(source.size());field.ready.resize(source.size());}
+    std::vector<uint32_t> needed;
+    for(const auto &b:l->surface)for(auto v:b.vertices)if(!field.ready[v]){field.ready[v]=1;needed.push_back(v);}
+    auto rotate_range=[&](size_t begin,size_t end){
+      std::vector<ir::Vec3> a,b;
+      for(size_t k=begin;k<end;++k){
+        const auto v=needed[k];const auto &neighbors=frames.neighborhoods[v];if(neighbors.empty())continue;
+        const auto first=source[neighbors.front()];if(std::all_of(neighbors.begin(),neighbors.end(),[&](auto n){return source[n]==first;}))continue;
+        a.clear();b.clear();a.reserve(neighbors.size());b.reserve(neighbors.size());
+        for(auto n:neighbors){a.push_back(frames.reference[n]);b.push_back(add(frames.reference[n],source[n]));}
+        rotations[v]=fit_rigid(a,b);
+      }
     };
-    if(source.size()>=4096)Concurrency::parallel_for(size_t(0),(source.size()+255)/256,[&](size_t block){for(size_t v=block*256;v<std::min(source.size(),(block+1)*256);++v)rotate_vertex(v);});
-    else for(size_t v=0;v<source.size();++v)rotate_vertex(v);
+    if(needed.size()>=512)Concurrency::parallel_for(size_t(0),(needed.size()+127)/128,[&](size_t block){rotate_range(block*128,std::min(needed.size(),(block+1)*128));});
+    else rotate_range(0,needed.size());
     // 当前附件在局部缓冲中完成后才发布，取消时保留其上一份有效缓存。
     std::vector<ir::Vec3> offsets(l->surface.size());
     for(size_t v=0;v<offsets.size();++v) {const auto &b=l->surface[v];const auto a=source[b.vertices[0]],c=source[b.vertices[1]],d=source[b.vertices[2]];

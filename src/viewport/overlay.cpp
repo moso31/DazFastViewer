@@ -1,16 +1,84 @@
 #include "viewport/overlay.h"
 #include "runtime/geometry_key.h"
+#include "runtime/conform.h"
+#include "runtime/rigid_follow.h"
 #include <set>
 
 namespace dfv {
-static uint64_t overlay_key(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,size_t i,bool preview){
+static uint64_t overlay_key(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,size_t i){
   const auto &instance=scene.instances[i];const auto &mesh=scene.meshes[instance.mesh];runtime::GeometryKey key;key.points(mesh.positions);key.topology(mesh);
   for(const auto &face:mesh.triangles)key.add(uint64_t(face.material_slot));for(auto face:mesh.hidden_polygons)key.add(uint64_t(face));
   key.add(uint64_t(mesh.curves.size()));for(const auto &curve:mesh.curves){key.add(uint64_t(curve.material_slot));key.add(uint64_t(curve.vertices.size()));for(auto v:curve.vertices)key.add(uint64_t(v));}
-  key.add(uint64_t(preview));key.add(uint64_t(std::any_of(instance.materials.begin(),instance.materials.end(),[&](auto m){return m<scene.materials.size()&&scene.materials[m].cloud.has_value();})));
+  key.add(uint64_t(std::any_of(instance.materials.begin(),instance.materials.end(),[&](auto m){return m<scene.materials.size()&&scene.materials[m].cloud.has_value();})));
   if(i<regions.size())for(const auto *values:{&regions[i].detail,&regions[i].body,&regions[i].parents}){key.add(uint64_t(values->size()));for(auto v:*values)key.add(uint64_t(v));}
   return key.value;
 }
+// 白模使用固定的三角形采样。选取遮罩始终使用完整的面、骨骼分区和发丝索引。
+struct HoverOverlay::Geometry {
+  struct Part {
+    std::vector<uint32_t> indices;
+    size_t triangles=0,lines=0;
+    GLuint buffer=0;
+    void draw(bool include_lines) {
+      if(!triangles&&(!include_lines||!lines))return;
+      if(!buffer){
+        glGenBuffers(1,&buffer);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,buffer);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size()*sizeof(uint32_t),indices.data(),GL_STATIC_DRAW);
+        std::vector<uint32_t>().swap(indices);
+      }else glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,buffer);
+      if(triangles)glDrawElements(GL_TRIANGLES,GLsizei(triangles*3),GL_UNSIGNED_INT,nullptr);
+      if(include_lines&&lines)glDrawElements(GL_LINES,GLsizei(lines*2),GL_UNSIGNED_INT,reinterpret_cast<const void *>(triangles*3*sizeof(uint32_t)));
+    }
+  };
+  struct ClayVertex {ir::Vec3 position,normal;};
+  std::vector<std::array<uint32_t,3>> clay_faces;
+  std::map<int,Part> parts;
+  size_t triangle_count=0,source_faces=0,source_curves=0;
+  bool volume=false,clay_dirty=true,exact_dirty=true,bounds_dirty=true;
+  ir::Bounds bounds;
+  GLuint clay_buffer=0,positions_buffer=0;
+  ~Geometry(){
+    if(clay_buffer)glDeleteBuffers(1,&clay_buffer);
+    if(positions_buffer)glDeleteBuffers(1,&positions_buffer);
+    for(auto &[id,part]:parts)if(part.buffer)glDeleteBuffers(1,&part.buffer);
+  }
+  void positions_changed(){clay_dirty=exact_dirty=bounds_dirty=true;}
+  void prepare_clay(const ir::Mesh &mesh){
+    if(clay_faces.empty())return;
+    if(!clay_buffer)glGenBuffers(1,&clay_buffer);
+    glBindBuffer(GL_ARRAY_BUFFER,clay_buffer);
+    if(clay_dirty){
+      std::vector<ClayVertex> vertices;vertices.reserve(clay_faces.size()*3);
+      for(const auto &face:clay_faces){
+        const auto a=mesh.positions[face[0]],b=mesh.positions[face[1]],c=mesh.positions[face[2]];
+        const auto normal=normalized(cross({b.x-a.x,b.y-a.y,b.z-a.z},{c.x-a.x,c.y-a.y,c.z-a.z}));
+        for(auto p:{a,b,c})vertices.push_back({p,{normal.x,normal.y,normal.z}});
+      }
+      glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(ClayVertex),vertices.data(),GL_STREAM_DRAW);clay_dirty=false;
+    }
+  }
+  const ir::Bounds &local_bounds(const ir::Mesh &mesh){
+    if(bounds_dirty){bounds={};for(auto p:mesh.positions)bounds.add(p);bounds_dirty=false;}
+    return bounds;
+  }
+  void draw_clay(const ir::Mesh &mesh){
+    if(clay_faces.empty())return;
+    prepare_clay(mesh);
+    glVertexPointer(3,GL_FLOAT,sizeof(ClayVertex),nullptr);
+    glNormalPointer(GL_FLOAT,sizeof(ClayVertex),reinterpret_cast<const void *>(offsetof(ClayVertex,normal)));
+    glEnableClientState(GL_NORMAL_ARRAY);glDrawArrays(GL_TRIANGLES,0,GLsizei(clay_faces.size()*3));
+  }
+  void draw_exact(const ir::Mesh &mesh,int part){
+    if(!positions_buffer)glGenBuffers(1,&positions_buffer);
+    glBindBuffer(GL_ARRAY_BUFFER,positions_buffer);
+    if(exact_dirty){
+      glBufferData(GL_ARRAY_BUFFER,mesh.positions.size()*sizeof(ir::Vec3),mesh.positions.data(),GL_DYNAMIC_DRAW);exact_dirty=false;
+    }
+    glVertexPointer(3,GL_FLOAT,sizeof(ir::Vec3),nullptr);glDisableClientState(GL_NORMAL_ARRAY);
+    if(part==-1){if(!volume)for(auto &[id,group]:parts)if(id<-1)group.draw(false);}
+    else if(auto it=parts.find(part);it!=parts.end()){glLineWidth(2);it->second.draw(true);}
+  }
+};
 void HoverOverlay::draw_gizmo(const editor::GizmoShape &shape,int width,int height,int active,float dpi) {
   if(shape.lines.empty()) return;
   glPushAttrib(GL_ALL_ATTRIB_BITS);glUseProgram(0);glDisable(GL_TEXTURE_2D);glDisable(GL_LIGHTING);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
@@ -39,7 +107,7 @@ void HoverOverlay::draw_pose(const CameraState &camera,int width,int height,cons
   glEnable(GL_LIGHTING);glEnable(GL_LIGHT0);glEnable(GL_NORMALIZE);glDisable(GL_COLOR_MATERIAL);glLightModeli(GL_LIGHT_MODEL_TWO_SIDE,GL_TRUE);
   const GLfloat ambient[]={.35f,.35f,.35f,1},diffuse[]={.7f,.7f,.7f,1},direction[]={.3f,-.5f,.8f,0},material[]={.72f,.77f,.82f,1};
   glLightModelfv(GL_LIGHT_MODEL_AMBIENT,ambient);glLightfv(GL_LIGHT0,GL_DIFFUSE,diffuse);glLightfv(GL_LIGHT0,GL_POSITION,direction);glMaterialfv(GL_FRONT_AND_BACK,GL_AMBIENT_AND_DIFFUSE,material);
-  for(size_t i=0;i<lists_.size();++i)if(visible_[i]&&std::find(excluded.begin(),excluded.end(),uint32_t(i))==excluded.end())draw_instance(i,lists_[i]);
+  for(size_t i=0;i<geometry_.size();++i)if(visible_[i]&&std::find(excluded.begin(),excluded.end(),uint32_t(i))==excluded.end())draw_instance(i,true);
   glDisable(GL_LIGHTING);glBegin(GL_TRIANGLES);
   for(const auto &t:proxy.triangles) {
     const auto a=world.point(proxy.positions[t.vertices[0]]),b=world.point(proxy.positions[t.vertices[1]]),c=world.point(proxy.positions[t.vertices[2]]);
@@ -52,88 +120,124 @@ void HoverOverlay::draw_pose(const CameraState &camera,int width,int height,cons
   if(!proxy.positions.empty()||!bones.empty()){glPointSize(9);glColor3f(.25f,1,.45f);glBegin(GL_POINTS);glVertex3f(goal.x,goal.y,goal.z);glEnd();}
   glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);glPopAttrib();
 }
-void HoverOverlay::release() {std::set<GLuint> unique;for(auto id:lists_) if(id) unique.insert(id);for(const auto &instance:parts_) for(const auto &[joint,part]:instance) unique.insert(part.first);for(auto id:unique) glDeleteLists(id,1);lists_.clear();parts_.clear();triangle_counts_.clear();transforms_.clear();visible_.clear();bounds_.clear();identities_.clear();geometry_keys_.clear();detail_pending_.clear();}
-void HoverOverlay::update(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions) {
-  // 追加或删除物体时只编译改变的基础网格，保留已有 OpenGL 缓存。
-  auto previous=std::move(*this);*this=HoverOverlay{};geometry_builds_=previous.geometry_builds_;
-  const auto size=scene.instances.size();lists_.resize(size);parts_.resize(size);triangle_counts_.resize(size);transforms_.resize(size);visible_.resize(size);bounds_.resize(size);
-  identities_.resize(size);geometry_keys_.resize(size);detail_pending_.resize(size);
-  std::map<std::string,size_t> by_id;for(size_t i=0;i<previous.identities_.size();++i)if(!previous.identities_[i].empty())by_id.emplace(previous.identities_[i],i);
-  for(size_t i=0;i<size;++i) {const auto &instance=scene.instances[i];transforms_[i]=instance.transform;visible_[i]=instance.visible;identities_[i]=instance.id;geometry_keys_[i]=overlay_key(scene,regions,i,false);
-    auto found=by_id.find(instance.id);if(instance.prototype<0&&found!=by_id.end()&&found->second<previous.geometry_keys_.size()&&previous.geometry_keys_[found->second]==geometry_keys_[i]){
-      const auto old=found->second;lists_[i]=previous.lists_[old];parts_[i]=previous.parts_[old];triangle_counts_[i]=previous.triangle_counts_[old];bounds_[i]=previous.bounds_[old];
-    }else rebuild(scene,regions,i);
+void HoverOverlay::release() {
+  geometry_.clear();transforms_.clear();visible_.clear();identities_.clear();geometry_keys_.clear();follow_frames_.clear();sampled_instances_.clear();scene_=nullptr;
+}
+void HoverOverlay::update(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,const std::vector<runtime::AttachmentPreview> *attachments) {
+  auto previous=std::move(*this);*this=HoverOverlay{};geometry_builds_=previous.geometry_builds_;scene_=&scene;
+  if(attachments)for(const auto &a:*attachments)sampled_instances_.insert(a.follower);
+  const auto n=scene.instances.size();geometry_.resize(n);transforms_.resize(n);visible_.resize(n);identities_.resize(n);geometry_keys_.resize(n);
+  std::map<std::string,size_t> by_id;
+  for(size_t i=0;i<previous.identities_.size();++i)if(!previous.identities_[i].empty())by_id.emplace(previous.identities_[i],i);
+  for(size_t i=0;i<n;++i){
+    const auto &instance=scene.instances[i];transforms_[i]=instance.transform;visible_[i]=instance.visible;identities_[i]=instance.id;
+    if(instance.prototype>=0)continue;
+    geometry_keys_[i]=overlay_key(scene,regions,i);
+    const auto found=by_id.find(instance.id);
+    if(found!=by_id.end()&&previous.geometry_keys_[found->second]==geometry_keys_[i]&&previous.sampled_instances_.contains(uint32_t(found->second))==sampled_instances_.contains(uint32_t(i)))geometry_[i]=previous.geometry_[found->second];
+    else rebuild(scene,regions,i);
   }
-  std::set<GLuint> retained;for(auto id:lists_)retained.insert(id);for(const auto &parts:parts_)for(const auto &[key,part]:parts)retained.insert(part.first);
-  for(auto &id:previous.lists_)if(retained.contains(id))id=0;for(auto &parts:previous.parts_)std::erase_if(parts,[&](const auto &part){return retained.contains(part.second.first);});previous.release();
+  for(size_t i=0;i<n;++i)if(scene.instances[i].prototype>=0)geometry_[i]=geometry_.at(scene.instances[i].prototype);
+  glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+  for(size_t i=0;i<n;++i)if(visible_[i]&&geometry_[i]){
+    const auto &mesh=scene.meshes[scene.instances[i].mesh];geometry_[i]->prepare_clay(mesh);geometry_[i]->local_bounds(mesh);
+  }
+  glPopClientAttrib();
 }
-void HoverOverlay::rebuild(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,size_t i,bool preview) {
-    identities_.resize(scene.instances.size());geometry_keys_.resize(scene.instances.size());identities_[i]=scene.instances[i].id;geometry_keys_[i]=overlay_key(scene,regions,i,preview);
-    detail_pending_.resize(scene.instances.size());detail_pending_[i]=preview;
-    const auto &instance=scene.instances[i];
-    bounds_[i]={};for(auto p:scene.meshes[instance.mesh].positions)bounds_[i].add(p);
-    if(instance.prototype>=0) {const auto p=size_t(instance.prototype);lists_[i]=lists_[p];parts_[i]=parts_[p];triangle_counts_[i]=triangle_counts_[p];return;}
-    if(lists_[i]) glDeleteLists(lists_[i],1);
-    for(const auto &[joint,part]:parts_[i]) glDeleteLists(part.first,1);parts_[i].clear();
-    ++geometry_builds_;const auto id=glGenLists(1);lists_[i]=id;glNewList(id,GL_COMPILE);glBegin(GL_TRIANGLES);
-    const auto &mesh=scene.meshes[instance.mesh];
-    auto triangle=[&](const ir::Triangle &face) {const auto a=mesh.positions[face.vertices[0]],b=mesh.positions[face.vertices[1]],c=mesh.positions[face.vertices[2]];const auto n=normalized(cross({b.x-a.x,b.y-a.y,b.z-a.z},{c.x-a.x,c.y-a.y,c.z-a.z}));glNormal3f(n.x,n.y,n.z);for(auto v:face.vertices) {const auto p=mesh.positions[v];glVertex3f(p.x,p.y,p.z);}};
-    const bool volume=std::any_of(instance.materials.begin(),instance.materials.end(),[&](auto m){return m<scene.materials.size()&&scene.materials[m].cloud.has_value();});
-    size_t count=0;for(const auto &face:mesh.triangles) if(!volume&&mesh.draws(face)) {triangle(face);++count;}
-    glEnd();glEndList();
-    triangle_counts_[i]=count;
-    // During deformation feedback only the whole white mesh is drawn. Rebuild
-    // joint/material highlight copies once the complete correction arrives.
-    if(preview)return;
-    std::map<int,std::vector<size_t>> by_joint;
-    if(i<regions.size()) for(size_t t=0;t<regions[i].detail.size();++t) {
-      if(!mesh.draws(mesh.triangles[t])) continue;
-      const auto &region=regions[i];int joint=region.detail[t];
-      // 同组的父部位包含子部位的面，脚趾总组和各趾第一节均有完整高亮。
-      for(size_t depth=0;joint>=0&&depth<=region.parents.size();++depth) {
-        by_joint[joint].push_back(t);
-        if(joint==region.body[t]||size_t(joint)>=region.parents.size()) break;
-        joint=region.parents[size_t(joint)];
-      }
+void HoverOverlay::rebuild(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,size_t i) {
+  ++geometry_builds_;auto &g=geometry_[i]=std::make_shared<Geometry>();
+  const auto &instance=scene.instances[i];const auto &mesh=scene.meshes[instance.mesh];
+  g->volume=std::any_of(instance.materials.begin(),instance.materials.end(),[&](auto m){return m<scene.materials.size()&&scene.materials[m].cloud.has_value();});
+  g->source_faces=mesh.triangles.size();g->source_curves=mesh.curves.size();
+  constexpr size_t max_clay_faces=40000;
+  const size_t stride=sampled_instances_.contains(uint32_t(i))?std::max<size_t>(1,(mesh.triangles.size()+max_clay_faces-1)/max_clay_faces):1;
+  for(size_t t=0;t<mesh.triangles.size();++t){
+    const auto &face=mesh.triangles[t];if(!mesh.draws(face))continue;
+    if(!g->volume&&g->triangle_count++%stride==0)g->clay_faces.push_back(face.vertices);
+    auto append=[&](int id){auto &part=g->parts[id];part.indices.insert(part.indices.end(),face.vertices.begin(),face.vertices.end());++part.triangles;};
+    append(-int(face.material_slot)-2);
+    if(i>=regions.size()||t>=regions[i].detail.size())continue;
+    const auto &region=regions[i];int joint=region.detail[t];
+    for(size_t depth=0;joint>=0&&depth<=region.parents.size();++depth){
+      append(joint);if(joint==region.body[t]||size_t(joint)>=region.parents.size())break;joint=region.parents[size_t(joint)];
     }
-    for(const auto &[joint,faces]:by_joint) {
-      const auto list=glGenLists(1);parts_[i][joint]={list,faces.size()};glNewList(list,GL_COMPILE);glBegin(GL_TRIANGLES);
-      for(auto t:faces) triangle(mesh.triangles.at(t));glEnd();glEndList();
-    }
-    // 负键专用于材质槽，与骨骼区域共用缓存和失效机制。
-    std::map<uint32_t,std::vector<size_t>> by_surface,curves;
-    for(size_t t=0;t<mesh.triangles.size();++t)if(mesh.draws(mesh.triangles[t]))by_surface[mesh.triangles[t].material_slot].push_back(t);
-    for(size_t c=0;c<mesh.curves.size();++c){curves[mesh.curves[c].material_slot].push_back(c);by_surface.try_emplace(mesh.curves[c].material_slot);}
-    for(const auto &[slot,faces]:by_surface){const auto list=glGenLists(1);size_t count=faces.size();glNewList(list,GL_COMPILE);glBegin(GL_TRIANGLES);for(auto t:faces)triangle(mesh.triangles[t]);glEnd();glLineWidth(2);glBegin(GL_LINES);for(auto c:curves[slot]){const auto &vertices=mesh.curves[c].vertices;for(size_t v=1;v<vertices.size();++v){for(auto index:{vertices[v-1],vertices[v]}){const auto p=mesh.positions[index];glVertex3f(p.x,p.y,p.z);}++count;}}glEnd();glEndList();parts_[i][-int(slot)-2]={list,count};}
+  }
+  for(const auto &curve:mesh.curves){
+    auto &part=g->parts[-int(curve.material_slot)-2];
+    for(size_t v=1;v<curve.vertices.size();++v){part.indices.push_back(curve.vertices[v-1]);part.indices.push_back(curve.vertices[v]);++part.lines;}
+  }
 }
-void HoverOverlay::apply(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,const ir::Delta &delta,bool preview) {
-  for(const auto &e:delta.masks)for(size_t i=0;i<scene.instances.size();++i)if(scene.instances[i].mesh==e.index)rebuild(scene,regions,i,preview);
-  for(const auto &e:delta.meshes) for(size_t i=0;i<scene.instances.size();++i) if(scene.instances[i].mesh==e.index) rebuild(scene,regions,i,preview);
-  if(!preview)for(size_t i=0;i<detail_pending_.size();++i)if(detail_pending_[i])rebuild(scene,regions,i);
-  for(const auto &e:delta.instances) transforms_.at(e.index)=e.transform;
-  for(const auto &e:delta.visibility) visible_.at(e.index)=e.visible;
+void HoverOverlay::apply(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,const ir::Delta &delta) {
+  scene_=&scene;std::set<uint32_t> changed,masks;
+  for(const auto &edit:delta.meshes)changed.insert(edit.index);
+  for(const auto &edit:delta.masks){changed.insert(edit.index);masks.insert(edit.index);}
+  for(size_t i=0;i<scene.instances.size();++i){
+    const auto &instance=scene.instances[i];if(instance.prototype>=0||!changed.contains(instance.mesh))continue;
+    const auto &mesh=scene.meshes[instance.mesh];auto &g=geometry_[i];
+    // 水面 LOD 可以在相同顶点数下更换连接关系。普通形变的 MeshEdit 只修改坐标。
+    if(!g||masks.contains(instance.mesh)||g->source_faces!=mesh.triangles.size()||g->source_curves!=mesh.curves.size()||!mesh.water_foam.empty())rebuild(scene,regions,i);
+    else g->positions_changed();
+    geometry_keys_[i].reset();
+  }
+  for(size_t i=0;i<scene.instances.size();++i)if(scene.instances[i].prototype>=0)geometry_[i]=geometry_.at(scene.instances[i].prototype);
+  for(const auto &e:delta.instances)transforms_.at(e.index)=e.transform;
+  for(const auto &e:delta.visibility)visible_.at(e.index)=e.visible;
 }
-void HoverOverlay::prepare_delta(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,const ir::Delta &delta) {
-  const auto n=scene.instances.size();lists_.resize(n);parts_.resize(n);triangle_counts_.resize(n);transforms_.resize(n);visible_.resize(n);bounds_.resize(n);
+void HoverOverlay::prepare_delta(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,const ir::Delta &delta,const std::vector<runtime::AttachmentPreview> *attachments) {
+  if(attachments)for(const auto &a:*attachments)sampled_instances_.insert(a.follower);
+  const auto n=scene.instances.size();geometry_.resize(n);geometry_keys_.resize(n);transforms_.resize(n);visible_.resize(n);
   apply(scene,regions,delta);
+  glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+  for(size_t i=0;i<n;++i)if(scene.instances[i].visible&&geometry_[i]){
+    const auto &mesh=scene.meshes[scene.instances[i].mesh];geometry_[i]->prepare_clay(mesh);geometry_[i]->local_bounds(mesh);
+  }
+  glPopClientAttrib();
 }
-void HoverOverlay::swap_delta(HoverOverlay &p,const ir::Scene &scene,const ir::Delta &delta) {
-  for(const auto &e:delta.meshes)for(size_t i=0;i<scene.instances.size();++i)if(scene.instances[i].mesh==e.index){
-      std::swap(lists_[i],p.lists_[i]);parts_[i].swap(p.parts_[i]);std::swap(triangle_counts_[i],p.triangle_counts_[i]);std::swap(bounds_[i],p.bounds_[i]);
-      geometry_keys_.resize(scene.instances.size());p.geometry_keys_.resize(scene.instances.size());std::swap(geometry_keys_[i],p.geometry_keys_[i]);
+void HoverOverlay::follow_attachments(const ir::Scene &scene,const std::vector<runtime::AttachmentPreview> &attachments,bool pending) {
+  for(const auto &a:attachments){
+    auto &frame=follow_frames_[a.follower];const auto &source=scene.instances[a.source];
+    if(!scene.instances[a.follower].visible&&!frame.reference.empty())continue;
+    const auto relative=ir::inverse(scene.instances[a.follower].transform)*source.transform;
+    const auto &vertices=scene.meshes[source.mesh].positions;
+    std::vector<ir::Vec3> points;points.reserve(a.anchors.size());
+    for(auto v:a.anchors)points.push_back(relative.point(vertices[v]));
+    frame.offset={};
+    if(!pending||frame.reference.empty()){frame.reference=std::move(points);continue;}
+    if(points==frame.reference)continue;
+    auto spread=[](const auto &samples){
+      Vec3 center{};for(auto p:samples)center=center+Vec3{p.x,p.y,p.z};center=center*(1.f/float(samples.size()));
+      double sum=0;for(auto p:samples){const auto d=Vec3{p.x,p.y,p.z}-center;sum+=double(d.x)*d.x+double(d.y)*d.y+double(d.z)*d.z;}return sum;
+    };
+    const double before=spread(frame.reference),after=spread(points);
+    const float scale=before>0&&after>0?float(std::sqrt(after/before)):1.f;
+    ir::Transform resize;resize.value[0]=resize.value[5]=resize.value[10]=scale;
+    auto scaled=frame.reference;for(auto &p:scaled)p=resize.point(p);
+    frame.offset=runtime::fit_rigid(scaled,points)*resize;
+  }
+}
+void HoverOverlay::swap_delta(HoverOverlay &prepared,const ir::Scene &scene,const ir::Delta &delta) {
+  scene_=&scene;
+  std::set<uint32_t> changed;for(const auto &edit:delta.meshes)changed.insert(edit.index);
+  for(const auto &edit:delta.masks)changed.insert(edit.index);
+  for(size_t i=0;i<scene.instances.size();++i)if(changed.contains(scene.instances[i].mesh)){
+    geometry_[i].swap(prepared.geometry_[i]);geometry_keys_[i].reset();
   }
   for(const auto &e:delta.instances)transforms_[e.index]=e.transform;
 }
 size_t HoverOverlay::triangle_count(int hovered,int joint) const {
-  if(hovered<0||size_t(hovered)>=lists_.size()) return 0;
-  if(joint<0) return triangle_counts_[size_t(hovered)];const auto found=parts_[size_t(hovered)].find(joint);return found==parts_[size_t(hovered)].end()?0:found->second.second;
+  if(hovered<0||size_t(hovered)>=geometry_.size()||!geometry_[hovered])return 0;
+  const auto &g=*geometry_[hovered];if(joint<0)return g.triangle_count;
+  auto it=g.parts.find(joint);return it==g.parts.end()?0:it->second.triangles;
 }
-size_t HoverOverlay::surface_count(size_t instance,size_t slot) const {if(instance>=parts_.size()||!visible_[instance])return 0;auto found=parts_[instance].find(-int(slot)-2);return found==parts_[instance].end()?0:found->second.second;}
+size_t HoverOverlay::surface_count(size_t instance,size_t slot) const {
+  if(instance>=geometry_.size()||!visible_[instance]||!geometry_[instance])return 0;
+  const auto &parts=geometry_[instance]->parts;const auto it=parts.find(-int(slot)-2);
+  return it==parts.end()?0:it->second.triangles+it->second.lines;
+}
 void HoverOverlay::draw(const CameraState &camera,int width,int height,int hovered,int joint,const std::vector<uint32_t> *members,const std::vector<std::pair<size_t,size_t>> *surfaces) {
   if(surfaces){if(surfaces->empty())return;hovered=int(surfaces->front().first);joint=-1;members=nullptr;}
-  if(hovered<0||size_t(hovered)>=lists_.size()||(!surfaces&&!members&&!visible_[size_t(hovered)])) return;
-  auto highlight=lists_[size_t(hovered)];
-  if(joint>=0) {const auto found=parts_[size_t(hovered)].find(joint);if(found==parts_[size_t(hovered)].end()) return;highlight=found->second.first;}
+  if(hovered<0||size_t(hovered)>=geometry_.size()||(!surfaces&&!members&&!visible_[size_t(hovered)])) return;
+  if(joint>=0&&!triangle_count(hovered,joint))return;
   glPushAttrib(GL_ALL_ATTRIB_BITS);glUseProgram(0);glDisable(GL_TEXTURE_2D);glDisable(GL_LIGHTING);glDisable(GL_CULL_FACE);
   glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
   projection(camera,width,height);
@@ -144,17 +248,26 @@ void HoverOverlay::draw(const CameraState &camera,int width,int height,int hover
   glEnable(GL_STENCIL_TEST);glStencilFunc(GL_ALWAYS,1,0xff);glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
   // 选区始终透过衣服和其他遮挡物显示；只绘制选中几何的遮罩并合成一次黄色，
   // 避免深度竞争，也避免前后表面及重叠三角形反复混色。
-  if(surfaces){for(const auto &[i,slot]:*surfaces)if(i<parts_.size()&&visible_[i]){auto found=parts_[i].find(-int(slot)-2);if(found!=parts_[i].end())draw_instance(i,found->second.first);}}
-  else for(size_t i=0;i<lists_.size();++i)if(visible_[i]) {
+  if(surfaces){for(const auto &[i,slot]:*surfaces)if(surface_count(i,slot))draw_instance(i,false,-int(slot)-2);}
+  else for(size_t i=0;i<geometry_.size();++i)if(visible_[i]){
     const bool selected=members?std::find(members->begin(),members->end(),uint32_t(i))!=members->end():i==size_t(hovered);
-    if(selected)draw_instance(i,joint>=0?highlight:lists_[i]);
+    if(selected)draw_instance(i,false,joint);
   }
   glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glDepthMask(GL_FALSE);glDisable(GL_DEPTH_TEST);glStencilFunc(GL_EQUAL,1,0xff);glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
   glColor4f(1.f,.88f,.32f,.22f);
   glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();glBegin(GL_QUADS);glVertex2f(-1,-1);glVertex2f(1,-1);glVertex2f(1,1);glVertex2f(-1,1);glEnd();
   glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);glPopAttrib();
 }
-void HoverOverlay::draw_instance(size_t i,GLuint list) const {const auto &m=transforms_[i].value;const float matrix[]={m[0],m[4],m[8],0,m[1],m[5],m[9],0,m[2],m[6],m[10],0,m[3],m[7],m[11],1};glPushMatrix();glMultMatrixf(matrix);glCallList(list);glPopMatrix();}
+void HoverOverlay::draw_instance(size_t i,bool clay,int part) const {
+  if(!geometry_[i])return;const auto &mesh=scene_->meshes[scene_->instances[i].mesh];
+  const auto follow=follow_frames_.find(uint32_t(i));
+  const auto transform=clay&&follow!=follow_frames_.end()?transforms_[i]*follow->second.offset:transforms_[i];
+  const auto &m=transform.value;const float matrix[]={m[0],m[4],m[8],0,m[1],m[5],m[9],0,m[2],m[6],m[10],0,m[3],m[7],m[11],1};
+  glPushMatrix();glMultMatrixf(matrix);glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+  glEnableClientState(GL_VERTEX_ARRAY);glDisableClientState(GL_COLOR_ARRAY);glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+  if(clay)geometry_[i]->draw_clay(mesh);else geometry_[i]->draw_exact(mesh,part);
+  glPopClientAttrib();glPopMatrix();
+}
 void HoverOverlay::projection(const CameraState &camera,int width,int height,const ir::Mesh *proxy,const ir::Transform *world) const {
   const auto eye=camera.eye(),forward=normalized(camera.target-eye);double closest=1e30,farthest=0;bool crossing=false;
   auto add=[&](const ir::Bounds &b,const ir::Transform &transform){if(b.empty)return;double lo=1e30,hi=-1e30;
@@ -163,7 +276,11 @@ void HoverOverlay::projection(const CameraState &camera,int width,int height,con
     }
     if(hi<=0)return;farthest=std::max(farthest,hi);if(lo<=0)crossing=true;else closest=std::min(closest,lo);
   };
-  for(size_t i=0;i<bounds_.size();++i)if(visible_[i])add(bounds_[i],transforms_[i]);
+  for(size_t i=0;i<geometry_.size();++i)if(visible_[i]&&geometry_[i]){
+    auto &g=*geometry_[i];
+    const auto follow=follow_frames_.find(uint32_t(i));
+    add(g.local_bounds(scene_->meshes[scene_->instances[i].mesh]),proxy&&follow!=follow_frames_.end()?transforms_[i]*follow->second.offset:transforms_[i]);
+  }
   if(proxy&&world){ir::Bounds b;for(auto p:proxy->positions)b.add(p);add(b,*world);}
   // 按实际几何收紧裁切范围，避免原来的极小 near / 极大 far 浪费深度精度。
   double near=closest<1e30?closest*.5:std::max(.00001,double(camera.distance)*.005);

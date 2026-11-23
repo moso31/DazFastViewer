@@ -46,6 +46,7 @@ class FormulaRuntime {
   std::vector<bool> unlimited_;
   std::vector<bool> enabled_;
   std::set<std::pair<uint32_t,uint32_t>> dirty_;
+  bool first_pass_=true;
   FormulaStats stats_;
 public:
   explicit FormulaRuntime(const FormulaGraph &graph);

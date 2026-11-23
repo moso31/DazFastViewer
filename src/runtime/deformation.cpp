@@ -6,6 +6,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <functional>
+#include <utility>
 
 namespace dfv::runtime {
 DeformationRuntime::DeformationRuntime(const DeformationRuntime &s,ir::Scene &scene)
@@ -15,9 +16,11 @@ DeformationRuntime::DeformationRuntime(const DeformationRuntime &s,ir::Scene &sc
      [this](uint32_t instance){for(size_t t=0;t<targets_.size();++t)if(targets_[t].instance==instance)return morph_.garment_revision(t);return uint64_t(0);}),
    garment_collision_active_(s.garment_collision_active_),push_before_(s.push_before_),push_after_(s.push_after_),
    previous_(s.previous_),previous_poses_(s.previous_poses_),effective_(s.effective_),effective_poses_(s.effective_poses_),
+   poses_before_rigidity_(s.poses_before_rigidity_),previous_followed_(s.previous_followed_),formula_cache_current_(s.formula_cache_current_),pending_local_formulas_(s.pending_local_formulas_),
    attachments_(s.attachments_),surface_attachments_(s.surface_attachments_),grafts_(s.grafts_),genitalia_(s.genitalia_),graft_masks_(s.graft_masks_),
    mask_bases_(s.mask_bases_),graft_visibility_(s.graft_visibility_),scene_(scene),payload_leases_(s.payload_leases_),
-   evaluated_(s.evaluated_),collision_enabled_(s.collision_enabled_),geometry_dependencies_(s.geometry_dependencies_),required_instances_(s.required_instances_) {
+   evaluated_(s.evaluated_),collision_enabled_(s.collision_enabled_),geometry_dependencies_(s.geometry_dependencies_),required_instances_(s.required_instances_),
+   preview_candidates_(s.preview_candidates_),defer_attachments_(s.defer_attachments_),attachment_changed_(s.attachment_changed_) {
   for(const auto &f:s.formulas_)formulas_.push_back(std::make_unique<FormulaRuntime>(*f));
   baby_scale_formulas_=s.baby_scale_formulas_;
   male_scale_formulas_=s.male_scale_formulas_;
@@ -127,14 +130,45 @@ DeformationRuntime::DeformationRuntime(ir::Scene &scene,const std::vector<Target
   }
   geometry_dependencies_=GeometryDependencies(scene_,targets_);
   for(const auto &a:attachments_)geometry_dependencies_.add(targets_[a.target].instance,skins_[a.skin].instance);
+  for(const auto &link:conform_.links())geometry_dependencies_.add(targets_[link.follower].instance,targets_[link.source].instance);
+  for(const auto &link:conform_.links()){
+    const auto follower=targets_[link.follower].instance,source=targets_[link.source].instance;
+    const auto &instance=scene.instances[follower];const auto &mesh=scene.meshes[instance.mesh];
+    if(mesh.positions.size()<200000||link.surface.empty()||instance.graft_source>=0||instance.shell_source>=0||
+       instance.prototype>=0||geometry_dependencies_.used_as_source(follower)||!targets_[link.follower].push_modifiers.empty())continue;
+    AttachmentPreview preview{follower,source};
+    const auto stride=std::max<size_t>(1,link.surface.size()/64);
+    for(size_t v=0;v<link.surface.size();v+=stride)for(auto anchor:link.surface[v].vertices)preview.anchors.push_back(anchor);
+    std::sort(preview.anchors.begin(),preview.anchors.end());
+    preview.anchors.erase(std::unique(preview.anchors.begin(),preview.anchors.end()),preview.anchors.end());
+    preview_candidates_.push_back(std::move(preview));
+  }
 }
-void DeformationRuntime::feed(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,std::vector<std::vector<float>> &weights,std::vector<std::vector<JointPose>> &resolved,std::vector<std::vector<float>> *followed) {
+void DeformationRuntime::feed(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,std::vector<std::vector<float>> &weights,std::vector<std::vector<JointPose>> &resolved,std::vector<std::vector<float>> *followed,bool allow_local) {
   diagnostics::Scope scope("formula_feed");
   if(values.size()!=targets_.size()||poses.size()!=skins_.size()) throw std::runtime_error("变形快照数量不一致");
   weights.resize(targets_.size());resolved=poses;
   if(followed)followed->resize(targets_.size());
+  std::vector<bool> local_targets;
+  if(allow_local&&formula_cache_current_&&!genitalia_.empty()&&same_body_inputs(values,poses)){
+    // prepare 的快照可能被另一个角色的端点编辑取代；先恢复所有尚未提交的公式。
+    local_targets=pending_local_formulas_;
+    for(const auto &[t,b]:genitalia_)if(values[t].graft_enabled!=previous_[t].graft_enabled||values[b.host].extension!=previous_[b.host].extension){
+      if(growth_genitalia_scales(values[b.host].extension,values[t].graft_enabled)==
+         growth_genitalia_scales(previous_[b.host].extension,previous_[t].graft_enabled))continue;
+      if(local_targets.empty())local_targets.resize(targets_.size());local_targets[t]=true;
+    }
+  }
+  pending_local_formulas_=local_targets;
+  if(local_targets.empty())formula_cache_current_=false;
+  else {weights=effective_;resolved=poses_before_rigidity_;if(followed)*followed=previous_followed_;}
   for(size_t s=0;s<skins_.size();++s) validate_pose(skins_[s],poses[s]);
   for(size_t t:conform_.order()) {
+    if(!local_targets.empty()){
+      if(const auto *link=conform_.link(t);link&&local_targets[link->source])local_targets[t]=true;
+      if(!local_targets[t])continue;
+      const auto skin=graphs_[t].skin;if(skin>=0)resolved[skin]=poses[skin];
+    }
     if(values[t].morphs.size()!=targets_[t].morphs.size()) throw std::runtime_error("Morph 快照数量不一致");const auto &g=graphs_[t];auto &runtime=*formulas_[t];
     const auto *link=conform_.link(t);std::vector<JointPose> inherited;
     if(link&&g.skin>=0) {inherited=conform_pose(*link,skins_,resolved,poses.at(size_t(g.skin)));resolved[size_t(g.skin)]=inherited;}
@@ -167,13 +201,18 @@ void DeformationRuntime::feed(const std::vector<Properties> &values,const std::v
   }
 }
 bool DeformationRuntime::same_shape(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses) const {
-  if(!evaluated_||values.size()!=previous_.size()||poses!=previous_poses_) return false;
+  if(!genitalia_.empty()&&(!formula_cache_current_||!pending_local_formulas_.empty()))return false;
+  if(!same_body_inputs(values,poses))return false;
   for(const auto &[t,binding]:genitalia_){
     const auto host=binding.host;
     if(values[t].graft_enabled==previous_[t].graft_enabled&&values[host].extension==previous_[host].extension)continue;
     if(growth_genitalia_scales(values[host].extension,values[t].graft_enabled)!=
        growth_genitalia_scales(previous_[host].extension,previous_[t].graft_enabled))return false;
   }
+  return true;
+}
+bool DeformationRuntime::same_body_inputs(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses) const {
+  if(!evaluated_||values.size()!=previous_.size()||poses!=previous_poses_)return false;
   for(size_t t=0;t<values.size();++t) if(values[t].morphs!=previous_[t].morphs||values[t].unlimited_morphs!=previous_[t].unlimited_morphs||values[t].extension.baby_scale_isolated!=previous_[t].extension.baby_scale_isolated||values[t].extension.male_scale_isolated!=previous_[t].extension.male_scale_isolated||values[t].disabled_deformation_regions!=previous_[t].disabled_deformation_regions||values[t].forefoot_uniformity!=previous_[t].forefoot_uniformity||values[t].follow_smoothing_iterations!=previous_[t].follow_smoothing_iterations||values[t].torso_correction_iterations!=previous_[t].torso_correction_iterations) return false;
   return true;
 }
@@ -186,13 +225,19 @@ bool DeformationRuntime::reframe(const std::vector<ir::Transform> &frames) {
   morph_.set_reference_frames(frames,attachment_frames);return true;
 }
 std::vector<std::vector<JointPose>> DeformationRuntime::resolve_poses(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses) {
+  prepared_shape_.reset();
   std::vector<std::vector<float>> weights;std::vector<std::vector<JointPose>> result;feed(values,poses,weights,result);conform_.rigidity_pose(result);return result;
 }
 PayloadProgress DeformationRuntime::prepare(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,bool retry) {
-  if(same_shape(values,poses)&&geometry_dependencies_.required(scene_,targets_,values)==required_instances_) return {};
-  std::vector<std::vector<float>> weights,followed;std::vector<std::vector<JointPose>> resolved;
-  try {feed(values,poses,weights,resolved,&followed);}
-  catch(...) {std::vector<std::vector<float>> rollback_weights;std::vector<std::vector<JointPose>> rollback_poses;feed(previous_,previous_poses_,rollback_weights,rollback_poses);throw;}
+  if(same_shape(values,poses)&&geometry_dependencies_.required(scene_,targets_,values)==required_instances_){prepared_shape_.reset();return {};}
+  if(!prepared_shape_||!prepared_shape_->matches(values,poses)){
+    prepared_shape_.reset();PreparedShape next;
+    try {feed(values,poses,next.weights,next.resolved,&next.followed,true);}
+    catch(...) {std::vector<std::vector<float>> rollback_weights;std::vector<std::vector<JointPose>> rollback_poses;feed(previous_,previous_poses_,rollback_weights,rollback_poses);throw;}
+    next.values=values;next.poses=poses;prepared_shape_=std::move(next);
+  }
+  auto &shape=*prepared_shape_;if(shape.ready)return {};
+  const auto &weights=shape.weights,&followed=shape.followed;
   PayloadProgress progress;std::vector<std::shared_ptr<const OffsetBuffer>> leases;std::set<MorphPayload *> seen;
   for(size_t t=0;t<weights.size();++t) for(size_t m=0;m<weights[t].size();++m) if(weights[t][m]!=0||(!followed[t].empty()&&followed[t][m]!=0)) {
     const auto &p=targets_[t].morphs[m].payload;if(!p||!seen.insert(p.get()).second) continue;
@@ -200,7 +245,7 @@ PayloadProgress DeformationRuntime::prepare(const std::vector<Properties> &value
     else if(p->state()==PayloadState::failed) {if(progress.error.empty()) progress.error=targets_[t].morphs[m].label+"："+p->error();}
     else ++progress.pending;
   }
-  payload_leases_=std::move(leases);trim_morph_cache();return progress;
+  payload_leases_=std::move(leases);trim_morph_cache();shape.ready=!progress.pending&&progress.error.empty();return progress;
 }
 void DeformationRuntime::cross_fit_collision_reference(CollisionRuntime &collision) {
   for(const auto &link:conform_.links())if(link.cross_base) {
@@ -251,29 +296,50 @@ ir::Delta DeformationRuntime::push(ir::Delta delta,bool post_smooth) {
   return delta;
 }
 bool DeformationRuntime::needs_refinement(const ir::Delta &delta) const {
+  if(defer_attachments_){
+    if(attachment_changed_)return true;
+    for(const auto &a:preview_candidates_)if(required_instances_[a.follower]){
+      const auto mesh=scene_.instances[a.source].mesh;
+      if(std::any_of(delta.meshes.begin(),delta.meshes.end(),[&](const auto &e){return e.index==mesh;}))return true;
+    }
+  }
   return collision_.affected(delta,required_instances_)||(garment_collision_&&garment_collision_->affected(delta,required_instances_));
+}
+std::vector<bool> DeformationRuntime::foreground_required() const {
+  auto required=required_instances_;
+  if(defer_attachments_)for(const auto &a:preview_candidates_)required[a.follower]=false;
+  return required;
 }
 ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses) try {
   evaluation_checkpoint();
+  auto prepared=std::exchange(prepared_shape_,std::nullopt);
   for(const auto &v:values)if(v.follow_smoothing_iterations<0||v.torso_correction_iterations<0)throw std::runtime_error("服装跟随迭代次数不能为负数");
-  auto required=geometry_dependencies_.required(scene_,targets_,values);const bool same_required=required==required_instances_;required_instances_=std::move(required);
+  auto required=geometry_dependencies_.required(scene_,targets_,values);const bool same_required=required==required_instances_;
+  attachment_changed_=false;
+  if(defer_attachments_&&!same_required)for(const auto &a:preview_candidates_)
+    if(required[a.follower]&&(required_instances_.empty()||!required_instances_[a.follower]))attachment_changed_=true;
+  required_instances_=std::move(required);
+  const auto foreground=foreground_required();
   if(!same_required)evaluated_=false; // 验证失败后重试也必须补算刚恢复可见的附件。
   if(same_required&&same_shape(values,poses)) {
     diagnostics::Scope scope("transform_only");
     // 实例编辑不参与骨骼 / ERC 输入；沿已有依赖树传播矩阵即可。
     for(const auto &p:values) validate_transform(p.transform);
     for(size_t t=0;t<values.size();++t) {morph_.set_transform(t,values[t].transform);morph_.set_visible(t,values[t].visible);morph_.set_graft_enabled(t,values[t].graft_enabled);}
-    auto delta=update_geometry_shells(scene_,weld_grafts(follow_surfaces(collide(weld_grafts(activate_grafts(values,morph_.evaluate()))),effective_poses_)));previous_=values;return delta;
+    auto delta=update_geometry_shells(scene_,weld_grafts(follow_surfaces(collide(weld_grafts(activate_grafts(values,morph_.evaluate(foreground)))),effective_poses_)));previous_=values;return delta;
   }
   std::vector<std::vector<float>> weights,followed;auto resolved=poses;
   try {
     for(const auto &p:values) validate_transform(p.transform);
-    feed(values,poses,weights,resolved,&followed);
+    const bool ready=prepared&&prepared->ready&&prepared->matches(values,poses);
+    if(ready){weights=std::move(prepared->weights);followed=std::move(prepared->followed);resolved=std::move(prepared->resolved);}
+    else feed(values,poses,weights,resolved,&followed,true);
     // 命令行调用保持同步语义；编辑器先调用 prepare，资源就绪后才提交形变。
-    std::vector<std::shared_ptr<const OffsetBuffer>> leases;
-    for(size_t t=0;t<weights.size();++t) for(size_t m=0;m<weights[t].size();++m) if((weights[t][m]!=0||(!followed[t].empty()&&followed[t][m]!=0))&&targets_[t].morphs[m].payload) leases.push_back(targets_[t].morphs[m].payload->ensure());
-    payload_leases_=std::move(leases);
-    trim_morph_cache();
+    if(!ready){
+      std::vector<std::shared_ptr<const OffsetBuffer>> leases;
+      for(size_t t=0;t<weights.size();++t) for(size_t m=0;m<weights[t].size();++m) if((weights[t][m]!=0||(!followed[t].empty()&&followed[t][m]!=0))&&targets_[t].morphs[m].payload) leases.push_back(targets_[t].morphs[m].payload->ensure());
+      payload_leases_=std::move(leases);trim_morph_cache();
+    }
     for(size_t s=0;s<skins_.size();++s) validate_pose(skins_[s],resolved[s]);
   } catch(...) {std::vector<std::vector<float>> rollback_weights;std::vector<std::vector<JointPose>> rollback_poses;feed(previous_,previous_poses_,rollback_weights,rollback_poses);throw;}
   update_garment_collision(values);
@@ -285,7 +351,21 @@ ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,con
     morph_.set_visible(t,values[t].visible);
     morph_.set_graft_enabled(t,values[t].graft_enabled);
   }
-  conform_.project(weights,morph_,values,required_instances_);conform_.rigidity_pose(resolved);
+  conform_.project(weights,morph_,values,foreground);
+  if(!genitalia_.empty())poses_before_rigidity_=resolved;
+  conform_.rigidity_pose(resolved);
+  if(defer_attachments_)for(size_t t=0;t<values.size();++t){
+    const auto i=targets_[t].instance;if(foreground[i]||!required_instances_[i])continue;
+    const auto skin=graphs_[t].skin;
+    for(const auto *link=conform_.link(t);link;link=conform_.link(link->source)){
+      const auto s=link->source;
+      if(effective_.empty()||weights[s]!=effective_[s]||values[s].disabled_deformation_regions!=previous_[s].disabled_deformation_regions||
+         values[s].follow_smoothing_iterations!=previous_[s].follow_smoothing_iterations||values[s].torso_correction_iterations!=previous_[s].torso_correction_iterations)
+        attachment_changed_=true;
+    }
+    if(effective_.empty()||weights[t]!=effective_[t]||(skin>=0&&resolved[skin]!=effective_poses_[skin])||
+       values[t]!=previous_[t])attachment_changed_=true;
+  }
   // 先完成可取消的投射，再写入蒙皮缓存，避免中断后留下未发布的脚部权重。
   for(size_t t=0;t<weights.size();++t)if(graphs_[t].skin>=0&&(values[t].forefoot_uniformity>0||previous_[t].forefoot_uniformity>0)&&(!evaluated_||values[t].forefoot_uniformity!=previous_[t].forefoot_uniformity)){auto reference=scene_.meshes[scene_.instances[targets_[t].instance].mesh];reference.positions=morph_.base_positions(t);skin_.set_forefoot(size_t(graphs_[t].skin),values[t].forefoot_uniformity,reference);}
   for(size_t s=0;s<resolved.size();++s) skin_.set_pose(s,resolved[s]);
@@ -297,7 +377,7 @@ ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,con
     // 刚性附件还需继承关节中心的 Morph 位移。
     morph_.set_attachment(a.target,a.figure*joints[a.skin][a.joint]*moved*a.inverse_bind);
   }
-  auto skinned=skin_.evaluate(morph_.evaluate());
+  auto skinned=skin_.evaluate(morph_.evaluate(foreground),foreground);
   for(size_t t=0;t<values.size();++t)if(!values[t].disabled_deformation_regions.empty()) {
     const auto mesh=scene_.instances[targets_[t].instance].mesh;
     for(auto &edit:skinned.meshes)if(edit.index==mesh){morph_.constrain_skinned(t,edit.positions);scene_.meshes[mesh].positions=edit.positions;}
@@ -305,7 +385,9 @@ ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,con
   // 碰撞必须看当前姿势的 GeoGraft 接缝，不能读取上一帧在末尾焊接的边界。
   // 最后的焊接仍保留，用于刚性跟随或插件自身碰撞之后的边界一致性。
   auto delta=update_geometry_shells(scene_,weld_grafts(follow_surfaces(collide(weld_grafts(activate_grafts(values,std::move(skinned)))),resolved)),!evaluated_);
-  effective_=std::move(weights);effective_poses_=std::move(resolved);previous_=values;previous_poses_=poses;evaluated_=true;return delta;
+  effective_=std::move(weights);effective_poses_=std::move(resolved);previous_=values;previous_poses_=poses;evaluated_=true;
+  if(!genitalia_.empty()){previous_followed_=std::move(followed);pending_local_formulas_.clear();formula_cache_current_=true;}
+  return delta;
 }catch(const EvaluationCancelled &){
   // 已完成附件的缓存可复用；下一次强制走形体分支，消费所有尚未发布的 dirty 网格。
   evaluated_=false;throw;
@@ -420,7 +502,7 @@ ir::Delta DeformationRuntime::follow_surfaces(ir::Delta delta,const std::vector<
     morph_.set_attachment(a.target,a.frame*fit_rigid(reference,points,follow.rotate)*root*ir::inverse(a.frame));
   }
   // 刚性附件有自身碰撞修改器时，必须在最终挂接位置重新检查。
-  const auto follow_delta=collide(morph_.evaluate());
+  const auto follow_delta=collide(morph_.evaluate(foreground_required()));
   for(const auto &edit:follow_delta.meshes) {
     auto found=std::find_if(delta.meshes.begin(),delta.meshes.end(),[&](const auto &previous){return previous.index==edit.index;});
     if(found==delta.meshes.end()) delta.meshes.push_back(edit);else *found=edit;

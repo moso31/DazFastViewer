@@ -116,23 +116,34 @@ private:
   std::optional<std::pair<uint64_t,runtime::ObjectExtension>> pending_;Result result_;
   std::jthread worker_;
 public:
-  explicit PreviewWorker(GrowthCurvePreview preview):worker_([this,preview=std::move(preview)](std::stop_token stop){
-    double cached_adult=-1;std::map<double,double> cache;
+  explicit PreviewWorker(GrowthCurveSource source):worker_([this,source=std::move(source)](std::stop_token stop){
     while(!stop.stop_requested()){
       std::unique_lock lock(mutex_);ready_.wait(lock,stop,[this]{return pending_.has_value();});if(stop.stop_requested())break;
       auto [serial,value]=*pending_;pending_.reset();lock.unlock();Result result;result.serial=serial;
       auto canceled=[&]{std::lock_guard guard(mutex_);return stop.stop_requested()||pending_.has_value();};
       try{
-        if(!preview)throw std::runtime_error("当前角色尚未提供身高预览");
+        if(!source.measure)throw std::runtime_error("当前角色尚未提供身高预览");
         {
-            const double adult=value.curve.planned_age;if(cached_adult!=adult){cache.clear();cached_adult=adult;}
+            const double adult=value.curve.planned_age;auto &cache=*source.calibration;
+            {std::lock_guard guard(cache.mutex);if(cache.planned_age!=adult){cache.samples.clear();cache.complete.reset();cache.planned_age=adult;}}
             std::vector<double> ages{0,adult};const double limit=std::min(adult,20.);
             for(double age=.25;age<limit;age+=.25)ages.push_back(age);ages.push_back(limit);
             for(double age:{value.baby_begin,value.baby_end})if(age>0&&age<adult)ages.push_back(age);
             std::sort(ages.begin(),ages.end());ages.erase(std::unique(ages.begin(),ages.end()),ages.end());
             auto reference=value;reference.curve.birth_scale=100;reference.curve.minimum_growth=0;for(auto &p:reference.curve.shape.points)p.rate=0;
-            for(double age:ages){if(canceled())break;if(!cache.contains(age)){reference.age=age;const double h=preview(reference,true).height_cm;if(!std::isfinite(h)||h<=0)throw std::runtime_error("参考身高无效");cache[age]=h;}}
-            if(!canceled()){auto heights=std::make_shared<std::vector<runtime::CurveKnot>>();for(double age:ages)heights->push_back({age,cache.at(age)});result.heights=std::move(heights);}
+            auto heights=std::make_shared<std::vector<runtime::CurveKnot>>();
+            for(double age:ages){
+              if(canceled())break;
+              {std::lock_guard guard(cache.mutex);auto i=cache.samples.find(age);
+                if(cache.planned_age==adult&&i!=cache.samples.end()){heights->push_back({age,i->second});continue;}}
+              reference.age=age;const double h=source.measure(reference,true).height_cm;
+              if(!std::isfinite(h)||h<=0)throw std::runtime_error("参考身高无效");
+              heights->push_back({age,h});
+              std::lock_guard guard(cache.mutex);if(cache.planned_age==adult)cache.samples[age]=h;
+            }
+            if(!canceled()){
+              result.heights=heights;std::lock_guard guard(cache.mutex);if(cache.planned_age==adult)cache.complete=std::move(heights);
+            }
         }
       }catch(const std::exception &e){result.error=e.what();}
       lock.lock();if(!pending_)result_=std::move(result);
@@ -144,7 +155,7 @@ public:
 };
 }
 bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std::string &units,
-    GrowthCurvePreview preview,GrowthCurveSettings &settings,bool has_genitalia,GrowthCurveSettingsReader read_settings,const std::string &title){
+    GrowthCurveSource source,GrowthCurveSettings &settings,bool has_genitalia,GrowthCurveSettingsReader read_settings,const std::string &title){
   auto draft=value;GrowthCurveSettings edited_settings=settings;
   QDialog dialog(parent?parent->window():nullptr);dialog.setObjectName("GrowthCurveDialog");dialog.setWindowTitle(QString::fromStdString(title));
   auto *layout=new QVBoxLayout(&dialog);auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);layout->addWidget(scroll,1);
@@ -215,8 +226,8 @@ bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std
   };
   binding->edit=[&](const std::string &key,const runtime::ParameterSettings &s,const std::function<void()> &apply){edited_settings[key]=s;apply();};
   parameter_widgets::decorate(body,"extension/curve/");
-  PreviewWorker worker(std::move(preview));uint64_t serial=0,displayed=0;QTimer debounce,poll;debounce.setSingleShot(true);debounce.setInterval(160);poll.setInterval(60);
-  std::shared_ptr<const std::vector<runtime::CurveKnot>> heights;double calibrated_age=-1,cm_scale=0;QString height_error;
+  auto calibration=source.calibration;PreviewWorker worker(std::move(source));uint64_t serial=0,displayed=0;QTimer debounce,poll;debounce.setSingleShot(true);debounce.setInterval(160);poll.setInterval(60);
+  std::shared_ptr<const std::vector<runtime::CurveKnot>> heights;double requested_age=-1,cm_scale=0;QString height_error;
   GrowthPlot *hover_plot=nullptr;std::optional<double> hover_age;
   try{cm_scale=std::stod(runtime::measurement_scale(units));}catch(const std::exception &){}
   auto update_probe=[&]{for(auto *plot:{height_plot,growth_plot})plot->probe(hover_age);};
@@ -227,7 +238,12 @@ bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std
     set(child_local,c.genitalia_child_scale);set(adult_local,c.genitalia_adult_scale);
     {QSignalBlocker a(mode),b(reference),h(height_unit),g(growth_unit);mode->setCurrentIndex(int(c.minimum_mode));reference->setCurrentIndex(c.shape.reference_template);height_unit->setCurrentIndex(c.height_in_cm?1:0);growth_unit->setCurrentIndex(c.growth_in_cm?1:0);}
     for(size_t i=0;i<ages.size();++i){set(ages[i],c.shape.points[i].age);auto rate=QString::number(runtime::growth_curve_rate(c,c.shape.points[i].age),'f',1);if(rate.endsWith(".0"))rate.chop(2);rates[i]->setText(rate);}
-    if(calibrated_age!=c.planned_age)heights.reset();if(hover_age)hover_age=std::min(*hover_age,std::floor(c.planned_age));height_error.clear();bind_plot();++serial;debounce.start();
+    if(requested_age!=c.planned_age){
+      requested_age=c.planned_age;++serial;height_error.clear();debounce.stop();
+      {std::lock_guard guard(calibration->mutex);heights=calibration->planned_age==requested_age?calibration->complete:nullptr;}
+      if(!heights)debounce.start();
+    }
+    if(hover_age)hover_age=std::min(*hover_age,std::floor(c.planned_age));bind_plot();
   };
   auto edit=[&](const std::function<void(runtime::GrowthCurve &)> &change){
     auto next=draft.curve;
@@ -256,7 +272,7 @@ bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std
   growth_plot->moved=change_age;
   QObject::connect(&debounce,&QTimer::timeout,&dialog,[&]{auto request=draft;request.curve.enabled=true;worker.request(serial,request);});
   QObject::connect(&poll,&QTimer::timeout,&dialog,[&]{const auto r=worker.result();if(r.serial!=serial||r.serial==displayed)return;displayed=r.serial;
-    height_error=QString::fromStdString(r.error);if(r.heights){heights=r.heights;calibrated_age=draft.curve.planned_age;}bind_plot();
+    height_error=QString::fromStdString(r.error);if(r.heights)heights=r.heights;bind_plot();
   });
   QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
   refresh();poll.start();const auto screen=dialog.screen()->availableGeometry();dialog.resize(std::min(1080,screen.width()*9/10),std::min(860,screen.height()*9/10));
@@ -265,7 +281,7 @@ bool edit_growth_curve(QWidget *parent,runtime::ObjectExtension &value,const std
 }
 int growth_curve_preview(){
   runtime::ObjectExtension example;example.kind=runtime::ExtensionKind::growth;example.curve.enabled=true;GrowthCurveSettings settings;
-  edit_growth_curve(nullptr,example,"1",[](const runtime::ObjectExtension &v,bool){runtime::WeightResult result;result.height_cm=1.8*runtime::growth_curve_scale(v.curve,v.age);return result;},settings,false,{},"生长曲线调试（示例身高：Scale 100 = 180 cm）");
+  edit_growth_curve(nullptr,example,"1",{[](const runtime::ObjectExtension &v,bool){runtime::WeightResult result;result.height_cm=1.8*runtime::growth_curve_scale(v.curve,v.age);return result;}},settings,false,{},"生长曲线调试（示例身高：Scale 100 = 180 cm）");
   return 0;
 }
 

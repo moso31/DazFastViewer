@@ -80,6 +80,9 @@ static void asynchronous_refinement() {
   editor::DeformationRefiner worker;worker.seed(document,preview,runtime);runtime.defer_collision();
   auto wait=[&](uint64_t ticket){const auto start=std::chrono::steady_clock::now();for(;;){if(auto result=worker.take()){require(result->ticket==ticket&&result->error.empty(),"stale refinement or error escaped latest mailbox");return result;}require(std::chrono::steady_clock::now()-start<std::chrono::seconds(10),"refinement worker timed out");std::this_thread::sleep_for(std::chrono::milliseconds(1));}};
   auto seeded=wait(worker.request(document,snapshot,{}));require(seeded->collision.evaluations==collisions,"seeded refinement repeated initial collision");
+  ir::Delta foreground;foreground.meshes.push_back({1,{}});
+  auto local=wait(worker.request(document,snapshot,{},&foreground));
+  require(local->geometry.meshes.size()==1&&local->geometry.meshes[0].index==1&&local->geometry.meshes[0].positions==corrected,"局部精修重复发布无关网格或漏掉前台覆盖的坐标");
   snapshot.values[0].morphs[0]=1;runtime.evaluate(snapshot.values,{});require(runtime.collision_stats().evaluations==collisions,"preview ran full collision");require(preview.meshes[0].positions[0].z==.2f,"preview did not update morph");
   uint64_t ticket=0;for(int i=0;i<80;++i){snapshot.values[0].morphs[0]=float(i)/80;ticket=worker.request(document,snapshot,{});}snapshot.values[0].morphs[0]=1;ticket=worker.request(document,snapshot,{});
   auto result=wait(ticket);auto reference=base;DeformationRuntime full(reference,document->catalog.targets,document->skeletons.skins,document->formulas.graphs);full.evaluate(snapshot.values,{});

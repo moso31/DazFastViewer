@@ -6,6 +6,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 
 using namespace dfv;
@@ -18,6 +19,8 @@ static double difference(const std::vector<ir::Vec3> &a,const std::vector<ir::Ve
 static void unit() {
   FormulaGraph g;g.channels.resize(4);g.channels[1].initial=.5;g.channels[2].initial=3;Expression sum;sum.output=2;sum.linear_input=0;sum.coefficient=2;Expression product;product.output=2;product.linear_input=1;product.multiply=true;g.expressions={sum,product};g.prepare();
   FormulaRuntime r(g);r.set(0,1);r.evaluate();require(r.values()[2]==2.5,"sum / mult 阶段或基础编辑值合并错误");
+  FormulaRuntime retry(g);retry.set(0,std::numeric_limits<double>::max());rejects([&]{retry.evaluate();},"首次公式求值接受了溢出");
+  retry.set(0,1);retry.evaluate();require(retry.values()==r.values(),"首次失败后重新求值丢失依赖");
   auto count=r.stats().expressions;r.set(3,10);r.evaluate();require(count==r.stats().expressions,"无关参数触发公式重算");r.set(0,1);r.evaluate();require(count==r.stats().expressions,"相同输入重复求值");
   r.set(0,2);r.evaluate();require(r.values()[2]==3.5&&r.stats().expressions==count+1,"公式没有按脏依赖求值");
   g.channels[2].clamped=true;g.channels[2].maximum=2;FormulaRuntime clamped(g);clamped.set(0,100);clamped.evaluate();require(clamped.values()[2]==2,"最终通道没有 clamp");

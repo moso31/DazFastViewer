@@ -135,7 +135,7 @@ public:
   uint64_t follow_revision(size_t target) const {return follow_revisions_.at(target);}
   uint64_t garment_revision(size_t target) const {return values_.at(target).disabled_deformation_regions.empty()&&values_.at(target).forefoot_uniformity==0?0:follow_revision(target);}
   const auto &base_positions(size_t target) const {return bases_.at(target);}
-  ir::Delta evaluate();
+  ir::Delta evaluate(const std::vector<bool> &required={});
   // 先消去共同祖先，再求相对矩阵；共同刚性移动不会制造浮点差异。
   ir::Transform relative_transform(uint32_t source,uint32_t follower) const;
   const auto &values() const {return values_;}

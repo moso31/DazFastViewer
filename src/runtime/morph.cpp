@@ -207,7 +207,7 @@ ir::Transform MorphRuntime::relative_transform(uint32_t source,uint32_t follower
   const auto relative=frame==reference_frames_[b]?ir::Transform{}:ir::inverse(frame)*reference_frames_[b];
   return ir::inverse(l*transforms_[a])*(r*relative*transforms_[b]);
 }
-ir::Delta MorphRuntime::evaluate() {
+ir::Delta MorphRuntime::evaluate(const std::vector<bool> &required) {
   diagnostics::Scope scope("morph_evaluate");
   ir::Delta delta;
   const auto visibility=effective_visibility(targets_,visibility_children_,values_);
@@ -216,7 +216,9 @@ ir::Delta MorphRuntime::evaluate() {
     auto &instance=scene_.instances.at(targets_[t].instance);
     if(instance.visible!=visible) {instance.visible=visible;delta.visibility.push_back({targets_[t].instance,visible});}
   }
-  for(auto target:dirty_meshes_) {
+  for(auto it=dirty_meshes_.begin();it!=dirty_meshes_.end();) {
+    const size_t target=*it;
+    if(!required.empty()&&!required.at(targets_[target].instance)){++it;continue;}
     auto positions=bases_[target];
     for(auto index:active_[target]) {
       const float weight=values_[target].morphs[index];
@@ -230,6 +232,7 @@ ir::Delta MorphRuntime::evaluate() {
     const auto mesh=scene_.instances.at(targets_[target].instance).mesh;
     for(auto p:positions) finite(p);
     scene_.meshes[mesh].positions=positions;delta.meshes.push_back({mesh,std::move(positions)});++stats_.morph_evaluations;
+    it=dirty_meshes_.erase(it);
   }
   std::function<ir::Transform(size_t)> edit_transform=[&](size_t target) {
     auto result=local_transform(target);
@@ -241,6 +244,6 @@ ir::Delta MorphRuntime::evaluate() {
     const auto instance=targets_[target].instance;scene_.instances[instance].transform=transform;
     delta.instances.push_back({instance,transform});++stats_.transform_evaluations;
   }
-  dirty_meshes_.clear();dirty_transforms_.clear();return delta;
+  dirty_transforms_.clear();return delta;
 }
 }

@@ -34,6 +34,10 @@ struct ConformLink {
   ir::Transform source_to_follower;
 };
 struct ConformStats {uint64_t bindings=0,authored_morphs=0,projected_vertices=0,evaluations=0;};
+struct AttachmentPreview {
+  uint32_t follower=0,source=0;
+  std::vector<uint32_t> anchors;
+};
 // 仅由 DSON conform_target 绑定实例；parent 本身不代表 Fit To。
 // 绑定固定在静止网格上，传递的是蒙皮前位移，避免累积和二次蒙皮。
 // validation 保留绑定合法性校验，不生成仅供 project 使用的逐顶点缓存。

@@ -67,33 +67,45 @@ void FormulaGraph::prepare() {
 }
 FormulaRuntime::FormulaRuntime(const FormulaGraph &graph):graph_(graph) {
   unlimited_.resize(graph.channels.size());
-  for(const auto &c:graph.channels) {inputs_.push_back(c.initial);values_.push_back(0);}
+  inputs_.reserve(graph.channels.size());for(const auto &c:graph.channels)inputs_.push_back(c.initial);values_.resize(graph.channels.size());
   results_.resize(graph.expressions.size());dirty_expressions_.assign(results_.size(),true);
   enabled_.assign(results_.size(),true);
-  for(uint32_t c=0;c<graph.channels.size();++c) dirty_.insert({graph.rank.at(c),c});
+  if(graph.order.size()!=graph.channels.size()){
+    for(uint32_t c=0;c<graph.channels.size();++c)dirty_.insert({graph.rank.at(c),c});
+    first_pass_=false;
+  }
 }
 bool FormulaRuntime::set(uint32_t c,double value) {
   if(!std::isfinite(value)) throw std::runtime_error("公式输入必须为有限数");const auto &channel=graph_.channels.at(c);
   // 保存值可以抵消 ERC（例如 -1 + 控制器的 1）；限幅只作用于合并后的结果。
   if(!channel.error.empty()) value=0;if(channel.integer) value=std::round(value);
-  if(inputs_.at(c)==value) return false;inputs_[c]=value;dirty_.insert({graph_.rank[c],c});return true;
+  if(inputs_.at(c)==value) return false;inputs_[c]=value;if(!first_pass_)dirty_.insert({graph_.rank[c],c});return true;
 }
 void FormulaRuntime::set_unlimited(uint32_t c,bool enabled) {
-  if(unlimited_.at(c)==enabled) return;unlimited_[c]=enabled;dirty_.insert({graph_.rank[c],c});
+  if(unlimited_.at(c)==enabled) return;unlimited_[c]=enabled;if(!first_pass_)dirty_.insert({graph_.rank[c],c});
 }
 void FormulaRuntime::set_enabled(uint32_t f,bool enabled) {
   if(enabled_.at(f)==enabled)return;enabled_[f]=enabled;dirty_expressions_[f]=true;
-  const auto c=graph_.expressions.at(f).output;dirty_.insert({graph_.rank.at(c),c});
+  const auto c=graph_.expressions.at(f).output;if(!first_pass_)dirty_.insert({graph_.rank.at(c),c});
 }
 void FormulaRuntime::evaluate() {
-  while(!dirty_.empty()) {
-    const auto c=dirty_.begin()->second;dirty_.erase(dirty_.begin());const auto &channel=graph_.channels[c];double sum=inputs_[c],product=1;
+  auto channel_value=[&](uint32_t c){
+    const auto &channel=graph_.channels[c];double sum=inputs_[c],product=1;
     if(channel.error.empty()) for(auto f:graph_.incoming[c]) {if(!enabled_[f])continue;const auto &e=graph_.expressions[f];if(dirty_expressions_[f]) {results_[f]=evaluate_expression(e,values_);dirty_expressions_[f]=false;++stats_.expressions;}
       if(e.multiply) product*=results_[f];else sum+=results_[f];}
     double result=channel.error.empty()?sum*product:0;if(!std::isfinite(result)) throw std::runtime_error("公式合并结果非有限");
     if(channel.integer) result=std::round(result);if(channel.clamped&&!unlimited_[c]) result=std::clamp(result,channel.minimum,channel.maximum);++stats_.channels;
-    if(result==values_[c]) continue;values_[c]=result;
+    if(result==values_[c])return;values_[c]=result;if(first_pass_)return;
     for(auto f:graph_.outgoing[c]) {dirty_expressions_[f]=true;const auto output=graph_.expressions[f].output;dirty_.insert({graph_.rank[output],output});}
+  };
+  if(first_pass_){
+    // 新建求值器的所有通道都要计算一次，直接使用已经排好的依赖顺序。
+    try{for(auto c:graph_.order)channel_value(c);}
+    catch(...){std::fill(dirty_expressions_.begin(),dirty_expressions_.end(),true);throw;}
+    first_pass_=false;return;
+  }
+  while(!dirty_.empty()){
+    const auto c=dirty_.begin()->second;dirty_.erase(dirty_.begin());channel_value(c);
   }
 }
 }

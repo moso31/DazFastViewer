@@ -58,7 +58,7 @@ void Renderer::focus(const ir::Bounds &bounds) {
   const auto dx=bounds.maximum.x-bounds.minimum.x,dy=bounds.maximum.y-bounds.minimum.y,dz=bounds.maximum.z-bounds.minimum.z;
   window_->camera.distance=std::max(.025f,.55f*std::sqrt(dx*dx+dy*dy+dz*dz)/std::sin(.4f));window_->publish();
 }
-void Renderer::edit(const Snapshot &snapshot) {std::lock_guard lock(mutex_);if(document_ && snapshot.generation==document_->generation) {if(snapshot.cloud_overrides!=snapshot_.cloud_overrides)cloud_edit_until_=now()+.18;snapshot_=snapshot;edit_preview_until_=now()+.15;Frame f;f.id=snapshot.revision;telemetry_.event("edit_input",f);}}
+void Renderer::edit(const Snapshot &snapshot) {std::lock_guard lock(mutex_);if(document_ && snapshot.generation==document_->generation) {if(snapshot.cloud_overrides!=snapshot_.cloud_overrides)cloud_edit_until_=now()+.18;snapshot_=snapshot;edit_preview_until_=now()+.15;Frame f;f.id=snapshot.revision;telemetry_.event("edit_input",f);edit_wake_.notify_one();}}
 void Renderer::interaction(bool active) {std::lock_guard lock(mutex_);if(active&&!edit_active_) interaction_revision_=snapshot_.revision+1;edit_active_=active;}
 void Renderer::retry_resources() {std::lock_guard lock(mutex_);++retry_resources_;}
 void Renderer::select(uint64_t generation,int target,int joint,std::vector<Selection> selections,bool ik_allowed,const std::string &group) {std::lock_guard lock(mutex_);selected_group_=group;selection_generation_=generation;selected_target_=target;selected_joint_=joint;selections_=std::move(selections);ik_allowed_=ik_allowed;++window_->pose_selection;}
@@ -93,6 +93,13 @@ void Renderer::run(std::stop_token stop) {
   std::atomic<size_t> gpu_device_bytes{0},gpu_host_bytes{0};
   std::ofstream progress_log(output_/"cycles-progress.log");std::string last_progress;
   HoverOverlay overlay;runtime::PickingScene picking;std::vector<runtime::JointRegions> regions;std::vector<uint8_t> pickable;bool geometry_dirty=true;uint64_t clicks=0,pick_revision=0;
+  std::vector<bool> pick_selectable;std::map<std::string,NodeProperties> pick_nodes;
+  auto refresh_pickable=[&](const Document &d,const Snapshot &s,const ir::Scene &scene,bool force){
+    std::vector<bool> selectable;selectable.reserve(s.values.size());for(const auto &p:s.values)selectable.push_back(p.selectable);
+    if(!force&&selectable==pick_selectable&&s.node_properties==pick_nodes)return false;
+    auto next=scene_pick_mask(d,s,scene);const bool changed=next!=pickable;
+    pickable=std::move(next);pick_selectable=std::move(selectable);pick_nodes=s.node_properties;return changed;
+  };
   std::optional<runtime::InstanceGroups> instance_groups;
   PhysicsService physics_service;
   std::future<std::shared_ptr<PreparedPhysics>> physics_prepare;
@@ -197,8 +204,9 @@ void Renderer::run(std::stop_token stop) {
     std::future<void> pending_prepare;uint64_t pending_revision=0;
     auto finish_prepare=[&]{cancel_prepare=true;if(pending_prepare.valid())try{pending_prepare.get();}catch(...){}cancel_prepare=false;};
     DeformationRefiner refiner;
-    uint64_t refine_ticket=0,refine_revision=0;
-    bool refine_pending=false,refine_enabled=false;
+    MaterialOverrides applied_materials;
+    uint64_t refine_ticket=0,refine_revision=0,clay_revision=UINT64_MAX;
+    bool refine_pending=false,refine_enabled=false,refine_waiting_for_clay=false;
     std::vector<ir::Transform> refine_frames;
     runtime::CollisionStats refined_collision;
     uint64_t epoch=0,camera_epoch=0,applied_revision=0,attempted_revision=0,measured_evaluation=0,measured_skinning=0,measured_transform=0;
@@ -389,10 +397,11 @@ void Renderer::run(std::stop_token stop) {
         // 新场景成功准备后才释放旧运行时及其文档；显示驱动继续保留有效帧。
         runtime.reset();render_scene_ptr=std::move(pending_scene);runtime=std::move(pending_runtime);current=document;pending_document.reset();
         refiner.cancel();refine_pending=false;refine_frames.clear();refined_collision=runtime->collision_stats();
-        refine_enabled=refined_collision.evaluations||refined_collision.cache_hits;
-        if(refine_enabled){const auto begin=now();refiner.seed(document,*render_scene_ptr,*runtime);timing("refiner_seed",begin,desired.revision);runtime->defer_collision();}
+        refine_enabled=refined_collision.evaluations||refined_collision.cache_hits||!runtime->attachment_previews().empty();
+        if(refine_enabled){const auto begin=now();refiner.seed(document,*render_scene_ptr,*runtime);timing("refiner_seed",begin,desired.revision);runtime->defer_collision();runtime->defer_attachments();}
+        clay_revision=UINT64_MAX;
         runtime_document=document;runtime_source=group_source;runtime_frames=group_frames;
-        regions.clear();regions.resize(render_scene_ptr->instances.size());pickable=scene_pick_mask(*current,desired,*render_scene_ptr);pick_revision=desired.revision;
+        regions.clear();regions.resize(render_scene_ptr->instances.size());refresh_pickable(*current,desired,*render_scene_ptr,true);pick_revision=desired.revision;applied_materials=desired.material_overrides;
         for(const auto &skin:current->skeletons.skins) regions.at(skin.instance)=runtime::joint_regions(render_scene_ptr->meshes.at(render_scene_ptr->instances.at(skin.instance).mesh),skin);
         geometry_dirty=true;edit_affects_render=false;previous_positions.clear();
         applied_revision=attempted_revision=desired.revision;
@@ -444,7 +453,7 @@ void Renderer::run(std::stop_token stop) {
       }
       if(physics_pending&&!physics_prepared&&!physics_prepare.valid()&&!physics_commit.valid()){
         physics_prepare_ticket=physics_ticket;auto r=std::exchange(physics_pending,{});
-        physics_prepare=std::async(std::launch::async,[this,r=std::move(r),current,regions,pickable]{return prepare_physics_present(r,current,*window_,regions,pickable);});
+        physics_prepare=std::async(std::launch::async,[this,r=std::move(r),current,regions,pickable,attachments=runtime->attachment_previews()]{return prepare_physics_present(r,current,*window_,regions,pickable,attachments);});
       }
       state.physics_busy=physics_service.busy()||physics_prepare.valid()||physics_commit.valid()||bool(physics_prepared);
       auto proxy_excluded=[&](int selected) {
@@ -647,7 +656,8 @@ void Renderer::run(std::stop_token stop) {
         if(desired.generation==current->generation && desired.revision!=attempted_revision && now()>=cloud_edit_until) {
           try {
             const auto prepare_begin=now();
-            const auto resources=runtime->prepare(desired.values,desired.poses,retry_payloads);
+            auto values=scene_properties(*current,desired,group_frames->hierarchy);
+            const auto resources=runtime->prepare(values,desired.poses,retry_payloads);
             timing("edit_prepare",prepare_begin,desired.revision);
             retried=retry;
             state.pending_payloads=resources.pending;state.resource_error=resources.error;
@@ -656,10 +666,11 @@ void Renderer::run(std::stop_token stop) {
             for(const auto &mesh:render_scene.meshes) previous_subdivision.push_back(mesh.subdivision);
             subdivision_edit=apply_subdivision_levels(render_scene,desired.subdivision_levels);
             diagnostics::LoadProfile profile;diagnostics::active=&profile;
-            try {delta=runtime->evaluate(scene_properties(*current,desired),desired.poses);apply_instance_node_visibility(*current,desired,render_scene,&delta);apply_local_shadow_groups(*current,desired,render_scene,&delta);} catch(...) {diagnostics::active=nullptr;throw;}
+            try {delta=runtime->evaluate(values,desired.poses);apply_instance_node_visibility(*current,desired,render_scene,group_frames->hierarchy,&delta);apply_local_shadow_groups(*current,desired,render_scene,&delta);} catch(...) {diagnostics::active=nullptr;throw;}
             diagnostics::active=nullptr;timing("edit_evaluate",evaluate_begin,desired.revision);
             if(refine_enabled&&(refine_pending||runtime->needs_refinement(delta))) {
-              refine_ticket=refiner.request(runtime_document,desired,refine_frames);refine_revision=desired.revision;refine_pending=true;
+              refine_ticket=refiner.request(runtime_document,desired,refine_frames,&delta,editing,std::move(values),true);
+              refine_revision=desired.revision;refine_pending=refine_waiting_for_clay=true;
             }
             for(const auto &[name,value]:profile.timings) {Frame f;f.id=desired.revision;telemetry_.event(name.c_str(),f,value.seconds*1000);}
             if(!previous_positions.empty()) {
@@ -675,11 +686,14 @@ void Renderer::run(std::stop_token stop) {
               if(render_scene.options.environment!=desired.options.environment||render_scene.options.environment_file!=desired.options.environment_file||render_scene.options.backdrop!=desired.options.backdrop) delta.options=desired.options;
               render_scene.options=desired.options;display->set_options(desired.options);
             }
-            material_layout_edit=apply_material_overrides(render_scene,current->loaded.scene,desired.material_overrides,&delta);
+            if(desired.material_overrides!=applied_materials){
+              material_layout_edit=apply_material_overrides(render_scene,current->loaded.scene,desired.material_overrides,&delta);
+              applied_materials=desired.material_overrides;
+            }
             water::materials(water::effective(*current,desired),render_scene,&delta);
             if(desired.instance_ground!=applied_instance_ground||!group_frames->hierarchy.groups.empty()){const auto bases=group_instance_bases(*group_source,render_scene,group_frames->hierarchy,runtime->effective_poses(),&*group_frames);apply_instance_ground(render_scene,current->loaded.scene,desired.instance_ground,&delta,&bases);applied_instance_ground=desired.instance_ground;}
             cloud_runtime.apply(*current,cloud::effective(*current,desired),render_scene,&delta);
-            new_render_edit=!delta.local_shadows.empty()||material_layout_edit||!delta.materials.empty()||subdivision_edit||delta.options||!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.lights.empty()||!delta.grafts.empty()||!delta.masks.empty();
+            new_render_edit=refine_pending||!delta.local_shadows.empty()||material_layout_edit||!delta.materials.empty()||subdivision_edit||delta.options||!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.lights.empty()||!delta.grafts.empty()||!delta.masks.empty();
             edit_affects_render=new_render_edit;applied_revision=desired.revision;if(!new_render_edit&&!queued.pending)gpu_revision=applied_revision;state.edit_error.clear();}
           }
           catch(const std::exception &e) {
@@ -699,7 +713,7 @@ void Renderer::run(std::stop_token stop) {
         // 用户编辑、姿态恢复和物理更新继续使用原有白模流程。
         const bool camera_only_update=!edit_pending&&!editing&&!pose_recovery.active&&desired.revision==gpu_revision&&!clay_wait;
         wanted_preview=navigation_preview||(!clay_wait&&!pose_recovery.active&&edit_affects_render&&(editing||now()<preview_until||(!camera_only_update&&new_render_edit)));
-        if(!camera_only_update&&(!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.grafts.empty()||!delta.masks.empty()))clay_wait=true;
+        if(!camera_only_update&&(refine_pending||!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.grafts.empty()||!delta.masks.empty()))clay_wait=true;
         if(clay_wait)wanted_preview=false;
         if(subdivision_edit&&queued_subdivision_before.empty())queued_subdivision_before=previous_subdivision;
         if(wanted_preview!=preview||resolution_changed||new_render_edit||delta.camera)queued.merge(delta,subdivision_edit||material_layout_edit);
@@ -715,7 +729,9 @@ void Renderer::run(std::stop_token stop) {
       }
       // Apply only the current snapshot's complete deformation. Preview remains
       // editable while the independent CPU worker resolves clothing collisions.
-      if(refine_pending&&refine_revision==desired.revision)if(auto result=refiner.take();result&&result->ticket==refine_ticket) {
+      const bool first_clay_pending=clay_wait&&!pose_recovery.active&&!physics_display_wait&&clay_revision!=applied_revision;
+      if(refine_pending&&refine_waiting_for_clay&&!first_clay_pending){refiner.clay_presented(refine_ticket);refine_waiting_for_clay=false;}
+      if(refine_pending&&refine_revision==desired.revision&&!first_clay_pending)if(auto result=refiner.take();result&&result->ticket==refine_ticket) {
         if(!result->error.empty()){state.edit_error=result->error;refine_pending=false;queued.clear();}
         else {
           for(auto &edit:result->geometry.meshes)if(render_scene.meshes.at(edit.index).positions!=edit.positions) {
@@ -739,8 +755,9 @@ void Renderer::run(std::stop_token stop) {
         }
       }
       // 拖动期间只更新白模；松手后尝试提交，锁繁忙时保留最新 Delta，下一轮继续处理输入。
-      bool latest_edit;{std::lock_guard lock(mutex_);latest_edit=document_==group_source&&snapshot_.generation==desired.generation&&snapshot_.revision==applied_revision&&now()>=cloud_edit_until_;}
-      if(latest_edit&&!refine_pending&&!physics_commit.valid()&&queued.pending&&!(clay_wait&&editing)) {
+      auto submit_geometry=[&]{
+        if(refine_pending||physics_commit.valid()||!queued.pending||(clay_wait&&editing))return;
+        {std::lock_guard lock(mutex_);if(document_!=group_source||snapshot_.generation!=desired.generation||snapshot_.revision!=applied_revision||now()<cloud_edit_until_)return;}
         thread_scoped_lock lock(session->scene->mutex,std::try_to_lock);
         if(lock.owns_lock()) {
           const auto begin=now();if(!queued.synchronize&&!queued.water_meshes.empty()){
@@ -756,7 +773,8 @@ void Renderer::run(std::stop_token stop) {
           queued_subdivision_before.clear();
           Frame f;f.epoch=epoch;f.id=gpu_revision;f.width=buffers.width;f.height=buffers.height;telemetry_.event("edit_reset",f);
         }
-      }
+      };
+      if(!first_clay_pending)submit_geometry();
       RenderProbe probe;{std::lock_guard lock(mutex_);probe=probe_;}
       std::unique_ptr<WaterRequest> water_request;
       {std::lock_guard lock(mutex_);if(water_request_&&(water_request_->generation!=current->generation||water_request_->revision<=applied_revision))water_request=std::move(water_request_);}
@@ -805,10 +823,11 @@ void Renderer::run(std::stop_token stop) {
       display->set_reconstruction(quality.reconstruction);
       display->set_sharpen(quality.sharpen);
       const bool bounds_dirty=geometry_dirty||!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.masks.empty();
-      bool picking_changed=false;if(pick_revision!=desired.revision){auto next_pickable=scene_pick_mask(*current,desired,render_scene);picking_changed=next_pickable!=pickable;pickable=std::move(next_pickable);pick_revision=desired.revision;}
-      if(geometry_dirty) {instance_groups.emplace(render_scene);auto begin=now();overlay.update(render_scene,regions);timing("overlay_update",begin,applied_revision);begin=now();picking.update(render_scene,pickable);timing("picking_update",begin,applied_revision);geometry_dirty=false;}
-      else if(bounds_dirty||refinement_finished) {auto begin=now();overlay.apply(render_scene,regions,delta,refine_pending);timing("overlay_update",begin,applied_revision);begin=now();picking.apply(render_scene,delta);timing("picking_update",begin,applied_revision);}
+      bool picking_changed=false;if(pick_revision!=desired.revision){picking_changed=refresh_pickable(*current,desired,render_scene,false);pick_revision=desired.revision;}
+      if(geometry_dirty) {instance_groups.emplace(render_scene);auto begin=now();overlay.update(render_scene,regions,&runtime->attachment_previews());timing("overlay_update",begin,applied_revision);begin=now();picking.update(render_scene,pickable);timing("picking_update",begin,applied_revision);geometry_dirty=false;}
+      else if(bounds_dirty) {auto begin=now();overlay.apply(render_scene,regions,delta);timing("overlay_update",begin,applied_revision);begin=now();picking.apply(render_scene,delta);timing("picking_update",begin,applied_revision);}
       if(picking_changed)picking.set_pickable(render_scene,pickable);
+      if(bounds_dirty||refinement_finished)overlay.follow_attachments(render_scene,runtime->attachment_previews(),refine_pending);
       if(sampling_.interaction_probe&&bounds_dirty) {
         const bool all=state.mesh_hashes.size()!=render_scene.meshes.size();state.mesh_hashes.resize(render_scene.meshes.size());
         for(size_t m=0;m<render_scene.meshes.size();++m) if(all||std::any_of(delta.meshes.begin(),delta.meshes.end(),[&](const auto &e){return e.index==m;})) {
@@ -826,7 +845,7 @@ void Renderer::run(std::stop_token stop) {
         }
       }
       glViewport(0,0,window_->width,window_->height);glClearColor(.035f,.04f,.05f,1);glClear(GL_COLOR_BUFFER_BIT);
-      if(!physics_commit.valid())session->draw();
+      if(!physics_commit.valid()&&!(clay_wait&&queued.pending&&!physics_display_wait))session->draw();
       else display->draw({}); // 只访问三缓冲显示邮箱，不等待 Cycles 的场景锁。
       const auto beauty=display->drawn_frame();
       if(beauty.id&&beauty.epoch>=epoch&&camera.epoch==camera_epoch&&!queued.pending&&!editing&&!preview&&!pose_recovery.active&&!clay_wait&&applied_revision==desired.revision)
@@ -836,7 +855,8 @@ void Renderer::run(std::stop_token stop) {
       state.pose_restoring=pose_recovery.active||clay_wait;
       if(!clay_wait||camera.epoch!=physics_display_camera||physics_ticket.load()!=physics_display_ticket||editing)physics_display_wait=false;
       // 仅物理更新时保留上一张完整画面，避免持续模拟造成白模闪烁；操作相机立即使用交互预览。
-      if(clay_wait&&!pose_recovery.active&&!(physics_display_wait&&beauty.id)){overlay.draw_pose(camera,window_->width,window_->height,{}, {},{},{});++state.clay_presentations;Frame f;f.id=applied_revision;telemetry_.event("edit_clay_present",f);}
+      bool first_clay_drawn=false;
+      if(clay_wait&&!pose_recovery.active&&!(physics_display_wait&&beauty.id)){overlay.draw_pose(camera,window_->width,window_->height,{}, {},{},{});++state.clay_presentations;first_clay_drawn=clay_revision!=applied_revision;Frame f;f.id=applied_revision;telemetry_.event("edit_clay_present",f);}
       // 松手后的等待使用本次手势的白模和输入版本，不能借用另一种工具的旧状态。
       if(pose_recovery.active) {
         if(pose_recovery.gizmo) {
@@ -920,7 +940,10 @@ void Renderer::run(std::stop_token stop) {
       state.visible.clear();for(const auto &instance:render_scene.instances) state.visible.push_back(instance.visible);
       if(const auto code=glGetError();code!=GL_NO_ERROR) throw GraphicsError("OpenGL 呈现失败; gl="+std::to_string(code));
       window_->swap();
+      if(first_clay_drawn){clay_revision=applied_revision;Frame f;f.id=applied_revision;telemetry_.event("first_edit_clay_swap",f);}
+      if(first_clay_drawn&&refine_waiting_for_clay){refiner.clay_presented(refine_ticket);refine_waiting_for_clay=false;}
       if(!pose_recovery.active&&!clay_wait) display->after_swap();binding.release();window_->check_graphics();
+      if(first_clay_drawn&&first_clay_pending)submit_geometry();
       const auto shown=display->drawn_frame();
       if(shown.id&&shown.epoch>=epoch) {
         if(graphics_recovering) {
@@ -1004,7 +1027,8 @@ void Renderer::run(std::stop_token stop) {
         else graphics_recovering=false;
         publish_state();
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(8));
+      std::unique_lock lock(mutex_);
+      edit_wake_.wait_for(lock,std::chrono::milliseconds(8),[&]{return snapshot_.revision!=desired.revision||snapshot_.generation!=desired.generation;});
     }
     cleanup();
   } catch(const std::exception &e) {
