@@ -12,6 +12,7 @@ namespace dfv::runtime {
 enum class ExtensionKind {none,growth,density};
 struct ObjectExtension {
   ExtensionKind kind=ExtensionKind::none;
+  bool growth_disabled=false;
   double age=3,age_step=1,sensitivity=5,strength=.5,fatness=.5,density=1000;
   double scale_multiplier=1;
   double baby_begin=0,baby_end=7,baby_strength=.6;

@@ -28,8 +28,17 @@
     const auto &t=document_->catalog.targets.at(size_t(selected_));const auto &mesh=document_->loaded.scene.meshes.at(document_->loaded.scene.instances.at(t.instance).mesh);
     return mesh.triangles.empty()&&mesh.polygons.empty()?-1:selected_;
   }
+  void bind_global_age() {
+    if(!chrome)return;
+    if(loading_||!document_){chrome->bind_global_age(false,false);return;}
+    const auto targets=global_growth_targets(*document_,snapshot_);
+    const bool up=!targets.empty();
+    const bool down=std::any_of(targets.begin(),targets.end(),[this](size_t t){return snapshot_.values[t].extension.age>0;});
+    chrome->bind_global_age(up,down);
+  }
   void bind_extension() {
     const int t=extension_target();if(chrome)chrome->weight_action()->setEnabled(t>=0);
+    bind_global_age();
     if(!extension_panel_)return;extension_panel_->bind(t>=0?snapshot_.values.at(t).extension:runtime::ObjectExtension{},extension_bound_!=t,t>=0?&document_->catalog.targets.at(t):nullptr);extension_bound_=t;
   }
   void enable_extension() {
@@ -95,6 +104,36 @@
     auto edit=history_edit(divide?QStringLiteral("除以角色倍率"):QStringLiteral("乘以角色倍率"));const int t=extension_target();if(t<0)return;
     try{multiply_growth_scale(*document_,snapshot_,size_t(t),divide);send();parameters_->refresh(0);bind_extension();}
     catch(const std::exception &e){statusBar()->showMessage(text(e.what()),8000);}
+  }
+  void step_global_age(double delta){
+    if(loading_||!document_)return;
+    auto edit=history_edit(delta>0?QStringLiteral("全局年龄 +1"):QStringLiteral("全局年龄 -1"));
+    try{
+      const auto result=edit_global_age(*document_,snapshot_,delta);
+      if(result.edited.empty()){bind_global_age();return;}
+      for(const size_t t:result.edited){
+        const auto &target=document_->catalog.targets[t];
+        const auto &ext=snapshot_.values[t].extension;
+        const auto *baby=runtime::growth_baby_morph(target);
+        const auto recipe=runtime::growth_values(target,ext.age,ext.strength,ext.fatness);
+        std::erase_if(pending_parameters_,[&](const auto &p){if(p.first.first!=target.id)return false;if(baby&&p.first.second==baby->id)return true;for(const auto &v:recipe)for(const auto &m:target.morphs)if(m.label==v.label&&m.id==p.first.second)return true;return false;});
+      }
+      apply_parameters_->setEnabled(!pending_parameters_.empty());
+      send();bind_extension();
+      if(selected_>=0&&selected_light_<0&&std::find(result.edited.begin(),result.edited.end(),size_t(selected_))!=result.edited.end()){
+        if(selected_joint_<0){QSignalBlocker block(transform_[1]);transform_[1]->setValue(snapshot_.values[size_t(selected_)].transform.translation_cm.y);}
+        parameters_->refresh(0);
+      }
+      if(!result.missing.empty()){
+        QStringList details;
+        for(const auto &[t,names]:result.missing){
+          QStringList list;for(const auto &m:names)list<<text(m);
+          const auto &target=document_->catalog.targets[t];
+          details<<text(target.label.empty()?target.id:target.label)+QStringLiteral("：")+list.join(QStringLiteral("、"));
+        }
+        statusBar()->showMessage(QStringLiteral("部分生长参数不可用（%1）").arg(details.join(QStringLiteral("；"))),10000);
+      }else statusBar()->showMessage(QStringLiteral("已调整 %1 个可见角色的年龄（%21）").arg(qulonglong(result.edited.size())).arg(delta>0?QStringLiteral("+"):QStringLiteral("-")),5000);
+    }catch(const std::exception &e){bind_extension();statusBar()->showMessage(text(e.what()),8000);}
   }
   void update_measurement() {
     const int t=extension_target();if(t<0||snapshot_.values[t].extension.kind==runtime::ExtensionKind::none){if(measurement_target_>=0)measurements_.request(++measurement_serial_,{}, {},0);measurement_target_=-1;return;}

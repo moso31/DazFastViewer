@@ -28,14 +28,16 @@ struct Morph {
   std::string geometry_validation;
   float minimum=0,maximum=1,initial=0,step=.1f;
   bool clamped=false,visible=true,auto_follow=false;
+  int foot_profile_scope=-1;
   std::vector<SparseOffset> offsets;
   std::shared_ptr<MorphPayload> payload;
   // Clone 的静止姿势模板与形体差值共同定义参考，不是用户当前姿势。
   std::map<std::string,JointPose> clone_pose;
   size_t offset_count() const {return payload?payload->count:offsets.size();}
-  bool has_offsets() const {return offset_count()!=0;}
+  bool has_offsets() const {return foot_profile_scope>=0||offset_count()!=0;}
   OffsetView data() const {return payload?OffsetView(payload->ensure()):OffsetView(offsets);}
 };
+struct FootShapeProfiles;
 struct Target {
   std::string id,label,parent;
   // Keep the authored node switch separate from inherited render visibility.
@@ -53,6 +55,7 @@ struct Target {
   std::set<std::string> native_extension_channels;
   uint32_t instance=0;
   std::vector<Morph> morphs;
+  std::shared_ptr<const FootShapeProfiles> foot_profiles;
   // 旧版曾串入本对象、实际绑定其他实例的纯几何 Morph；只兼容存档中的零值。
   std::set<std::string> excluded_scene_morphs;
   std::string conform_target;
@@ -111,6 +114,7 @@ class MorphRuntime {
   std::vector<int> parents_;
   std::vector<std::vector<size_t>> visibility_children_;
   std::vector<std::set<size_t>> active_;
+  std::vector<std::map<size_t,std::shared_ptr<const OffsetBuffer>>> foot_profile_offsets_;
   std::set<size_t> dirty_meshes_,dirty_transforms_;
   EvaluationStats stats_;
   ir::Transform local_transform(size_t target,const ir::Transform &frame={}) const;
@@ -119,6 +123,7 @@ public:
   MorphRuntime(ir::Scene &scene,const std::vector<Target> &targets);
   MorphRuntime(const MorphRuntime &source,ir::Scene &scene);
   bool set_morph(size_t target,size_t morph,float value,bool enforce_limits=true);
+  OffsetView morph_offsets(size_t target,size_t index);
   bool set_transform(size_t target,const TransformValues &value);
   void set_visible(size_t target,bool visible);
   void set_graft_enabled(size_t target,bool enabled);

@@ -2,6 +2,7 @@
 #include "editor/ui_scale.h"
 #include <QActionGroup>
 #include <QHBoxLayout>
+#include <QVBoxLayout>
 #include <QToolButton>
 #include <QPainter>
 #include <QMenu>
@@ -32,7 +33,8 @@ public:
   }
 };
 QIcon tool_icon(int kind) {
-  QPixmap pix(48,48);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);p.scale(2,2);
+  const QSize size=kind==9?QSize(56,48):(kind==10||kind==11)?QSize(48,36):QSize(48,48);
+  QPixmap pix(size);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::TextAntialiasing);p.scale(2,2);
   const auto ink=QGuiApplication::palette().color(QPalette::ButtonText);p.setPen(QPen(ink,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
   if(kind==0) {p.setBrush(ink);p.drawPolygon(QPolygonF{{5,3},{6,19},{10,14},{15,20},{18,18},{13,12},{20,11}});}
   if(kind==1) {p.drawLine(3,12,21,12);p.drawLine(12,3,12,21);for(int i=0;i<4;++i) {p.save();p.translate(12,12);p.rotate(i*90);p.drawPolyline(QPolygonF{{-3,-6},{0,-9},{3,-6}});p.restore();}}
@@ -41,8 +43,34 @@ QIcon tool_icon(int kind) {
   if(kind==4) {p.setPen(QPen(QColor("#54baff"),2));p.drawPolygon(QPolygonF{{12,2},{21,7},{21,17},{12,22},{3,17},{3,7}});p.drawPolyline(QPolygonF{{3,7},{12,12},{21,7}});p.drawLine(12,12,12,22);}
   if(kind==5) {p.drawEllipse(QRectF(6,2,4,4));p.drawLine(8,7,8,13);p.drawLine(4,9,12,9);p.drawLine(8,13,4,18);p.drawLine(8,13,12,18);p.drawLine(18,4,18,17);p.drawPolyline(QPolygonF{{15,14},{18,17},{21,14}});p.drawLine(2,21,22,21);}
   if(kind==6) {p.drawEllipse(QRectF(9,2,6,6));p.drawPolygon(QPolygonF{{6,8},{18,8},{21,21},{3,21}});p.setFont(QFont(QStringLiteral("Segoe UI"),6,QFont::Bold));p.drawText(QRectF(6,10,12,9),Qt::AlignCenter,QStringLiteral("kg"));}
+  if(kind==9) {
+    QFont f(QStringLiteral("Segoe UI"));f.setWeight(QFont::Bold);int px=13;f.setPixelSize(px);
+    while(px>8&&QFontMetricsF(f).horizontalAdvance(QStringLiteral("Age"))>26.0){--px;f.setPixelSize(px);}
+    p.setFont(f);p.drawText(QRectF(0,0,28,24),Qt::AlignCenter,QStringLiteral("Age"));
+  }
+  if(kind==10||kind==11) {
+    p.setPen(QPen(ink,2.4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+    if(kind==10)p.drawPolyline(QPolygonF{{4,13},{12,5},{20,13}});
+    else p.drawPolyline(QPolygonF{{4,5},{12,13},{20,5}});
+  }
   return QIcon(pix);
 }
+class AgeIconWidget final:public QWidget {
+  QIcon icon_;
+protected:
+  void paintEvent(QPaintEvent *) override {
+    QPainter p(this);
+    const int margin=ui_pixels(1);
+    const QRect area=rect().adjusted(margin,margin,-margin,-margin);
+    icon_.paint(&p,area.isValid()?area:rect(),Qt::AlignCenter,isEnabled()?QIcon::Normal:QIcon::Disabled);
+  }
+public:
+  explicit AgeIconWidget(QIcon icon,QWidget *parent=nullptr):QWidget(parent),icon_(std::move(icon)) {
+    setObjectName("GlobalAgeIcon");
+    setFixedSize(28,24);
+    setToolTip(QStringLiteral("全局年龄：点击右侧上／下箭头使场景内所有可见且启用生长参数的角色年龄 +1 / -1"));
+  }
+};
 }
 EditorChrome::EditorChrome(QMainWindow *owner):QWidget(owner),owner_(owner) {
   setObjectName("EditorChrome");auto *row=new QHBoxLayout(this);row->setContentsMargins(5,0,0,0);row->setSpacing(4);
@@ -67,6 +95,22 @@ EditorChrome::EditorChrome(QMainWindow *owner):QWidget(owner),owner_(owner) {
   ground_->setToolTip(QStringLiteral("对齐到地面（Ctrl+D）：沿世界 Y 移动选中对象。单个对象使用“地面对齐”设置；组和多选模型按整体包围盒统一落地"));
   bind_ground(false);emit_settings();
   weight_=functions_->addAction(tool_icon(6),QStringLiteral("添加生长或密度参数"));weight_->setObjectName("ObjectWeight");weight_->setEnabled(false);weight_->setToolTip(QStringLiteral("为选中角色添加生长与体重参数，为普通网格添加密度与重量参数"));
+  age_up_=new QAction(tool_icon(10),QStringLiteral("全局年龄 +1"),this);age_up_->setObjectName("GlobalAgeUp");age_up_->setEnabled(false);
+  age_up_->setToolTip(QStringLiteral("全局年龄 +1：使场景内所有可见且启用生长参数的角色年龄增加 1 岁"));
+  age_down_=new QAction(tool_icon(11),QStringLiteral("全局年龄 -1"),this);age_down_->setObjectName("GlobalAgeDown");age_down_->setEnabled(false);
+  age_down_->setToolTip(QStringLiteral("全局年龄 -1：使场景内所有可见且启用生长参数的角色年龄减少 1 岁"));
+  auto *global_age=new QWidget(functions_);global_age->setObjectName("GlobalAgeControl");
+  auto *age_layout=new QHBoxLayout(global_age);age_layout->setContentsMargins(2,0,2,0);age_layout->setSpacing(1);
+  auto *age_icon=new AgeIconWidget(tool_icon(9),global_age);age_icon_=age_icon;age_icon_->setEnabled(false);age_layout->addWidget(age_icon_,0,Qt::AlignVCenter);
+  auto *age_arrows=new QWidget(global_age);auto *arrow_layout=new QVBoxLayout(age_arrows);arrow_layout->setContentsMargins(0,0,0,0);arrow_layout->setSpacing(0);
+  auto make_arrow=[&](const char *name,QAction *action){
+    auto *b=new QToolButton(age_arrows);b->setObjectName(name);b->setDefaultAction(action);b->setToolButtonStyle(Qt::ToolButtonIconOnly);b->setAutoRaise(true);b->setIconSize({12,9});b->setFixedSize(18,13);return b;
+  };
+  arrow_layout->addWidget(make_arrow("GlobalAgeUpButton",age_up_));
+  arrow_layout->addWidget(make_arrow("GlobalAgeDownButton",age_down_));
+  age_layout->addWidget(age_arrows,0,Qt::AlignVCenter);
+  functions_->addWidget(global_age);
+  bind_global_age(false,false);
   grip_=new QWidget(this);grip_->setObjectName("WindowDragArea");grip_->setMinimumWidth(36);grip_->setFixedHeight(34);grip_->setToolTip("DazFastViewer");row->addWidget(grip_,0,Qt::AlignTop);
   const QStyle::StandardPixmap icons[]={QStyle::SP_TitleBarMinButton,QStyle::SP_TitleBarMaxButton,QStyle::SP_TitleBarCloseButton};
   const QString labels[]={QStringLiteral("最小化"),QStringLiteral("最大化 / 还原"),QStringLiteral("关闭")};
@@ -79,6 +123,7 @@ EditorChrome::EditorChrome(QMainWindow *owner):QWidget(owner),owner_(owner) {
 }
 void EditorChrome::emit_settings() {const bool enabled=settings_.tool==GizmoTool::translate||settings_.tool==GizmoTool::rotate;world_->setEnabled(enabled);local_->setEnabled(enabled);local_->setChecked(settings_.space==GizmoSpace::local);world_->setChecked(settings_.space==GizmoSpace::world);if(changed) changed(settings_);}
 void EditorChrome::bind_ground(bool enabled) {ground_->setEnabled(enabled);}
+void EditorChrome::bind_global_age(bool up_enabled,bool down_enabled) {age_up_->setEnabled(up_enabled);age_down_->setEnabled(down_enabled);if(age_icon_)age_icon_->setEnabled(up_enabled||down_enabled);}
 void EditorChrome::fit_height() {
   // restoreState 会重建工具栏布局并清除其最小高度，按当前缩放重新约束。
   for(auto *bar:{menus_,history_,tools_,functions_})if(bar->minimumHeight()!=ui_pixels(34))bar->setMinimumHeight(ui_pixels(34));

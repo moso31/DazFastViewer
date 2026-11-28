@@ -38,13 +38,13 @@ protected:
   bool eventFilter(QObject *object,QEvent *event) override {
     if(!wheel_)return false;
     const auto type=event->type();
-    if(type!=QEvent::MouseButtonPress&&type!=QEvent::MouseButtonDblClick&&type!=QEvent::Wheel&&type!=QEvent::Hide)return false;
+    if(type!=QEvent::MouseButtonPress&&type!=QEvent::MouseButtonDblClick&&type!=QEvent::Wheel&&type!=QEvent::Hide&&type!=QEvent::EnabledChange)return false;
     auto *w=qobject_cast<QWidget *>(object);if(!w)return false;
     if(w->window()->property("parameterSettingsPopup").toBool())return false;
     const bool inside=w==root_||root_->isAncestorOf(w);
     QString key;QWidget *row=nullptr;
     if(inside)for(auto *p=w;p&&p!=root_;p=p->parentWidget())if(p->property("numericRow").isValid()){key=p->property("numericRow").toString();row=p;break;}
-    if(type==QEvent::Hide&&(w==root_||(!key.isEmpty()&&key==selected_)))select({});
+    if((type==QEvent::Hide||(type==QEvent::EnabledChange&&!w->isEnabled()))&&(w==root_||(!key.isEmpty()&&key==selected_)))select({});
     if(inside&&(type==QEvent::MouseButtonPress||type==QEvent::MouseButtonDblClick))if(auto *tree=qobject_cast<QTreeWidget *>(w->parentWidget());tree&&w==tree->viewport())if(auto *item=tree->itemAt(static_cast<QMouseEvent *>(event)->position().toPoint())){const auto value=item->data(0,Qt::UserRole+200);if(value.isValid())key=value.toString();}
     if((type==QEvent::MouseButtonPress||type==QEvent::MouseButtonDblClick)&&static_cast<QMouseEvent *>(event)->button()==Qt::LeftButton){
       if(!key.isEmpty())select(key,row?qobject_cast<QLabel *>(row->property("numericLabel").value<QObject *>()):nullptr);

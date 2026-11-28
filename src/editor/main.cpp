@@ -445,7 +445,7 @@ class Editor final:public EditorWindow {
     }
     return submitted;
   }
-  void send() {if(powerpose_) powerpose_->cancel();if(document_){sync_geograft_visibility(hierarchy_,*document_,snapshot_);if(selected_>=0)sync_object_transform(*document_,snapshot_,size_t(selected_));}snapshot_.revision=next_revision();renderer_->edit(submitted_snapshot());}
+  void send() {if(powerpose_) powerpose_->cancel();if(document_){sync_geograft_visibility(hierarchy_,*document_,snapshot_);if(selected_>=0)sync_object_transform(*document_,snapshot_,size_t(selected_));}snapshot_.revision=next_revision();renderer_->edit(submitted_snapshot());bind_global_age();}
   GroundSelection ground_objects() const {
     if(loading_||!document_)return {};
     const ObjectHierarchy nodes(*document_);std::vector<std::string> ids;
@@ -2288,6 +2288,8 @@ public:
     chrome->changed=[this](GizmoSettings settings){if(renderer_) renderer_->gizmo(settings);};
     connect(chrome->ground_action(),&QAction::triggered,this,[this]{request_ground();});
     connect(chrome->weight_action(),&QAction::triggered,this,[this]{enable_extension();});
+    connect(chrome->age_up_action(),&QAction::triggered,this,[this]{step_global_age(1);});
+    connect(chrome->age_down_action(),&QAction::triggered,this,[this]{step_global_age(-1);});
     auto *file_menu=chrome->menus()->addMenu(QStringLiteral("文件"));open_=file_menu->addAction(QStringLiteral("添加 / 应用内容…"));open_->setShortcut(QKeySequence::Open);
     connect(open_,&QAction::triggered,this,[this] {const auto file=QFileDialog::getOpenFileName(this,QStringLiteral("加载角色、场景或姿势"),{},QStringLiteral("DAZ 资源 (*.duf *.dufex *.djl *.dse)"));if(!file.isEmpty()) open_asset(file_path(file));});
     if(!self_test_)try{shutdown_directory_=shutdown_save_directory(QCoreApplication::applicationDirPath(),QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/autosave");browser_->set_autosave_directory(shutdown_directory_);}catch(const std::exception &e){recovery_error_=text(e.what());}
@@ -2312,6 +2314,7 @@ public:
     auto update_prop_actions=[this,prepare_prop,freeze_prop,split_prop]{const bool selected=!loading_&&document_&&selected_>=0&&selected_light_<0&&hierarchy_->selectedItems().size()==1;const bool draft=selected&&!document_->catalog.targets.at(size_t(selected_)).prop_draft.empty();prepare_prop->setEnabled(selected&&!draft&&!selected_water()&&!selected_cloud());freeze_prop->setEnabled(draft);split_prop->setEnabled(selected&&document_->catalog.targets.at(size_t(selected_)).static_prop);};
     connect(edit,&QMenu::aboutToShow,this,update_prop_actions);update_prop_actions();
     edit->addAction(chrome->ground_action());edit->addAction(chrome->weight_action());
+    edit->addAction(chrome->age_up_action());edit->addAction(chrome->age_down_action());
     auto *units=edit->addAction(QStringLiteral("测量单位…"));units->setObjectName("MeasurementUnits");connect(units,&QAction::triggered,this,[this]{measurement_units();});
     auto *attachment_menu=chrome->menus()->addMenu(QStringLiteral("穿戴与附件"));
     auto *copy_outfit_action=attachment_menu->addAction(QStringLiteral("复制穿搭"));copy_outfit_action->setObjectName("CopyOutfit");connect(copy_outfit_action,&QAction::triggered,this,[this]{copy_selected_outfit();});

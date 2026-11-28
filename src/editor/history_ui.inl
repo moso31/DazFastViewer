@@ -104,6 +104,7 @@
     undo_action_->setText(stack.canUndo()?QStringLiteral("撤销 %1").arg(stack.undoText()):QStringLiteral("撤销"));redo_action_->setText(stack.canRedo()?QStringLiteral("重做 %1").arg(stack.redoText()):QStringLiteral("重做"));
     undo_action_->setToolTip(undo_action_->text()+QStringLiteral("（Ctrl+Z）"));redo_action_->setToolTip(redo_action_->text()+QStringLiteral("（Ctrl+Y / Ctrl+Shift+Z）"));
     setWindowModified(!stack.isClean());
+    bind_global_age();
   }
   void history_interaction(bool active,quintptr key) {
     if(history_&&!restoring_history_){if(active)history_->begin_gesture(key);else history_->finish_gesture();}

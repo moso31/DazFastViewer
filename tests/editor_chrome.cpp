@@ -59,6 +59,31 @@ int main(int argc,char **argv) {
     for(const char *name:{"ApplicationIcon","WindowControl0","WindowControl1","WindowControl2"}) {auto *b=chrome->findChild<QToolButton *>(name);check(!caption(b,b->rect().center()),"应用图标或窗口按钮被当作窗口标题栏");}
     check(!chrome->ground_action()->isEnabled(),"没有对象时仍可对齐");chrome->bind_ground(true);check(chrome->ground_action()->isEnabled(),"选中对象后不能对齐");
     check(chrome->ground_action()->shortcut()==QKeySequence(Qt::CTRL|Qt::Key_D)&&!chrome->ground_action()->icon().isNull(),"对齐图标或快捷键缺失");
+    auto *age_control=functions->findChild<QWidget *>("GlobalAgeControl");
+    auto *age_icon=functions->findChild<QWidget *>("GlobalAgeIcon");
+    auto *age_up_btn=functions->findChild<QToolButton *>("GlobalAgeUpButton");
+    auto *age_down_btn=functions->findChild<QToolButton *>("GlobalAgeDownButton");
+    check(age_control&&age_icon&&age_up_btn&&age_down_btn,"顶部栏缺少全局年龄控件或上下按钮");
+    const auto weight_rect=functions->actionGeometry(chrome->weight_action());
+    check(age_control->x()>=weight_rect.right()&&std::abs(age_control->geometry().center().y()-weight_rect.center().y())<=4,"全局年龄控件未位于 kg 图标右侧同级");
+    check(age_up_btn->y()<age_down_btn->y(),"全局年龄上下箭头位置错误");
+    check(!chrome->age_up_action()->isEnabled()&&!chrome->age_down_action()->isEnabled()&&!age_icon->isEnabled(),"全局年龄初始状态应禁用");
+    check(!chrome->age_up_action()->icon().isNull()&&!chrome->age_down_action()->icon().isNull(),"全局年龄上下箭头图标缺失");
+    check(!caption(age_icon,age_icon->rect().center())&&!caption(age_up_btn,age_up_btn->rect().center())&&!caption(age_down_btn,age_down_btn->rect().center()),"全局年龄控件被当作窗口标题栏");
+    int age_up_count=0,age_down_count=0;
+    QObject::connect(chrome->age_up_action(),&QAction::triggered,[&]{++age_up_count;});
+    QObject::connect(chrome->age_down_action(),&QAction::triggered,[&]{++age_down_count;});
+    QTest::mouseClick(age_up_btn,Qt::LeftButton);QTest::mouseClick(age_down_btn,Qt::LeftButton);
+    check(age_up_count==0&&age_down_count==0,"禁用状态下点击全局年龄按钮触发了动作");
+    chrome->bind_global_age(true,false);
+    check(chrome->age_up_action()->isEnabled()&&!chrome->age_down_action()->isEnabled()&&age_icon->isEnabled(),"全局年龄仅允许 +1 时的启用状态错误");
+    QTest::mouseClick(age_up_btn,Qt::LeftButton);QTest::mouseClick(age_down_btn,Qt::LeftButton);
+    check(age_up_count==1&&age_down_count==0,"仅启用 +1 时上下按钮触发错误");
+    chrome->bind_global_age(true,true);
+    QTest::mouseClick(age_down_btn,Qt::LeftButton);
+    check(age_down_count==1&&age_icon->isEnabled(),"全局年龄 -1 按钮未触发动作");
+    chrome->bind_global_age(false,false);
+    check(!age_icon->isEnabled()&&!chrome->age_up_action()->isEnabled()&&!chrome->age_down_action()->isEnabled(),"禁用全局年龄未同步禁用图标与按钮");
 
     functions->hide();auto function_state=chrome->save_modules();chrome->reset_modules();chrome->restore_modules(function_state);QTest::qWait(50);check(functions->isHidden(),"功能组显隐未保存");chrome->reset_modules();
     history->hide();auto history_state=chrome->save_modules();chrome->reset_modules();check(history->isVisible(),"恢复布局没有显示撤销重做组");chrome->restore_modules(history_state);QTest::qWait(50);check(history->isHidden(),"撤销重做组显隐未保存");chrome->reset_modules();

@@ -1,4 +1,5 @@
 #include "runtime/morph.h"
+#include "runtime/extremity_shapes.h"
 #include "runtime/visibility.h"
 #include "diagnostics/load_profile.h"
 #include <algorithm>
@@ -12,7 +13,7 @@ MorphRuntime::MorphRuntime(const MorphRuntime &s,ir::Scene &scene)
   :scene_(scene),targets_(s.targets_),values_(s.values_),bases_(s.bases_),preposes_(s.preposes_),follow_offsets_(s.follow_offsets_),
    followed_weights_(s.followed_weights_),garment_references_(s.garment_references_),follow_revisions_(s.follow_revisions_),
    transforms_(s.transforms_),attachments_(s.attachments_),reference_frames_(s.reference_frames_),attachment_frames_(s.attachment_frames_),
-   parents_(s.parents_),visibility_children_(s.visibility_children_),active_(s.active_),dirty_meshes_(s.dirty_meshes_),dirty_transforms_(s.dirty_transforms_),stats_(s.stats_) {
+   parents_(s.parents_),visibility_children_(s.visibility_children_),active_(s.active_),foot_profile_offsets_(s.foot_profile_offsets_),dirty_meshes_(s.dirty_meshes_),dirty_transforms_(s.dirty_transforms_),stats_(s.stats_) {
   for(const auto &g:s.garment_deformation_)garment_deformation_.push_back(g?std::make_unique<GarmentDeformation>(*g):nullptr);
 }
 static void finite(ir::Vec3 p) {
@@ -27,6 +28,7 @@ MorphRuntime::MorphRuntime(ir::Scene &scene,const std::vector<Target> &targets):
   reference_frames_.resize(targets.size());attachment_frames_.resize(targets.size());
   garment_deformation_.resize(targets.size());followed_weights_.resize(targets.size());follow_revisions_.resize(targets.size());
   garment_references_.resize(targets.size());
+  foot_profile_offsets_.resize(targets.size());
   for(size_t i=0;i<targets.size();++i) {
     auto ancestors=targets[i].ancestors;if(ancestors.empty()) ancestors.push_back(targets[i].parent);
     for(const auto &parent:ancestors) {for(size_t j=0;j<targets.size();++j) if(i!=j&&parent=="#"+targets[j].id.substr(0,targets[j].id.rfind('/'))) {parents_[i]=int(j);break;}if(parents_[i]>=0) break;}
@@ -62,9 +64,35 @@ bool MorphRuntime::set_morph(size_t target,size_t index,float value,bool enforce
   if(enforce_limits&&m.clamped) value=std::clamp(value,m.minimum,m.maximum);
   if(current==value) return false;
   current=value;
+  const auto &profile=targets_[target].foot_profiles;
+  if(profile){
+    const auto control=profile->control_regions.find(index);
+    if(control!=profile->control_regions.end())for(const auto &scope:profile->scopes)if(scope.regions&control->second){
+      foot_profile_offsets_[target].erase(scope.strength);
+      if(values_[target].morphs[scope.strength]!=0)dirty_meshes_.insert(target);
+    }
+  }
   if(!values_[target].disabled_deformation_regions.empty()||values_[target].forefoot_uniformity>0)++follow_revisions_[target];
   if(value==0) active_[target].erase(index);else active_[target].insert(index);
   if(m.has_offsets()) dirty_meshes_.insert(target);return true;
+}
+OffsetView MorphRuntime::morph_offsets(size_t target,size_t index){
+  const auto &actor=targets_[target];
+  const auto &morph=actor.morphs[index];
+  if(morph.foot_profile_scope<0)return morph.data();
+  const auto &profile=*actor.foot_profiles;
+  const auto affected=profile.scopes[morph.foot_profile_scope].regions;
+  auto &cache=foot_profile_offsets_[target];
+  if(const auto it=cache.find(index);it!=cache.end())return OffsetView(it->second);
+  const auto windows=profile.windows(values_[target].morphs);
+  for(size_t region=0;region<windows.size();++region)if(affected&(1u<<region)){
+    if(windows[region]!=profile.neutral(region)){
+      auto offsets=std::make_shared<const OffsetBuffer>(profile.offsets(affected,windows));
+      cache.emplace(index,offsets);
+      return OffsetView(offsets);
+    }
+  }
+  return morph.data();
 }
 void validate_transform(const TransformValues &v) {
   finite(v.translation_cm);finite(v.rotation_degrees);finite(v.scale);
@@ -136,7 +164,7 @@ void MorphRuntime::constrain_follow_offsets(size_t target,std::vector<ir::Vec3> 
   for(size_t m=0;m<targets_[target].morphs.size();++m) {
     const float transfer=followed.empty()?0:followed.at(m),local=values_[target].morphs[m]-transfer;
     if(local==0&&transfer==0)continue;
-    for(const auto &d:targets_[target].morphs[m].data()) {
+    for(const auto &d:morph_offsets(target,m)) {
       const auto delta=preposes_.contains(target)?direction(preposes_.at(target)[d.vertex],d.delta):d.delta;
       auto &p=reference[d.vertex];p.x+=local*delta.x;p.y+=local*delta.y;p.z+=local*delta.z;
       auto &a=authored[d.vertex];a.x+=transfer*delta.x;a.y+=transfer*delta.y;a.z+=transfer*delta.z;
@@ -222,7 +250,7 @@ ir::Delta MorphRuntime::evaluate(const std::vector<bool> &required) {
     auto positions=bases_[target];
     for(auto index:active_[target]) {
       const float weight=values_[target].morphs[index];
-      for(const auto &offset:targets_[target].morphs[index].data()) {
+      for(const auto &offset:morph_offsets(target,index)) {
         const auto delta=preposes_.contains(target)?direction(preposes_.at(target)[offset.vertex],offset.delta):offset.delta;
         auto &p=positions[offset.vertex];p.x+=weight*delta.x;p.y+=weight*delta.y;p.z+=weight*delta.z;
         ++stats_.offsets_visited;

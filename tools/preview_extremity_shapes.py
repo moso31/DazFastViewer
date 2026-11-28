@@ -14,7 +14,7 @@ font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 24)
 small = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 18)
 
 
-def sheet(name, selected, region, axes):
+def sheet(name, selected, region, axes, height=640):
     group_ids = [i for i, g in enumerate(groups) if g.startswith("l") and any(w.lower() in g.lower() for w in region)]
     faces = triangles[np.isin(triangles[:, 3], group_ids), :3]
     assert len(faces), (region, groups)
@@ -26,7 +26,7 @@ def sheet(name, selected, region, axes):
     points = np.concatenate([variants[key][ids] for key, title in selected])
     xy = np.stack([points @ right, points @ up], axis=1)
     lo, hi = xy.min(axis=0), xy.max(axis=0)
-    width, height = 430, 640
+    width = 430
     scale = min((width - 50) / (hi[0] - lo[0]), (height - 110) / (hi[1] - lo[1]))
     center = (lo + hi) / 2
     canvas = Image.new("RGB", (width * len(selected), height), (239, 241, 244))
@@ -64,6 +64,18 @@ up, right, view = basis[0], basis[1], basis[2]
 if up[0] < 0:
     up = -up
 sheet("hands", [("original", "当前形状"), ("DFV_Extremity_finger_taper", "指尖收细 = 1"), ("DFV_Extremity_knuckles", "骨节突出 = 1"), ("combined", "组合调节")], hand, [right, up, view])
+sheet("index-length", [("original", "原始指长"), ("DFV_Extremity_left_index_length", "左手食指长度 = 1")], hand, [right, up, view])
+sole_axes = [[.94, .34, 0], [.34, -.94, 0], [0, 0, -1]]
+sheet("toe-profile", [("original", "保存的脚趾形状"), ("toe_profile", "收细趾根、收尖趾端")], ["Toe"], sole_axes, height=400)
+sheet("toe-placement", [("toe_proximal", "位置 25%　范围 44%"), ("toe_distal", "位置 52%　范围 44%"), ("toe_wide", "位置 52%　范围 76%")], ["Toe"], sole_axes, height=400)
+if "medial_contour" in variants:
+    dorsal_axes = [[-.94, -.34, 0], [.34, -.94, 0], [0, 0, 1]]
+    sheet("medial-contour", [("original", "保存的左脚"), ("medial_contour", "内侧前掌 +1　足腰 +0.7")], foot, dorsal_axes)
+    if "medial_rear_15" in variants:
+        sheet("forefoot-placement", [("medial_contour", "前掌原位置"), ("medial_rear_8", "向脚跟后移 8%"), ("medial_rear_15", "向脚跟后移 15%")], foot, dorsal_axes)
+    if "medial_wide" in variants:
+        sheet("forefoot-span", [("medial_narrow", "后移 8%　范围 36%"), ("medial_rear_8", "后移 8%　范围 58%"), ("medial_wide", "后移 8%　范围 78%")], foot, dorsal_axes)
+    sheet("individual-toes", [("medial_contour", "保存的趾形"), ("individual_toes", "单独收细、收尖左脚第二趾")], ["Toe"], dorsal_axes, height=400)
 sheet("feet", [("original", "当前形状"), ("DFV_Extremity_toe_2_length", "第二趾长度 = 1"), ("DFV_Extremity_bigtoe_angle", "拇趾偏斜 = 1"), ("bigtoe_out", "拇趾偏斜 = -1"), ("combined", "组合调节")], foot, [[1, 0, 0], [0, -1, 0], [0, 0, 1]])
 sheet("heels", [("original", "当前形状"), ("DFV_Extremity_forefoot_width", "前掌宽度 = 1"), ("DFV_Extremity_heel_width", "脚跟宽度 = 1"), ("DFV_Extremity_arch", "足弓高度 = 1")], foot, [[1, 0, 0], [0, -1, 0], [0, 0, 1]])
 sheet("feet-side", [("original", "当前形状"), ("DFV_Extremity_instep", "足背高度 = 1"), ("DFV_Extremity_heel_fullness", "脚跟饱满 = 1"), ("DFV_Extremity_arch", "足弓高度 = 1")], foot, [[0, -1, 0], [0, 0, 1], [-1, 0, 0]])

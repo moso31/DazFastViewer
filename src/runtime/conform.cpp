@@ -1,4 +1,5 @@
 #include "runtime/conform.h"
+#include "runtime/extremity_shapes.h"
 #include <tuple>
 #include "runtime/geometry_key.h"
 #include "runtime/rigid_follow.h"
@@ -313,11 +314,24 @@ void ConformRuntime::project(const std::vector<std::vector<float>> &weights,Morp
     const auto &settings=values.at(settings_owner_[target]);
     const std::pair iterations{l->torso_envelope.empty()?24:settings.follow_smoothing_iterations,l->torso_envelope.empty()?0:settings.torso_correction_iterations};
     const bool same_iterations=previous_iterations_[i]==iterations;
-    for(auto m:l->projected_morphs) current.push_back(weights.at(l->source).at(m));
+    const auto &source_weights=weights.at(l->source);
+    const auto &source_actor=targets_[l->source];
+    uint16_t active_foot_regions=0;
+    for(auto m:l->projected_morphs){
+      current.push_back(source_weights.at(m));
+      const auto scope=source_actor.morphs[m].foot_profile_scope;
+      if(scope>=0&&source_weights[m]!=0)active_foot_regions|=source_actor.foot_profiles->scopes[scope].regions;
+    }
+    if(active_foot_regions){
+      const auto windows=source_actor.foot_profiles->windows(source_weights);
+      for(size_t region=0;region<windows.size();++region)if(active_foot_regions&(1u<<region)){
+        current.push_back(windows[region].position);current.push_back(windows[region].span);
+      }
+    }
     if(same_iterations&&current==previous_weights_[i]&&source_revisions_[i]==revisions_[l->source]&&follow_revisions_[i]==morph.follow_revision(target)) continue;
     diagnostics::Scope target_scope(diagnostics::active?targets_[target].id:std::string{});
     std::vector<size_t> active;
-    for(size_t m=0;m<current.size();++m)if(current[m]!=0)active.push_back(l->projected_morphs[m]);
+    for(auto m:l->projected_morphs)if(source_weights[m]!=0)active.push_back(m);
     Field local;
     // 跨基型包含此绑定专属的基础位移。超大宿主单独处理，使临时内存保持有界。
     auto &field=l->cross_base||vertex_counts_[l->source]>100000?local:fields[{l->source,l->reference_shape,active}];
@@ -325,7 +339,7 @@ void ConformRuntime::project(const std::vector<std::vector<float>> &weights,Morp
     if(source.empty()){
       source=offsets_[l->source];source.resize(vertex_counts_[l->source]);
       if(l->cross_base)for(size_t v=0;v<source.size();++v)source[v]=add(source[v],l->base_offsets[v]);
-      for(auto m:active)for(const auto &d:targets_[l->source].morphs[m].data())source[d.vertex]=add(source[d.vertex],mul(d.delta,weights[l->source][m]));
+      for(auto m:active)for(const auto &d:morph.morph_offsets(l->source,m))source[d.vertex]=add(source[d.vertex],mul(d.delta,source_weights[m]));
     }
     // 只比较实际绑定及其旋转邻域。脚部 JCM 变化不应重算上衣的整个投射和平滑场。
     auto &input=projection_inputs_[i];

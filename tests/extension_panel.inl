@@ -12,7 +12,9 @@ static void extension_panel(QApplication &app){
   dfv::editor::ExtensionPanel panel;panel.resize(380,540);dfv::runtime::ObjectExtension value;value.kind=dfv::runtime::ExtensionKind::growth;panel.bind(value,true);panel.show();
   bool shape_changed=false;panel.changed=[&](auto v,bool shape,double){value=v;shape_changed=shape;panel.bind(value);};app.processEvents();
   auto capture=[&](const char *suffix,QWidget *widget){const auto prefix=qEnvironmentVariable("DFV_EXTENSION_CAPTURE");if(!prefix.isEmpty())require(widget->grab().save(prefix+suffix),"无法保存面板截图");};capture("-initial.png",&panel);
+  auto *growth_disabled=panel.findChild<QCheckBox *>("GrowthDisabled");
   auto *age=panel.findChild<QDoubleSpinBox *>("GrowthAge");auto *step=panel.findChild<QDoubleSpinBox *>("GrowthAgeStep");
+  require(growth_disabled&&!growth_disabled->isChecked()&&growth_disabled->isVisible()&&growth_disabled->mapTo(&panel,QPoint{}).y()<age->mapTo(&panel,QPoint{}).y(),"禁用生长复选框缺失、默认状态错误或未位于年龄上方");
   QWheelEvent unselected(age->rect().center(),age->mapToGlobal(age->rect().center()),QPoint{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(age,&unselected);require(age->value()==3,"未点击选中的年龄被滚轮修改");
   require(age->minimum()==0&&age->maximum()>=50&&age->singleStep()==1,"年龄范围仍限制到 20 或默认步进错误");
   auto arrows=[](QDoubleSpinBox *s){QStyleOptionSpinBox option;option.initFrom(s);option.rect={0,0,200,30};option.state=QStyle::State_Enabled|QStyle::State_Active;option.frame=true;option.buttonSymbols=s->buttonSymbols();option.stepEnabled=QAbstractSpinBox::StepUpEnabled|QAbstractSpinBox::StepDownEnabled;QImage image(200,30,QImage::Format_ARGB32);image.fill(Qt::transparent);QPainter painter(&image);s->style()->drawComplexControl(QStyle::CC_SpinBox,&option,&painter,s);painter.end();return image.copy(170,0,30,30);};
@@ -94,4 +96,22 @@ static void extension_panel(QApplication &app){
   const auto initial_strength=value.baby_strength;baby_wheel(baby_strength,120);require(value.baby_strength==initial_strength,"切换男性后未点击就滚轮修改起始强度");
   QTest::mouseClick(baby_strength,Qt::LeftButton);baby_wheel(baby_strength,120);require(value.baby_strength>initial_strength&&arrows(baby_strength)==reference,"男性起始强度未响应选中行滚轮或箭头样式改变");
   panel.bind(value,true);require(baby_enabled->isEnabled()&&baby_enabled->isChecked()==value.baby_enabled,"切回女性未恢复婴儿期控件");
+  // 验证总禁用开关：禁用下方全部生长控件、不改外形、清除滚轮选择并放行外层滚动。
+  value.growth_disabled=false;value.curve.enabled=true;value.baby_enabled=true;panel.bind(value,true);app.processEvents();
+  QTest::mouseClick(age,Qt::LeftButton);
+  shape_changed=false;QTest::mouseClick(growth_disabled,Qt::LeftButton,Qt::NoModifier,QPoint(8,growth_disabled->height()/2));app.processEvents();
+  require(value.growth_disabled&&!shape_changed&&growth_disabled->isEnabled(),"勾选禁用生长未提交或触发了外形改写");
+  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthSensitivity","GrowthScaleDown","GrowthScaleUp","GrowthFatness","GrowthMultiplier","GrowthRound","GrowthMultiply","GrowthDivide","GrowthCurveEnabled","GrowthCurveEdit","GrowthBabyEnabled","GrowthBabyStrength","GrowthBabyBegin","GrowthBabyEnd","GrowthBabyBlend"})
+    require(!panel.findChild<QWidget *>(name)->isEnabled(),(std::string("禁用生长后控件仍可用：")+name).c_str());
+  require(summary->isVisible(),"禁用生长隐藏了体重汇总显示");
+  capture("-disabled.png",&panel);
+  const double frozen_age=value.age;fat_wheel(age,120);require(value.age==frozen_age,"禁用生长后滚轮仍修改了年龄");
+  QTest::mouseClick(growth_disabled,Qt::LeftButton,Qt::NoModifier,QPoint(8,growth_disabled->height()/2));app.processEvents();
+  require(!value.growth_disabled&&age->isEnabled()&&!sense->isEnabled()&&baby_enabled->isEnabled()&&arrows(age)==reference,"取消禁用未按原状态恢复控件或改变了箭头样式");
+  fat_wheel(age,120);require(value.age==frozen_age,"取消禁用后残留了旧的年龄滚轮选择");
+  // 通过 bind（撤销／重做）禁用并恢复，同样必须清除旧的滚轮选择。
+  QTest::mouseClick(age,Qt::LeftButton);value.growth_disabled=true;panel.bind(value);value.growth_disabled=false;panel.bind(value);app.processEvents();
+  fat_wheel(age,120);require(value.age==frozen_age,"绑定切换禁用生长未清除旧滚轮选择");
+  {QScrollArea outer;outer.resize(410,160);outer.setWidgetResizable(true);auto *inner=new dfv::editor::ExtensionPanel;outer.setWidget(inner);value.growth_disabled=true;inner->bind(value,true);outer.show();app.processEvents();
+    auto *inner_age=inner->findChild<QDoubleSpinBox *>("GrowthAge");fat_wheel(inner_age,-120);require(outer.verticalScrollBar()->value()>0&&inner_age->value()==value.age,"禁用生长后的年龄控件吞掉了外层滚动");}
 }

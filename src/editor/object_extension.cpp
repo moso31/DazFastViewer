@@ -1,4 +1,5 @@
 #include "editor/object_extension.h"
+#include "editor/node_properties.h"
 #include "runtime/decimal_float.h"
 #include <cmath>
 
@@ -119,10 +120,16 @@ std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t
   runtime::validate_extension(next);if(!growth_character(d,t))throw std::runtime_error("请选择角色本体或其骨骼");
   const auto &old=snapshot.values.at(t);
   next.baby_scale_isolated=old.extension.baby_scale_isolated||next.baby_scale_isolated;
-  next.male_scale_isolated=old.extension.male_scale_isolated||next.male_scale_isolated||(runtime::growth_male(d.catalog.targets.at(t))&&next.curve.enabled);
+  next.male_scale_isolated=old.extension.male_scale_isolated||next.male_scale_isolated||(!next.growth_disabled&&runtime::growth_male(d.catalog.targets.at(t))&&next.curve.enabled);
+  const bool curve_scale_changed=next.curve.enabled&&!runtime::same_growth_scale(next.curve,old.extension.curve);
+  const bool active_edit=apply_shape||curve_scale_changed||scale_step!=0||next.age!=old.extension.age;
+  if(next.growth_disabled){
+    if(active_edit)throw std::runtime_error("当前角色已禁用生长功能");
+    snapshot.values[t].extension=std::move(next);return {};
+  }
   auto value=old;value.extension=next;std::vector<std::string> missing;
   // 关闭曲线或编辑未启用的曲线只保存参数，避免把现有 Scale 再做一遍浮点换算。
-  if(!apply_shape&&(!next.curve.enabled||runtime::same_growth_scale(next.curve,old.extension.curve))&&scale_step==0&&next.age==old.extension.age&&next.male_scale_isolated==old.extension.male_scale_isolated){snapshot.values[t].extension=std::move(next);return missing;}
+  if(!active_edit&&next.male_scale_isolated==old.extension.male_scale_isolated){snapshot.values[t].extension=std::move(next);return missing;}
   const bool boundary_shape=next.curve.enabled&&next.curve.planned_age!=old.extension.curve.planned_age&&
     std::min(next.age,next.curve.planned_age)!=std::min(old.extension.age,old.extension.curve.planned_age);
   if(apply_shape||boundary_shape)missing=runtime::apply_growth(d.catalog.targets.at(t),value);
@@ -141,6 +148,7 @@ std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t
 void multiply_growth_scale(const Document &d,Snapshot &snapshot,size_t t,bool divide){
   if(!growth_character(d,t))throw std::runtime_error("请选择角色本体或其骨骼");
   auto value=snapshot.values.at(t);const auto &settings=value.extension;runtime::validate_extension(settings);
+  if(settings.growth_disabled)throw std::runtime_error("当前角色已禁用生长功能");
   runtime::FormulaRuntime formula(d.formulas.graphs.at(t));const double base=root_scale(formula,d,snapshot,t,value);
   double percent=runtime::decimal_derived_double(base*value.transform.general_scale*100);
   percent=runtime::decimal_derived_double(divide?percent/settings.scale_multiplier:percent*settings.scale_multiplier);
@@ -154,6 +162,40 @@ void multiply_growth_scale(const Document &d,Snapshot &snapshot,size_t t,bool di
   if(!std::isfinite(percent)||percent<=0||base<=0)throw std::runtime_error("本次倍率或取整会产生无效 Scale，已保留原值");
   value.transform.general_scale=percent/(base*100);runtime::validate_transform(value.transform);
   snapshot.values[t]=std::move(value);
+}
+std::vector<size_t> global_growth_targets(const Document &d,const Snapshot &s){
+  std::vector<size_t> result;
+  if(d.catalog.targets.empty()||s.values.size()!=d.catalog.targets.size())return result;
+  const auto values=scene_properties(d,s);
+  const auto visible=runtime::effective_visibility(d.catalog.targets,runtime::visibility_children(d.loaded.scene,d.catalog.targets),values);
+  for(size_t t=0;t<d.catalog.targets.size();++t){
+    const auto &ext=s.values[t].extension;
+    if(visible[t]&&ext.kind==runtime::ExtensionKind::growth&&!ext.growth_disabled&&growth_character(d,t))result.push_back(t);
+  }
+  return result;
+}
+GlobalAgeEditResult edit_global_age(const Document &d,Snapshot &snapshot,double delta){
+  if(!std::isfinite(delta)||delta==0)throw std::runtime_error("全局年龄步进增量无效");
+  const auto targets=global_growth_targets(d,snapshot);
+  GlobalAgeEditResult result;
+  if(targets.empty())return result;
+  auto candidate=snapshot;
+  for(const size_t t:targets){
+    auto next=candidate.values[t].extension;
+    const double target_age=std::max(0.0,runtime::decimal_derived_double(next.age+delta));
+    if(target_age==next.age)continue;
+    next.age=target_age;
+    try{
+      auto missing=edit_growth(d,candidate,t,next,true,0);
+      result.edited.push_back(t);
+      if(!missing.empty())result.missing.emplace_back(t,std::move(missing));
+    }catch(const std::exception &e){
+      const auto &target=d.catalog.targets[t];
+      throw std::runtime_error((target.label.empty()?target.id:target.label)+"："+e.what());
+    }
+  }
+  if(!result.edited.empty())snapshot=std::move(candidate);
+  return result;
 }
 runtime::WeightResult measure_object(const Document &d,const Snapshot &s,size_t t,std::optional<ir::Transform> world,bool inspect){MeasurementContext c;return c.measure(d,s,t,world,{},inspect);}
 ObjectMeasurement make_object_measurement(std::shared_ptr<const Document> document,size_t target){

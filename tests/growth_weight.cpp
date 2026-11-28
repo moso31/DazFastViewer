@@ -113,6 +113,87 @@ static void growth(){
   auto v=s.values[0].extension;v.age=20;editor::edit_growth(d,s,0,v);const auto before=s.values[0].transform.general_scale;editor::edit_growth(d,s,0,v);near(s.values[0].transform.general_scale,before,1e-7,"年龄上边界重复缩放");
   auto bad=v;bad.sensitivity=-100000;bad.age=19;bool rejected=false;try{editor::edit_growth(d,s,0,bad,false,10);}catch(...){rejected=true;}require(rejected&&s.values[0].extension==v,"非法缩放非原子");
 }
+static void global_age_and_disable(){
+  auto build=[]{
+    auto d=growth_document();
+    auto add_character=[&](const char *id,const char *label,const char *parent_group=""){
+      const auto index=uint32_t(d.loaded.scene.instances.size());
+      ir::Instance instance;instance.id=std::string(id)+"/mesh";instance.mesh=0;d.loaded.scene.instances.push_back(instance);
+      auto t=d.catalog.targets[0];t.id=instance.id;t.label=label;t.instance=index;
+      if(*parent_group)t.parent=std::string("#")+parent_group;
+      d.catalog.targets.push_back(t);
+      auto skin=d.skeletons.skins[0];skin.id=id;skin.instance=index;d.skeletons.skins.push_back(skin);
+      daz::AssetObject actor=d.loaded.objects[0];actor.id=id;actor.label=label;actor.instance=index;actor.geometry_instance_id=instance.id;
+      if(*parent_group)actor.parent=std::string("#")+parent_group;
+      d.loaded.objects.push_back(actor);
+      auto graph=d.formulas.graphs[0];graph.skin=int(d.skeletons.skins.size()-1);d.formulas.graphs.push_back(graph);
+    };
+    d.loaded.objects[0].id="char0";d.loaded.objects[0].label="Char0";d.catalog.targets[0].label="Char0";
+    daz::AssetNode group;group.id="hidden_group";group.label="HiddenGroup";group.group=true;group.visible=true;d.loaded.nodes.push_back(group);
+    add_character("char1","Char1");
+    add_character("char2","Char2");
+    add_character("char3","Char3");
+    add_character("char4","Char4");
+    add_character("char5","Char5","hidden_group");
+    // 额外增加一个非角色道具，确保全局年龄不会触碰密度对象。
+    {const auto index=uint32_t(d.loaded.scene.instances.size());
+      ir::Instance instance;instance.id="prop/mesh";instance.mesh=0;d.loaded.scene.instances.push_back(instance);
+      runtime::Target t;t.id=instance.id;t.label="Prop";t.instance=index;d.catalog.targets.push_back(t);
+      daz::AssetObject prop;prop.id="prop";prop.label="Prop";prop.instance=index;prop.geometry_instance_id=instance.id;prop.figure=false;prop.content_type="Prop";d.loaded.objects.push_back(prop);
+      runtime::FormulaGraph graph;graph.skin=-1;graph.prepare();d.formulas.graphs.push_back(graph);}
+    return d;
+  };
+  auto d=build();auto s=editor::initial_snapshot(d);
+  // 0: 可见 + 启用生长（常规模式，小数年龄 0.3）；1: 可见 + 启用生长（曲线模式，年龄 5）；
+  // 2: 可见 + 禁用生长；3: 可见 + 未添加生长；4: 直接隐藏 + 启用生长；5: 父组隐藏 + 启用生长；6: 道具密度。
+  s.values[0].extension.kind=runtime::ExtensionKind::growth;s.values[0].extension.age=.3;s.values[0].extension.sensitivity=5;s.values[0].transform.general_scale=1/.99;
+  s.values[1].extension.kind=runtime::ExtensionKind::growth;s.values[1].extension.age=5;s.values[1].extension.curve.enabled=true;
+  s.values[2].extension.kind=runtime::ExtensionKind::growth;s.values[2].extension.age=8;s.values[2].extension.growth_disabled=true;
+  s.values[4].extension.kind=runtime::ExtensionKind::growth;s.values[4].extension.age=6;s.values[4].visible=false;
+  s.values[5].extension.kind=runtime::ExtensionKind::growth;s.values[5].extension.age=7;s.node_properties["hidden_group"]={false,true};
+  s.values[6].extension.kind=runtime::ExtensionKind::density;
+  require(!s.values[0].extension.growth_disabled,"生长参数默认未启用");
+  // 禁用生长后拒绝形体和倍率编辑，保持原状态原子不变。
+  {const auto frozen=s.values[2];auto edited=frozen.extension;edited.age=9;
+    rejects([&]{editor::edit_growth(d,s,2,edited);},"禁用生长仍允许修改年龄");
+    rejects([&]{editor::edit_growth(d,s,2,frozen.extension,false,1);},"禁用生长仍允许按步长缩放");
+    rejects([&]{editor::multiply_growth_scale(d,s,2,false);},"禁用生长仍允许倍率缩放");
+    require(s.values[2]==frozen,"禁用生长拒绝编辑后留下了部分修改");
+    auto disable_only=s.values[0].extension;disable_only.growth_disabled=true;const auto before0=s.values[0];
+    editor::edit_growth(d,s,0,disable_only,false,0);
+    require(s.values[0].extension.growth_disabled&&s.values[0].morphs==before0.morphs&&s.values[0].transform==before0.transform,"仅切换禁用生长改写了外形或缩放");
+    disable_only.growth_disabled=false;editor::edit_growth(d,s,0,disable_only,false,0);
+    require(!s.values[0].extension.growth_disabled&&s.values[0].morphs==before0.morphs&&s.values[0].transform==before0.transform,"重新启用生长意外改写了外形或缩放");
+  }
+  require(editor::global_growth_targets(d,s)==std::vector<size_t>{0,1},"全局生长目标筛选错误");
+  const auto frozen2=s.values[2],frozen3=s.values[3],frozen4=s.values[4],frozen5=s.values[5],frozen6=s.values[6];
+  auto up=editor::edit_global_age(d,s,1);
+  require(up.edited==std::vector<size_t>{0,1},"全局 +1 未仅更新可见且启用生长的角色");
+  near(s.values[0].extension.age,1.3,1e-12,"全局 +1 小数年龄错误");
+  near(s.values[0].transform.general_scale*.99*100,105,1e-9,"全局 +1 常规缩放错误");
+  near(s.values[1].extension.age,6,1e-12,"全局 +1 曲线角色年龄错误");
+  near(s.values[1].transform.general_scale*.99*100,runtime::growth_curve_scale(s.values[1].extension.curve,6),1e-9,"全局 +1 曲线缩放错误");
+  require(s.values[2]==frozen2&&s.values[3]==frozen3&&s.values[4]==frozen4&&s.values[5]==frozen5&&s.values[6]==frozen6,"全局 +1 误改了禁用、未启用、隐藏或道具对象");
+  auto down=editor::edit_global_age(d,s,-1);
+  require(down.edited==std::vector<size_t>{0,1},"全局 -1 目标错误");
+  near(s.values[0].extension.age,.3,1e-12,"全局 +1/-1 小数年龄存在浮点尾差");
+  near(s.values[0].transform.general_scale*.99*100,100,1e-9,"全局 -1 常规缩放未恢复");
+  near(s.values[1].extension.age,5,1e-12,"全局 -1 曲线年龄未恢复");
+  // 年龄小于 1 时向下截断到 0，已为 0 的角色跳过而不阻止其他角色继续 -1。
+  auto clamp_down=editor::edit_global_age(d,s,-1);
+  require(clamp_down.edited==std::vector<size_t>{0,1}&&s.values[0].extension.age==0&&s.values[1].extension.age==4,"年龄低于 1 时未截断到 0");
+  const auto zero_state=s.values[0];
+  auto second_down=editor::edit_global_age(d,s,-1);
+  require(second_down.edited==std::vector<size_t>{1}&&s.values[0]==zero_state&&s.values[1].extension.age==3,"年龄为 0 的角色未被跳过或阻断了其他角色");
+  // 恢复父组可见后立即纳入全局目标。
+  s.node_properties["hidden_group"]={true,true};
+  require(editor::global_growth_targets(d,s)==std::vector<size_t>{0,1,5},"恢复父组可见后未纳入全局目标");
+  // 任一角色缩放失败时，全部角色必须原子回滚。
+  s.values[0].extension.age=2;s.values[0].extension.sensitivity=500;s.values[0].transform.general_scale=1/.99;
+  const auto atomic_before=s.values;
+  rejects([&]{editor::edit_global_age(d,s,-1);},"全局年龄遇到无效缩放未拒绝");
+  require(s.values==atomic_before,"全局年龄失败后留下了部分角色修改");
+}
 static fs::path write_source(const fs::path &folder){
   const auto mesh=cube();J vertices=J::array(),polygons=J::array();for(auto v:mesh.positions)vertices.push_back({v.x*100,v.z*100,-v.y*100});for(auto &f:mesh.polygons)polygons.push_back({0,0,f.vertices[0],f.vertices[1],f.vertices[2],f.vertices[3]});
   J data={{"geometry_library",J::array({{{"id","mesh"},{"vertices",{{"count",8},{"values",vertices}}},{"polygon_material_groups",{{"count",1},{"values",{"Surface"}}}},{"polylist",{{"count",6},{"values",polygons}}}}})},{"node_library",J::array({{{"id","object"},{"type","node"}}})},{"scene",{{"nodes",J::array()}}}};
@@ -142,6 +223,7 @@ static void serialization(const fs::path &folder){
     worker.request(3,{}, {},0);
   }
   s.values[0].extension.fatness=1.25;s.values[1].extension.fatness=-.125;
+  s.values[0].extension.growth_disabled=true;s.values[1].extension.growth_disabled=false;
   s.values[0].extension.scale_multiplier=1.25;s.values[0].extension.scale_round=true;s.values[0].extension.scale_round_exponent=-4;
   s.values[0].extension.age=0;s.values[0].extension.baby_enabled=true;s.values[0].extension.baby_begin=.25;s.values[0].extension.baby_end=7;s.values[0].extension.baby_strength=.65;s.values[0].extension.baby_blend=false;s.values[0].extension.baby_scale_isolated=true;
   s.values[1].extension.male_scale_isolated=true;
@@ -159,7 +241,9 @@ static void serialization(const fs::path &folder){
   s.parameter_settings[d.catalog.targets[0].id]["parameters//special/follow_smoothing_iterations"]={true,0,400,1};
   auto saved=editor::snapshot_json(d,s);auto bad=saved;bad["objects"][d.catalog.targets[1].id]["extension"]["density"]=-1;bool rejected=false;try{editor::apply_snapshot_json(d,s,bad);}catch(...){rejected=true;}require(rejected&&editor::snapshot_json(d,s)==saved,"失败覆盖留下部分修改");
   bad=saved;bad["objects"][d.catalog.targets[1].id]["extension"]["fatness"]="invalid";rejects([&]{editor::apply_snapshot_json(d,s,bad);},"非法肥胖存档未拒绝");require(editor::snapshot_json(d,s)==saved,"非法肥胖存档留下部分修改");
-  auto legacy=saved;legacy.erase("control_favorites");for(auto &object:legacy["objects"]){object.erase("favorites");for(const char *key:{"fatness","baby_enabled","baby_begin","baby_end","baby_strength","baby_blend","baby_scale_isolated","male_scale_isolated"})object["extension"].erase(key);for(const char *key:{"genitalia_child_scale","genitalia_adult_scale"})object["extension"]["growth_curve"].erase(key);}auto old=editor::initial_snapshot(d);editor::apply_snapshot_json(d,old,legacy);
+  bad=saved;bad["objects"][d.catalog.targets[1].id]["extension"]["growth_disabled"]="invalid";rejects([&]{editor::apply_snapshot_json(d,s,bad);},"非法禁用生长存档未拒绝");require(editor::snapshot_json(d,s)==saved,"非法禁用生长存档留下部分修改");
+  auto legacy=saved;legacy.erase("control_favorites");for(auto &object:legacy["objects"]){object.erase("favorites");for(const char *key:{"growth_disabled","fatness","baby_enabled","baby_begin","baby_end","baby_strength","baby_blend","baby_scale_isolated","male_scale_isolated"})object["extension"].erase(key);for(const char *key:{"genitalia_child_scale","genitalia_adult_scale"})object["extension"]["growth_curve"].erase(key);}auto old=editor::initial_snapshot(d);editor::apply_snapshot_json(d,old,legacy);
+  require(!old.values[0].extension.growth_disabled&&!old.values[1].extension.growth_disabled,"旧存档默认未启用生长");
   require(old.values[0].extension.curve.genitalia_child_scale==80&&old.values[0].extension.curve.genitalia_adult_scale==140,"旧存档未使用 test7 局部模板");
   require(old.values[0].extension.fatness==.5&&old.values[1].extension.fatness==.5,"旧存档肥胖默认值错误");
   require(!old.values[1].extension.male_scale_isolated,"旧存档自动改变了男性根缩放公式");
@@ -197,7 +281,7 @@ static void serialization(const fs::path &folder){
 #include "growth_composition.inl"
 #include "growth_male.inl"
 int main(int argc,char **argv){
-  try{rules();volume();growth();baby_growth();growth_curve_checks();growth_composition();growth_male_checks();const auto folder=fs::temp_directory_path()/("dfv-growth-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(folder);serialization(folder);fs::remove_all(folder);
+  try{rules();volume();growth();global_age_and_disable();baby_growth();growth_curve_checks();growth_composition();growth_male_checks();const auto folder=fs::temp_directory_path()/("dfv-growth-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(folder);serialization(folder);fs::remove_all(folder);
     if(argc>3&&std::string(argv[2])=="--male-baby"){real_male_baby(fs::u8path(argv[1]),fs::u8path(argv[3]));return 0;}
     if(argc>2&&std::string(argv[2])=="--genitalia"){real_growth_genitalia(fs::u8path(argv[1]));return 0;}
     if(argc>3&&std::string(argv[2])=="--male"){real_growth_male(fs::u8path(argv[1]),fs::u8path(argv[3]));return 0;}

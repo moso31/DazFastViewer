@@ -159,7 +159,7 @@ FormulaCatalog enable_formulas(MorphCatalog &catalog,const SkinCatalog &skins,co
     if(scene&&graph.skin>=0){
       const auto first=target.morphs.size();
       append_extremity_shapes(target,graph,scene->meshes.at(scene->instances.at(target.instance).mesh),skins.skins.at(size_t(graph.skin)));
-      for(size_t m=first;m<target.morphs.size();++m){const auto &p=target.morphs[m];catalog.report["targets"][t]["morphs"].push_back({{"id",p.id},{"label",p.label},{"group",p.group},{"evaluable",true},{"unsupported",""},{"initial",0},{"min",-1},{"max",1},{"limitation",p.limitation}});++editable;++visible;}
+      for(size_t m=first;m<target.morphs.size();++m){const auto &p=target.morphs[m];catalog.report["targets"][t]["morphs"].push_back({{"id",p.id},{"label",p.label},{"group",p.group},{"evaluable",true},{"unsupported",""},{"initial",p.initial},{"min",p.minimum},{"max",p.maximum},{"limitation",p.limitation}});++editable;++visible;}
     }
     size_t enabled=0;for(const auto &e:graph.expressions) enabled+=e.enabled;
     result.report["targets"].push_back({{"id",target.id},{"channels",graph.channels.size()},{"formulas",graph.expressions.size()},{"enabled_formulas",enabled},{"unresolved_formulas",unresolved},
