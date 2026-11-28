@@ -5,6 +5,7 @@
 #include "runtime/subdivision.h"
 #include <functional>
 #include <map>
+#include <memory>
 
 namespace dfv::runtime {
 struct SurfaceBinding {
@@ -58,7 +59,21 @@ class ConformRuntime {
   std::vector<ProjectionInput> projection_inputs_;
   struct SurfaceFrames {std::vector<ir::Vec3> reference;std::vector<std::vector<uint32_t>> neighborhoods;};
   std::map<std::pair<size_t,std::string>,SurfaceFrames> surface_frames_;
-  struct BoneRigidity {ir::BoneRigidityGroup group;int skin=-1;std::vector<size_t> joints;ir::Vec3 offset;};
+  struct BoneRigidity {
+    struct Sample {
+      std::array<uint32_t,3> vertices;
+      ir::Vec3 barycentric;
+      ir::Vec3 interpolate(const std::vector<ir::Vec3> &offsets) const;
+    };
+    struct ReferenceSurface {std::vector<Sample> mask,joints;};
+    ir::BoneRigidityGroup group;
+    int skin=-1;
+    std::vector<size_t> joints;
+    std::vector<ir::Vec3> joint_offsets;
+    std::shared_ptr<const ReferenceSurface> surface;
+    void bind_hair_surface(const ir::Mesh &mesh,const Skin &skeleton);
+    void project(const std::vector<ir::Vec3> &projected,std::vector<ir::Vec3> &offsets);
+  };
   std::vector<std::vector<BoneRigidity>> bone_rigidity_;
   ConformStats stats_;
 public:

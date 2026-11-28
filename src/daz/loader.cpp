@@ -847,7 +847,7 @@ LoadedScene load(const fs::path &input,const LoadOptions &options) {
           if(rigidity.contains("weights")){std::fill(weights.begin(),weights.end(),0.f);std::set<uint32_t> seen;
             for(const auto &row:values(rigidity.at("weights"))){const auto v=row.at(0).get<uint32_t>();const float w=row.at(1).get<float>();if(v>=weights.size()||!seen.insert(v).second||!std::isfinite(w)||w<0||w>1)fail("刚性区域权重无效");weights[v]=w;}}
           for(const auto &group:array_member(rigidity,"groups")) {
-            // 此类区域的缩放交给骨骼，Morph 投射只移动参考组中心，不能再拉伸蒙皮前顶点。
+            // 此类区域由骨骼承担缩放，参考顶点和蒙版权重用于计算蒙皮前的跟随位移。
             if(group.value("rotation_mode",std::string("none"))!="none"||!group.value("use_tranform_bones_for_scale",group.value("use_transform_bones_for_scale",false)))continue;
             if(!group.contains("reference_vertices")||!group.contains("mask_vertices"))continue;
             ir::BoneRigidityGroup parsed;parsed.id=group.at("id");parsed.weights=weights;

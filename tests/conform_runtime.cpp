@@ -375,11 +375,51 @@ static void bone_rigidity_follow(){
   values[0].morphs[0]=1;runtime.evaluate(values,poses);require(distance(scene.meshes[1].positions,baseline)<1e-6,"Morph 恢复后刚性区域漂移");
   auto cloned=scene;DeformationRuntime copy(runtime,cloned);poses[1][2].rotation_degrees.z=-20;runtime.evaluate(values,poses);copy.evaluate(values,poses);require(distance(scene.meshes[1].positions,cloned.meshes[1].positions)<1e-6,"复制运行时后丢失刚性跟随数据");
 }
+static void hair_rigidity_follow(){
+  ir::Mesh head;
+  for(float x:{-.12f,-.04f,.04f,.12f})for(float z:{0.f,.04f})head.positions.push_back({x,0,z});
+  for(uint32_t i:{0u,2u,4u}){
+    head.triangles.push_back({{i,i+2,i+1}});
+    head.triangles.push_back({{i+2,i+3,i+1}});
+  }
+  // 头皮横跨左右，两侧发片延伸到头皮参考面的边界以外。
+  auto hair=head;
+  ir::BoneRigidityGroup group;group.reference_vertices={2,3,4,5};group.mask_vertices={0,1,6,7};
+  group.weights={1,.5f,0,0,0,0,1,0};group.transform_nodes={"leftLock","rightLock"};hair.bone_rigidity={group};
+  ir::Scene scene;scene.meshes={head,hair};scene.instances.resize(2);scene.instances[1].mesh=1;
+  Target host;host.id="head/mesh";
+  std::vector<SparseOffset> width;
+  for(uint32_t v=0;v<head.positions.size();++v)width.push_back({v,{.25f*head.positions[v].x,0,0}});
+  host.morphs={morph("width",width)};
+  Target follower;follower.id="hair/mesh";follower.instance=1;follower.conform_target="#head";follower.content_type="Follower/Hair";
+  follower.morphs={morph("style",{{0,{0,.003f,0}}},false)};
+  Skin skin;skin.joints.resize(2);skin.joints[0].id="root";skin.joints[1].id=skin.joints[1].name="head";skin.joints[1].parent=0;
+  skin.initial.resize(2);skin.weights.resize(head.positions.size());auto hair_skin=skin;hair_skin.instance=1;
+  for(const auto &[name,x]:{std::pair{"leftLock",-2.f},std::pair{"rightLock",3.f}}){
+    Joint j;j.id=j.name=name;j.parent=1;j.center_cm={x,0,0};hair_skin.joints.push_back(j);
+  }
+  hair_skin.initial.resize(4);
+  const std::vector<Target> targets={host,follower};const std::vector<Skin> skins={skin,hair_skin};
+  const std::vector<FormulaGraph> graphs={graph(host,0),graph(follower,1)};
+  const std::vector<std::vector<JointPose>> poses={skin.initial,hair_skin.initial};
+  std::vector<Properties> values(2);values[1].morphs={1};DeformationRuntime runtime(scene,targets,skins,graphs);
+  for(float weight:{1.f,0.f,-.25f,1.f}){
+    values[0].morphs={weight};runtime.evaluate(values,poses);
+    auto expected=hair.positions;
+    for(const auto &d:width)expected[d.vertex].x+=weight*d.delta.x;
+    expected[0].x=hair.positions[0].x-.01f*weight;expected[0].y+=.003f;
+    expected[1].x=hair.positions[1].x-.02f*weight;expected[6].x=hair.positions[6].x+.01f*weight;
+    require(distance(runtime.skin_source(1),expected)<1e-6,"头皮两侧位移相消，或发片刚性权重、造型 Morph 未保留");
+    const auto &joints=runtime.effective_poses()[1];
+    require(std::abs(joints[2].center_offset_cm.x+.5f*weight)<1e-5&&std::abs(joints[3].center_offset_cm.x-.75f*weight)<1e-5,"左右发束造型骨骼没有按各自在参考面上的位置插值");
+  }
+}
 static void unit() {
   collision_face_stability();
   uncovered_reverse_collision();
   conform_collision_locality();
   bone_rigidity_follow();
+  hair_rigidity_follow();
   validation_preparation_checks();deferred_geometry_checks();native_torso_checks();cloth_layer_collision();asynchronous_refinement();surface_cache_checks();continuous_follow_gap();projection_input_cache();
   graft_collision_restore();
   {

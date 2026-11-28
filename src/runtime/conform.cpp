@@ -169,6 +169,57 @@ public:
 };
 SurfaceCache surface_cache;
 }
+ir::Vec3 ConformRuntime::BoneRigidity::Sample::interpolate(const std::vector<ir::Vec3> &offsets) const {
+  const auto a=offsets[vertices[0]];
+  return add(a,add(mul(sub(offsets[vertices[1]],a),barycentric.y),mul(sub(offsets[vertices[2]],a),barycentric.z)));
+}
+void ConformRuntime::BoneRigidity::bind_hair_surface(const ir::Mesh &mesh,const Skin &skeleton) {
+  if(group.reference_vertices.size()<3)return;
+  std::vector<uint8_t> reference(mesh.positions.size());
+  for(auto v:group.reference_vertices)reference.at(v)=1;
+  ir::Mesh patch;
+  for(const auto &face:mesh.triangles){
+    const auto &v=face.vertices;
+    if(reference.at(v[0])&&reference.at(v[1])&&reference.at(v[2]))patch.triangles.push_back(face);
+  }
+  if(patch.triangles.empty())return;
+  patch.positions=mesh.positions;
+  // 有些组在参考面之外还声明了孤立参考点，将它们也纳入最近点查询。
+  for(const auto &face:patch.triangles)for(auto v:face.vertices)reference[v]=0;
+  for(auto v:group.reference_vertices)if(reference[v])patch.triangles.push_back({{v,v,v}});
+  const SurfaceIndex index(patch);
+  auto sample=[&](ir::Vec3 point){
+    const auto hit=index.nearest(point);
+    return Sample{hit.vertices,hit.barycentric};
+  };
+  // 同一刚性组可以引用整张头皮。左右发片和造型骨骼各自在静止参考面上取位移。
+  auto bindings=std::make_shared<ReferenceSurface>();
+  bindings->mask.resize(group.mask_vertices.size());
+  auto bind=[&](size_t i){bindings->mask[i]=sample(mesh.positions.at(group.mask_vertices[i]));};
+  if(bindings->mask.size()>=4096)Concurrency::parallel_for(size_t(0),bindings->mask.size(),bind);
+  else for(size_t i=0;i<bindings->mask.size();++i)bind(i);
+  for(auto j:joints){
+    const auto p=skeleton.joints[j].center_cm;
+    bindings->joints.push_back(sample({p.x*.01f,-p.z*.01f,p.y*.01f}));
+  }
+  surface=std::move(bindings);
+}
+void ConformRuntime::BoneRigidity::project(const std::vector<ir::Vec3> &projected,std::vector<ir::Vec3> &offsets) {
+  ir::Vec3 translation;
+  if(!surface){
+    double x=0,y=0,z=0;
+    for(auto v:group.reference_vertices){const auto p=projected.at(v);x+=p.x;y+=p.y;z+=p.z;}
+    const double count=double(group.reference_vertices.size());
+    translation={float(x/count),float(y/count),float(z/count)};
+  }
+  for(size_t i=0;i<group.mask_vertices.size();++i){
+    const auto v=group.mask_vertices[i];
+    const auto local=surface?surface->mask[i].interpolate(projected):translation;
+    const float w=group.weights.at(v);
+    offsets.at(v)=add(mul(offsets[v],1-w),mul(local,w));
+  }
+  for(size_t i=0;i<joints.size();++i)joint_offsets[i]=surface?surface->joints[i].interpolate(projected):translation;
+}
 ConformRuntime::ConformRuntime(const ir::Scene &scene,const std::vector<Target> &targets,const std::vector<Skin> &skins,const std::vector<FormulaGraph> &graphs,const ConformRuntime *reuse,ConformPreparation preparation):targets_(targets),preparation_(preparation) {
   if(graphs.size()!=targets.size()) throw std::runtime_error("Fit To 公式图数量不一致");
   link_for_target_.resize(targets.size(),-1);offsets_.resize(targets.size());revisions_.resize(targets.size());
@@ -249,6 +300,9 @@ ConformRuntime::ConformRuntime(const ir::Scene &scene,const std::vector<Target> 
     if(l.follower_skin>=0)for(const auto &group:cloth.bone_rigidity){BoneRigidity binding;binding.group=group;binding.skin=l.follower_skin;
       const auto &joints=skins[size_t(l.follower_skin)].joints;
       for(const auto &node:group.transform_nodes){size_t found=joints.size();for(size_t j=0;j<joints.size();++j)if(joints[j].id==node){found=j;break;}if(found==joints.size())throw std::runtime_error("刚性区域骨骼不存在："+node);if(found>=l.joints.size()||l.joints[found]<0)binding.joints.push_back(found);}
+      binding.joint_offsets.resize(binding.joints.size());
+      if(preparation_==ConformPreparation::full&&(follower.content_type=="Follower/Hair"||follower.content_type.starts_with("Follower/Hair/")))
+        binding.bind_hair_surface(cloth,skins[size_t(l.follower_skin)]);
       bone_rigidity_[l.follower].push_back(std::move(binding));
     }
     // 穿戴操作只需要校验关系、拓扑、Clone 和骨骼；逐顶点绑定留给真正求值。
@@ -416,11 +470,10 @@ void ConformRuntime::project(const std::vector<std::vector<float>> &weights,Morp
       }
     }
     // 只约束自动生成的跟随位移；附件作者提供的 Morph 仍由 MorphRuntime 独立叠加。
-    if(!bone_rigidity_[target].empty()) {const auto projected=offsets;
-    for(auto &binding:bone_rigidity_[target]){const auto &group=binding.group;double x=0,y=0,z=0;
-      for(auto v:group.reference_vertices){const auto p=projected.at(v);x+=p.x;y+=p.y;z+=p.z;}const double count=double(group.reference_vertices.size());binding.offset={float(x/count),float(y/count),float(z/count)};
-      for(auto v:group.mask_vertices){const float w=group.weights.at(v);offsets.at(v)=add(mul(offsets[v],1-w),mul(binding.offset,w));}
-    }}
+    if(!bone_rigidity_[target].empty()){
+      const auto projected=offsets;
+      for(auto &binding:bone_rigidity_[target])binding.project(projected,offsets);
+    }
     morph.constrain_follow_offsets(target,offsets);
     if(morph.set_follow_offsets(target,offsets)) ++revisions_[target];
     offsets_[target]=std::move(offsets);input.offsets.resize(input.vertices.size());for(size_t k=0;k<input.vertices.size();++k)input.offsets[k]=source[input.vertices[k]];previous_iterations_[i]=iterations;
@@ -429,8 +482,14 @@ void ConformRuntime::project(const std::vector<std::vector<float>> &weights,Morp
   }
 }
 void ConformRuntime::rigidity_pose(std::vector<std::vector<JointPose>> &poses) const {
-  for(const auto &groups:bone_rigidity_)for(const auto &binding:groups){const auto p=binding.offset;const ir::Vec3 cm{p.x*100,p.z*100,-p.y*100};
-    for(auto j:binding.joints){auto &pose=poses.at(size_t(binding.skin)).at(j);pose.center_offset_cm=add(pose.center_offset_cm,cm);pose.end_offset_cm=add(pose.end_offset_cm,cm);}
+  for(const auto &groups:bone_rigidity_)for(const auto &binding:groups){
+    for(size_t i=0;i<binding.joints.size();++i){
+      const auto p=binding.joint_offsets[i];
+      const ir::Vec3 cm{p.x*100,p.z*100,-p.y*100};
+      auto &pose=poses.at(size_t(binding.skin)).at(binding.joints[i]);
+      pose.center_offset_cm=add(pose.center_offset_cm,cm);
+      pose.end_offset_cm=add(pose.end_offset_cm,cm);
+    }
   }
 }
 std::vector<JointPose> conform_pose(const ConformLink &link,const std::vector<Skin> &skins,const std::vector<std::vector<JointPose>> &resolved,const std::vector<JointPose> &input) {
