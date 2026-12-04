@@ -3,6 +3,7 @@
 #include "editor/object_extension.h"
 #include "city/document.h"
 #include "water/document.h"
+#include "liquid/document.h"
 #include "cloud/document.h"
 #include "editor/group_transforms.h"
 #include "editor/node_properties.h"
@@ -74,16 +75,20 @@ std::shared_ptr<Document> load_source(const fs::path &source,const std::vector<f
   }
   return d;
 }
-void replay(Document &d,const J &operations,const std::vector<fs::path> &roots,const fs::path &folder,const std::function<void(const std::string &)> &progress,int depth=0){
+void replay(Document &d,J operations,const std::vector<fs::path> &roots,const fs::path &folder,const std::function<void(const std::string &)> &progress,int depth=0){
   if(depth>32||!operations.is_array())throw std::runtime_error("DUFEX 场景结构无效");
   auto source_path=[&](const J &j){auto p=fs::u8path(j.get<std::string>());return p.empty()||p.is_absolute()?p:folder/p;};
-  for(const auto &op:operations){const auto kind=op.at("op").get<std::string>();
+  for(auto &op:operations){const auto kind=op.at("op").get<std::string>();
     diagnostics::Scope operation_scope(diagnostics::active?"replay/"+kind:std::string{});
     auto archive=d.loaded.archive;const auto key=op.value("archive",std::string{});if(!key.empty()){if(!d.archives.contains(key))throw std::runtime_error("场景操作缺少底稿："+key);archive=d.archives.at(key);}daz::DocumentScope source_scope(archive);
-    if(kind=="append"){auto s=load_source(source_path(op.at("file")),roots,progress,true);s->archives=d.archives;replay(*s,op.at("operations"),roots,folder,progress,depth+1);append_document(d,std::move(*s),op.at("prefix"));}
+    if(kind=="append"){auto s=load_source(source_path(op.at("file")),roots,progress,true);s->archives=d.archives;replay(*s,std::move(op.at("operations")),roots,folder,progress,depth+1);op["operations"]=s->operations;append_document(d,std::move(*s),op.at("prefix"));}
     else if(kind=="city") {auto config=city::config_from_json(op.at("config"));if(config.directory.is_relative())config.directory=folder/config.directory;city::install(d,city::generate(config,op.at("id"),roots,progress),false);}
     else if(kind=="city_remove")city::remove(d,op.at("id"),false);
     else if(kind=="water")water::install(d,water::from_json(op.at("water")),false);
+    else if(kind=="liquid"){
+      auto system=liquid::from_json(op.at("liquid"));liquid::install(d,system,false);
+      op["liquid"]=liquid::json(system);
+    }
     else if(kind=="cloud")cloud::install(d,cloud::from_json(op.at("cloud")),false);
     else if(kind=="studio")ir::add_studio(d.loaded.scene);
     else if(kind=="remove"){auto v=initial_snapshot(d);remove_target(d,v,target_index(d,op.at("target")));}
@@ -103,7 +108,7 @@ void replay(Document &d,const J &operations,const std::vector<fs::path> &roots,c
     }
     else throw std::runtime_error("DUFEX 含未知场景操作："+kind);
   }
-  d.operations=operations;
+  d.operations=std::move(operations);
 }
 J structure(const Document &d){
   J result={{"nodes",J::object()},{"instances",J::object()},{"bindings",J::object()}};const auto &scene=d.loaded.scene;
@@ -136,6 +141,10 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
   validate_node_properties(d,s.node_properties);j["node_properties"]=J::object();for(const auto &[id,v]:s.node_properties)j["node_properties"][id]={{"visible",v.visible},{"selectable",v.selectable}};
   validate_instance_ground(d.loaded.scene,s.instance_ground);j["instance_ground"]=J::object();for(const auto &[id,v]:s.instance_ground)j["instance_ground"][id]={{"offset_m",v.offset_m},{"ratio",v.ratio},{"offset_cm",v.offset_cm},{"body_only",v.body_only}};
   if(water_state){j["waters"]=J::array();for(const auto &w:s.water_overrides)j["waters"].push_back(water::json(*w));}
+  if(water_state&&!s.liquid_overrides.empty()) {
+    j["liquids"]=J::array();
+    for(const auto &[id,system]:s.liquid_overrides)j["liquids"].push_back(liquid::json(system));
+  }
   if(water_state){j["clouds"]=J::array();for(const auto &v:s.cloud_overrides)j["clouds"].push_back(cloud::json(*v));}
   j["cities"]=city::json(s.city_views);j["control_favorites"]=favorites(s.control_favorites);j["parameter_settings"]=s.parameter_settings;return j;
 }
@@ -144,7 +153,14 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
   std::vector<size_t> restore_growth;
   cloud::Clouds clouds;for(const auto &value:j.value("clouds",J::array())){auto v=cloud::from_json(value);const auto *base=cloud::find(d.clouds,v->id);if(!base||cloud::find(clouds,v->id)||v->config.x!=base->config.x||v->config.y!=base->config.y||v->config.height!=base->config.height||v->config.thickness!=base->config.thickness)throw std::runtime_error("体积云快照引用无效");clouds.push_back(std::move(v));}
   water::Waters waters;for(const auto &value:j.value("waters",J::array())){auto w=water::from_json(value);const auto *base=water::find(d.waters,w->id);if(!base||water::find(waters,w->id)||w->config.x!=base->config.x||w->config.y!=base->config.y||w->config.level!=base->config.level)throw std::runtime_error("水体参数快照引用无效");waters.push_back(std::move(w));}
-  auto next=s;next.parameter_settings=j.value("parameter_settings",J::object()).get<runtime::ParameterSettingsState>();next.city_views=city::views_from_json(j.value("cities",J::object()));for(const auto &[id,v]:next.city_views)if(std::none_of(d.cities.begin(),d.cities.end(),[&](const auto &c){return c->id==id;}))throw std::runtime_error("城市视图引用无效");
+  auto next=s;
+  next.liquid_overrides.clear();
+  for(const auto &value:j.value("liquids",J::array())) {
+    auto system=liquid::from_json(value);
+    if(!d.liquids.contains(system.id)||!next.liquid_overrides.emplace(system.id,system).second)
+      throw std::runtime_error("液体参数快照引用无效");
+  }
+  next.parameter_settings=j.value("parameter_settings",J::object()).get<runtime::ParameterSettingsState>();next.city_views=city::views_from_json(j.value("cities",J::object()));for(const auto &[id,v]:next.city_views)if(std::none_of(d.cities.begin(),d.cities.end(),[&](const auto &c){return c->id==id;}))throw std::runtime_error("城市视图引用无效");
   next.view.reset();if(j.contains("view")){next.view=j.at("view").get<std::array<float,6>>();for(float v:*next.view)if(!std::isfinite(v))throw std::runtime_error("观察相机数值无效");if((*next.view)[3]<=0)throw std::runtime_error("观察相机距离无效");}
   next.group_transforms.clear();const auto groups=j.value("groups",J::object());for(const auto &[id,value]:groups.items())read_transform(next.group_transforms[id],value);validate_group_transforms(d,next.group_transforms);
   next.node_properties.clear();const auto node_states=j.value("node_properties",J::object());for(const auto &[id,v]:node_states.items())next.node_properties[id]={v.value("visible",true),v.value("selectable",true)};validate_node_properties(d,next.node_properties);
@@ -255,6 +271,8 @@ RestoredScene restore_scene_extension(const J &j,const fs::path &folder,const st
     if(material_parameter(id).kind==MaterialParameter::texture&&value.is_object()){
       relocate_json(value.at("file"));if(value.contains("layers"))for(auto &layer:value.at("layers"))relocate_json(layer.at("file"));
     }
+  for(const auto &[id,system]:s.liquid_overrides)liquid::install(*d,system);
+  s.liquid_overrides.clear();
   for(const auto &w:s.water_overrides)water::install(*d,w);s.water_overrides.clear();for(const auto &v:s.cloud_overrides)cloud::install(*d,v);s.cloud_overrides.clear();normalize_object_extensions(*d,s);d->loaded.scene.lights=s.lights;release_load_data(*d);return {std::move(d),std::move(s)};
 }
 }

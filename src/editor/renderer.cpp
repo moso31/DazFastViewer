@@ -35,7 +35,9 @@ Renderer::~Renderer() {thread_.request_stop();if(thread_.joinable()) thread_.joi
 void Renderer::set_document(std::shared_ptr<const Document> document,const Snapshot &snapshot,bool frame_scene) {
   if(frame_scene) {ir::Bounds bounds;for(const auto &target:document->catalog.targets) {const auto &i=document->loaded.scene.instances[target.instance];if(i.visible) for(auto p:document->loaded.scene.meshes[i.mesh].positions) bounds.add(i.transform.point(p));}
     if(!document->cities.empty()){const GroupFrames frames(*document,snapshot.group_transforms);for(const auto &c:document->cities){const auto transform=frames.delta(c->id)*ir::Transform::translate({float(c->config.origin_x),float(c->config.origin_y),float(c->config.origin_z)});for(const auto &cell:c->cells)for(int k=0;k<8;++k)bounds.add(transform.point({k&1?cell.bounds.maximum.x:cell.bounds.minimum.x,k&2?cell.bounds.maximum.y:cell.bounds.minimum.y,k&4?cell.bounds.maximum.z:cell.bounds.minimum.z}));}}frame(bounds);}
-  std::lock_guard lock(mutex_);document_=std::move(document);snapshot_=snapshot;
+  std::lock_guard lock(mutex_);
+  if(snapshot_.generation!=snapshot.generation){liquid_frames_.clear();liquid_requests_.clear();}
+  document_=std::move(document);snapshot_=snapshot;
   if(sampling_.rebuild_probe) telemetry_.event("document_submitted");
 }
 void Renderer::resize(int width,int height) {
@@ -68,6 +70,18 @@ std::future<ViewportCapture> Renderer::capture(uint64_t generation,uint64_t revi
   std::lock_guard lock(mutex_);capture_=std::make_unique<CaptureRequest>();capture_->generation=generation;capture_->revision=revision;capture_->camera_epoch=window_->mailbox.latest().epoch;return capture_->result.get_future();
 }
 void Renderer::cancel_capture(){std::lock_guard lock(mutex_);capture_.reset();}
+std::future<liquid::Inputs> Renderer::liquid_inputs(uint64_t generation,uint64_t revision,const liquid::System &system) {
+  std::lock_guard lock(mutex_);
+  if(!status_.error.empty()||!document_||snapshot_.generation!=generation){
+    std::promise<liquid::Inputs> failed;failed.set_exception(std::make_exception_ptr(std::runtime_error(status_.error.empty()?"液体场景已切换":status_.error)));return failed.get_future();
+  }
+  liquid_requests_.push_back({generation,revision,system,{}});
+  return liquid_requests_.back().result.get_future();
+}
+void Renderer::liquid_frame(uint64_t generation,const std::string &id,std::shared_ptr<const ir::Mesh> mesh) {
+  std::lock_guard lock(mutex_);
+  if(document_&&snapshot_.generation==generation&&document_->liquids.contains(id))liquid_frames_[id]=std::move(mesh);
+}
 std::future<water::Inputs> Renderer::water_inputs(uint64_t generation,uint64_t revision,const water::Water &w){
   std::lock_guard lock(mutex_);water_request_=std::make_unique<WaterRequest>();water_request_->generation=generation;water_request_->revision=revision;water_request_->water=w;return water_request_->result.get_future();
 }
@@ -194,6 +208,7 @@ void Renderer::run(std::stop_token stop) {
     std::unique_ptr<ir::Scene> pending_scene;
     cloud::Runtime cloud_runtime,cloud_physics_runtime;
     water::Runtime water_runtime;
+    std::map<std::string,std::shared_ptr<const ir::Mesh>> displayed_liquids;
     water::LodWorker water_lod;uint64_t water_ticket=0,water_revision=0;
     bool freeze_water_lod=false;
     city::Runtime city_runtime;uint64_t city_camera_epoch=0,water_camera_epoch=0;
@@ -409,7 +424,7 @@ void Renderer::run(std::stop_token stop) {
           auto &region=regions.at(skin.instance);region=runtime::joint_regions(mesh,skin);
           head_indices[skin.instance]=region_vertices(mesh,region.body,region.head);
         }
-        geometry_dirty=true;edit_affects_render=false;previous_positions.clear();
+        geometry_dirty=true;edit_affects_render=false;previous_positions.clear();displayed_liquids.clear();
         applied_revision=attempted_revision=desired.revision;
         gpu_revision=applied_revision;queued.clear();clay_wait=false;pose_recovery={};
         queued_subdivision_before.clear();
@@ -733,6 +748,19 @@ void Renderer::run(std::stop_token stop) {
         }if(!water_delta.meshes.empty()){queued.merge(water_delta);for(auto &edit:water_delta.meshes){std::erase_if(delta.meshes,[&](const auto &v){return v.index==edit.index;});delta.meshes.push_back(std::move(edit));}}
         Frame frame;frame.id=water_revision;telemetry_.event("water_lod",frame,result->seconds*1000);}
       }
+      if(!current->liquids.empty()&&!physics_commit.valid()) {
+        decltype(displayed_liquids) latest;
+        {std::lock_guard lock(mutex_);if(snapshot_.generation==current->generation)latest=liquid_frames_;}
+        for(const auto &[id,mesh]:latest) {
+          if(displayed_liquids[id]==mesh)continue;
+          const auto it=std::find_if(render_scene.instances.begin(),render_scene.instances.end(),[&](const auto &v){return v.id==id+"/surface";});
+          if(it==render_scene.instances.end())continue;
+          render_scene.meshes[it->mesh]=*mesh;displayed_liquids[id]=mesh;
+          std::erase_if(delta.meshes,[&](const auto &v){return v.index==it->mesh;});
+          delta.meshes.push_back({it->mesh,mesh->positions});geometry_dirty=true;
+          queued.merge(delta,true);
+        }
+      }
       // Apply only the current snapshot's complete deformation. Preview remains
       // editable while the independent CPU worker resolves clothing collisions.
       const bool first_clay_pending=clay_wait&&!pose_recovery.active&&!physics_display_wait&&clay_revision!=applied_revision;
@@ -782,6 +810,18 @@ void Renderer::run(std::stop_token stop) {
       };
       if(!first_clay_pending)submit_geometry();
       RenderProbe probe;{std::lock_guard lock(mutex_);probe=probe_;}
+      if(!refine_pending) {
+        std::deque<LiquidRequest> ready;
+        {std::lock_guard lock(mutex_);while(!liquid_requests_.empty()){
+          auto &front=liquid_requests_.front();
+          if(front.generation==current->generation&&front.revision>applied_revision)break;
+          ready.push_back(std::move(front));liquid_requests_.pop_front();
+        }}
+        for(auto &request:ready)try{
+          if(request.generation!=current->generation||request.revision!=applied_revision)throw std::runtime_error("场景已改变，请重新启动液体模拟");
+          request.result.set_value(liquid::inputs(render_scene,request.system));
+        }catch(...){request.result.set_exception(std::current_exception());}
+      }
       std::unique_ptr<WaterRequest> water_request;
       {std::lock_guard lock(mutex_);if(water_request_&&(water_request_->generation!=current->generation||water_request_->revision<=applied_revision))water_request=std::move(water_request_);}
       if(water_request){try{
@@ -930,6 +970,10 @@ void Renderer::run(std::stop_token stop) {
       if(material_hover_generation!=current->generation)material_hover.clear();state.material_hover_primitives=0;for(auto [i,slot]:material_hover)state.material_hover_primitives+=overlay.surface_count(i,slot);
       if(presented&&!preview&&!pose_recovery.active) overlay.draw(camera,window_->width,window_->height,region.instance,region.joint,members,material_hover.empty()?nullptr:&material_hover);
       state.gizmo_shape={};
+      if(presented&&selected_instance>=0&&size_t(selected_instance)<render_scene.instances.size()){
+        const auto &instance=render_scene.instances[selected_instance];
+        if(auto *s=liquid::find(*current,desired,instance.id))overlay.draw_gizmo(liquid_emitters(*s,instance.transform,camera,window_->width,window_->height),window_->width,window_->height,-1,gizmo_dpi);
+      }
       if(gizmo_valid&&!pose_recovery.active&&!pose_drag.active&&!powerpose_drag.active&&gizmo_revision==applied_revision&&desired.revision==applied_revision) {
         state.gizmo_shape=gizmo_drag.shape;overlay.draw_gizmo(gizmo_drag.shape,window_->width,window_->height,gizmo_drag.shape.hit(float(window_->pointer_x),float(window_->pointer_y),8*gizmo_dpi),gizmo_dpi);
       }
@@ -1016,7 +1060,7 @@ void Renderer::run(std::stop_token stop) {
         auto bounds=state.instance_geometry_bounds.at(target.instance);state.bounds[t]=bounds;
         const auto &head=head_indices[target.instance];
         state.head_bounds[t]=head.size()==positions.size()?bounds:world_vertex_bounds(positions,render_scene.instances[target.instance].transform,std::span<const uint32_t>(head));
-        if(mesh_changed)displacements[t]=vertex_displacement(base,positions,!water::find(current->waters,target.id)).value_or(0);
+        if(mesh_changed)displacements[t]=vertex_displacement(base,positions,!water::find(current->waters,target.id)&&!current->liquids.contains(render_scene.instances[target.instance].instance_node)).value_or(0);
         }
         state.max_displacement=displacements.empty()?0:*std::max_element(displacements.begin(),displacements.end());
         timing("diagnostic_bounds",diagnostic_begin,applied_revision);
@@ -1040,6 +1084,7 @@ void Renderer::run(std::stop_token stop) {
     telemetry_.graphics("render_thread_failure",e.what());
     state.error=e.what();try {cleanup();} catch(...) {}
     graphics_recovering=false;publish_state();
+    std::lock_guard lock(mutex_);for(auto &request:liquid_requests_)request.result.set_exception(std::make_exception_ptr(std::runtime_error(state.error)));liquid_requests_.clear();
   }
   nlohmann::json report={{"generation",state.generation},{"applied_revision",state.applied_revision},{"presented_revision",state.presented_revision},
     {"mesh_creations",state.adapter.meshes},{"instances",state.adapter.instances},{"unique_triangles",state.adapter.unique_triangles},{"instanced_triangles",state.adapter.triangles},{"curves",state.adapter.curves},{"geometry_updates",state.adapter.geometry_updates},{"instance_updates",state.adapter.instance_updates},

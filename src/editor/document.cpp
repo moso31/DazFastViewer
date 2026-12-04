@@ -174,6 +174,13 @@ static size_t remove_nodes(Document &document,Snapshot &snapshot,std::set<std::s
   std::erase_if(document.cities,[&](const auto &c){return removed.contains(c->id);});
   std::erase_if(snapshot.city_views,[&](const auto &p){return removed.contains(p.first);});
   std::erase_if(document.waters,[&](const auto &w){return removed.contains(w->id);});
+  for(auto *systems:{&document.liquids,&snapshot.liquid_overrides}) {
+    std::erase_if(*systems,[&](const auto &v){return removed.contains(v.first);});
+    for(auto &[id,system]:*systems)std::erase_if(system.colliders,[&](const auto &ref){
+      auto it=std::find_if(scene.instances.begin(),scene.instances.end(),[&](const auto &v){return v.id==ref;});
+      return it==scene.instances.end()||removed.contains(it->instance_node)||removed.contains(ref);
+    });
+  }
   std::erase_if(snapshot.water_overrides,[&](const auto &w){return removed.contains(w->id);});
   std::erase_if(document.clouds,[&](const auto &v){return removed.contains(v->id);});
   std::erase_if(snapshot.cloud_overrides,[&](const auto &v){return removed.contains(v->id);});
@@ -366,6 +373,10 @@ void append_document(Document &destination,Document source,const std::string &id
   for(const auto &[surface,archive]:source.material_archives)destination.material_archives[{prefix+surface.first,surface.second}]=archive;
   for(const auto &city:source.cities)destination.cities.push_back(city::prefixed(*city,prefix));
   for(const auto &water:source.waters)destination.waters.push_back(water::prefixed(*water,prefix));
+  for(auto &[id,system]:source.liquids) {
+    system.id=prefix+id;for(auto &ref:system.colliders)ref=prefix+ref;
+    destination.liquids.emplace(system.id,system);
+  }
   for(const auto &v:source.clouds)destination.clouds.push_back(cloud::prefixed(*v,prefix));
   a.textures.insert(a.textures.end(),b.textures.begin(),b.textures.end());
   for(auto m:b.materials) {

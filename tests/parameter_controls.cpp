@@ -29,6 +29,7 @@
 static void require(bool value,const char *message) {if(!value) throw std::runtime_error(message);}
 #include "parameter_favorites.inl"
 #include "parameter_wheel.inl"
+#include "liquid_controls.inl"
 #include "extension_panel.inl"
 #include "growth_curve_panel.inl"
 #include "geograft_panel.inl"
@@ -48,6 +49,7 @@ int main(int argc,char **argv) {
     QCoreApplication::setOrganizationName("DazFastViewerTests");QCoreApplication::setApplicationName("ParameterControls");
     QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
     if(argc>1&&std::string(argv[1])=="--night-only"){night_sky_panel(app);return 0;}
+    liquid_controls(app);if(argc>1&&std::string(argv[1])=="--liquid-only")return 0;
     if(argc>1&&std::string(argv[1])=="--environment-only"){environment_texture_panel(app);return 0;}
     if(argc>1&&std::string(argv[1])=="--extension-only"){extension_panel(app);return 0;}
     if(argc>1&&std::string(argv[1])=="--curve-only"){growth_curve_panel(app);return 0;}

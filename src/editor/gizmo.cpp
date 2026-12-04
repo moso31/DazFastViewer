@@ -59,6 +59,23 @@ ir::Vec3 euler_angles(const ir::Transform &rotation,const std::string &order,ir:
   }return best;
 }
 }
+GizmoShape liquid_emitters(const liquid::System &system,const ir::Transform &world,const CameraState &camera,int w,int h) {
+  GizmoShape shape;
+  for(const auto &s:system.sources)if(s.emitter()&&s.enabled){
+    const auto t=liquid::source_frame(s,world);
+    auto line=[&](ir::Vec3 a,ir::Vec3 b){ir::Vec2 p,q;if(project(camera,w,h,t.point(a),p)&&project(camera,w,h,t.point(b),q))shape.lines.push_back({p,q,2});};
+    const float x=s.size.x*.5f,y=s.size.y*.5f;
+    const auto a=direction(t,{x,0,0}),b=direction(t,{0,y,0}),center=t.point({}),normal=liquid::outlet_axis(t);
+    const float shaft=2*std::max(std::sqrt(dot(a,a)),std::sqrt(dot(b,b)));
+    const auto tip=add(center,mul(normal,shaft));
+    auto arrow=[&](ir::Vec3 first,ir::Vec3 last){ir::Vec2 p,q;if(project(camera,w,h,first,p)&&project(camera,w,h,last,q))shape.lines.push_back({p,q,2});};
+    arrow(center,tip);
+    for(const auto arm:{unit(a),unit(b),mul(unit(a),-1),mul(unit(b),-1)})arrow(tip,add(center,add(mul(normal,shaft*.7f),mul(arm,shaft*.15f))));
+    if(s.shape==liquid::Shape::rectangle){line({-x,-y,0},{x,-y,0});line({x,-y,0},{x,y,0});line({x,y,0},{-x,y,0});line({-x,y,0},{-x,-y,0});}
+    else{ir::Vec3 previous{x,0,0};for(int i=1;i<=32;++i){const double a=i*std::numbers::pi/16;ir::Vec3 next{x*float(std::cos(a)),y*float(std::sin(a)),0};line(previous,next);previous=next;}}
+  }
+  return shape;
+}
 int GizmoShape::hit(float x,float y,float tolerance) const {
   for(const auto &plane:planes) {
     bool positive=false,negative=false;

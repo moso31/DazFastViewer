@@ -8,6 +8,7 @@
 #include "daz/material_uv.h"
 #include "city/model.h"
 #include "water/model.h"
+#include "liquid/model.h"
 #include "cloud/model.h"
 #include "runtime/parameter_settings.h"
 #include <map>
@@ -36,6 +37,7 @@ struct Document {
   std::vector<AttachmentBinding> attachments;
   city::Cities cities;
   water::Waters waters;
+  liquid::Systems liquids;
   cloud::Clouds clouds;
 };
 struct NodeProperties {
@@ -47,6 +49,7 @@ struct Snapshot {
   city::Views city_views;
   // Parameter edits share the immutable scene and only retain changed water recipes.
   water::Waters water_overrides;
+  liquid::Systems liquid_overrides;
   cloud::Clouds cloud_overrides;
   std::map<std::string,runtime::TransformValues> group_transforms;
   std::map<std::string,NodeProperties> node_properties;

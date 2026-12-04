@@ -20,6 +20,7 @@
 #include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <tuple>
 
 namespace dfv::editor::parameter_widgets {
 using Settings=runtime::ParameterSettings;
@@ -99,6 +100,24 @@ class SettingsButtons final:public QWidget {
   QPointer<QWidget> popup_;
   QPointer<QToolButton> anchor_;
   bool popup_entered_=false,ready_=false;
+  int decimal_places(const Settings &s) const {
+    if(defaults_.decimal_places<0)return -1;
+    return s.decimal_places<0?defaults_.decimal_places:s.decimal_places;
+  }
+  std::pair<double,double> bounds(const Settings &s) const {
+    double lo=s.limited?std::max(hard_min_,s.minimum):hard_min_;
+    double hi=s.limited?std::min(hard_max_,s.maximum):hard_max_;
+    const int places=decimal_places(s);
+    if(places>=0) {
+      // 仅允许落在有效区间内的小数，例如尺寸下限 0.001 cm 在整数模式下应为 1 cm。
+      const double scale=std::pow(10.,places);
+      double first=std::round(lo*scale),last=std::round(hi*scale);
+      if(first/scale<lo)++first;
+      if(last/scale>hi)--last;
+      lo=first/scale;hi=last/scale;
+    }
+    return {lo,hi};
+  }
   void cancel(){auto popup=popup_;popup_.clear();anchor_.clear();if(popup){popup->setObjectName({});popup->hide();popup->deleteLater();}}
   void leave_later(){QTimer::singleShot(100,this,[this]{if(!popup_)return;const auto p=QCursor::pos();if(popup_->frameGeometry().contains(p))return;if(!popup_entered_&&anchor_&&QRect(anchor_->mapToGlobal(QPoint()),anchor_->size()).adjusted(-2,-2,2,2).contains(p))return;cancel();});}
   void show_editor(QToolButton *button,bool activate=true){
@@ -111,11 +130,17 @@ class SettingsButtons final:public QWidget {
     first->setMinimumWidth(145);first->setValue(button==range_?settings_.minimum:settings_.step);if(button==precision_)first->setRange(1e-9,1e12);
     form->addRow(button==range_?QStringLiteral("最小值"):QStringLiteral("调节步长"),first);
     if(second){second->setValue(settings_.maximum);form->addRow(QStringLiteral("最大值"),second);}
+    QSpinBox *places=nullptr;
+    if(button==precision_&&defaults_.decimal_places>=0){
+      places=new QSpinBox;places->setObjectName("precisionDecimalPlaces");places->setRange(0,9);
+      places->setValue(decimal_places(settings_));form->addRow(QStringLiteral("小数位数"),places);
+    }
     auto *message=new QLabel;message->setWordWrap(true);layout->addWidget(message);
     auto *ok=new QPushButton(QStringLiteral("OK"));ok->setObjectName("ParameterSettingsOK");layout->addWidget(ok);
-    connect(ok,&QPushButton::clicked,this,[this,first,second,message]{
+    connect(ok,&QPushButton::clicked,this,[this,first,second,places,message]{
       first->interpretText();if(second)second->interpretText();auto next=settings_;if(second){next.minimum=first->value();next.maximum=second->value();}else next.step=first->value();
-      try{runtime::validate(next);if(next.limited&&std::max(hard_min_,next.minimum)>std::min(hard_max_,next.maximum))throw std::runtime_error("范围与该参数的有效数值区间没有交集");commit(next);cancel();}catch(const std::exception &e){message->setText(QString::fromUtf8(e.what()));popup_->adjustSize();}
+      if(places){places->interpretText();if(places->value()!=decimal_places(next))next.decimal_places=places->value();}
+      try{commit(next);cancel();}catch(const std::exception &e){message->setText(QString::fromUtf8(e.what()));popup_->adjustSize();}
     });
     popup->installEventFilter(this);popup->adjustSize();const auto available=button->screen()->availableGeometry();const auto top=button->mapToGlobal(QPoint(0,0));
     int x=std::clamp(top.x()+button->width()-popup->width(),available.left(),std::max(available.left(),available.right()-popup->width()+1));
@@ -142,7 +167,7 @@ public:
     range_=new QToolButton;range_->setObjectName("rangeButton");range_->setText(QStringLiteral("限"));range_->setAccessibleName(QStringLiteral("限制范围"));range_->setCheckable(true);range_->setToolTip(QStringLiteral("限制范围：点击启用／关闭，悬停设置最小值和最大值"));
     precision_=new QToolButton;precision_->setObjectName("precisionButton");precision_->setText(QStringLiteral("精"));precision_->setAccessibleName(QStringLiteral("调节精度"));precision_->setToolTip(QStringLiteral("调节精度：悬停设置步长"));
     for(auto *b:{range_,precision_}){b->setAutoRaise(true);b->setFixedSize(23,22);b->installEventFilter(this);row->addWidget(b);}
-    connect(range_,&QToolButton::clicked,this,[this](bool on){auto next=settings_;next.limited=on;try{if(on&&std::max(hard_min_,next.minimum)>std::min(hard_max_,next.maximum)){range_->setChecked(settings_.limited);show_editor(range_);return;}commit(next);}catch(const std::exception &){range_->setChecked(settings_.limited);}});
+    connect(range_,&QToolButton::clicked,this,[this](bool on){auto next=settings_;next.limited=on;try{commit(next);}catch(const std::exception &){range_->setChecked(settings_.limited);if(on)show_editor(range_);}});
     connect(precision_,&QToolButton::clicked,this,[this]{show_editor(precision_);});
     refresh();
   }
@@ -152,23 +177,35 @@ public:
   void refresh(bool discard=false){const auto v=context_->get(key_,defaults_);if(discard)cancel();if(!ready_||v!=settings_){cancel();apply(v,false);ready_=true;}}
   void sync_slider(){if(slider_)slider_->sync(spin_->value(),settings_.limited?settings_.minimum:scale_min_,settings_.limited?settings_.maximum:scale_max_,settings_.step,settings_.limited);}
   void apply(const Settings &v,bool edit_value){
-    settings_=v;const double previous=spin_->value();double lo=hard_min_,hi=hard_max_;if(v.limited){lo=std::max(lo,v.minimum);hi=std::min(hi,v.maximum);}
-    if(lo>hi){lo=hard_min_;hi=hard_max_;}
-    {QSignalBlocker block(spin_);if(spin_->decimals()!=0)spin_->setDecimals(std::max(spin_->decimals(),9));spin_->setRange(lo,hi);spin_->setSingleStep(v.step);spin_->setValue(previous);}
-    range_->setChecked(v.limited);precision_->setToolTip(QStringLiteral("调节步长：%1；悬停修改").arg(v.step,0,'g',9));sync_slider();if(edit_value&&changed)changed(v);
+    settings_=v;const double previous=spin_->value();auto [lo,hi]=bounds(v);
+    if(lo>hi){auto unlimited=v;unlimited.limited=false;std::tie(lo,hi)=bounds(unlimited);}
+    const int places=decimal_places(v);
+    {QSignalBlocker block(spin_);
+      if(places>=0)spin_->setDecimals(places);
+      else if(spin_->decimals()!=0)spin_->setDecimals(std::max(spin_->decimals(),9));
+      spin_->setRange(lo,hi);spin_->setSingleStep(places>=0?std::max(v.step,std::pow(10.,-places)):v.step);spin_->setValue(previous);}
+    range_->setChecked(v.limited);
+    auto tip=QStringLiteral("调节步长 %1").arg(spin_->singleStep(),0,'g',9);
+    if(places>=0)tip+=QStringLiteral("，最多 %1 位小数").arg(places);
+    precision_->setToolTip(tip+QStringLiteral("，悬停修改"));sync_slider();if(edit_value&&changed)changed(v);
     if(edit_value&&spin_->value()!=previous)QMetaObject::invokeMethod(spin_,"valueChanged",Qt::DirectConnection,Q_ARG(double,spin_->value()));
   }
-  void commit(const Settings &v){if(v==settings_)return;context_->commit(key_,v,[this,v]{apply(v,true);});}
+  void commit(const Settings &v){
+    if(v==settings_)return;
+    const auto [lo,hi]=bounds(v);
+    if(lo>hi)throw std::runtime_error("当前精度下没有可用的范围值");
+    context_->commit(key_,v,[this,v]{apply(v,true);});
+  }
 };
 inline void Context::bind(const std::string &id){const bool switched=id!=owner;owner=id;if(switched)select({});for(auto *w:root_->findChildren<QWidget *>())if(auto *b=dynamic_cast<SettingsButtons *>(w))b->refresh(switched);}
 
 // 单行数值框保持原生 Qt 外观，只在右侧增加两个按钮。保留原有数值对象和信号。
-inline QWidget *decorate_number(QWidget *root,QDoubleSpinBox *spin,const std::string &key,QLabel *label=nullptr){
+inline QWidget *decorate_number(QWidget *root,QDoubleSpinBox *spin,const std::string &key,QLabel *label=nullptr,Settings defaults={}){
   auto *row=new QWidget;row->setObjectName(spin->objectName()+"Row");row->setProperty("numericRow",QString::fromStdString(key));row->setProperty("numericLabel",QVariant::fromValue<QObject *>(label));
   auto *layout=new QHBoxLayout(row);layout->setContentsMargins(0,0,0,0);layout->setSpacing(3);layout->addWidget(spin,1);
   const auto font=QApplication::font("QWidget");spin->setFont(font);spin->setFocusPolicy(Qt::StrongFocus);spin->setProperty("historyInput",true);
   if(label){label->setFont(font);label->setProperty("numericRow",QString::fromStdString(key));label->setProperty("numericLabel",QVariant::fromValue<QObject *>(label));}
-  if(!spin->property("fixedParameterSettings").toBool()){auto *buttons=new SettingsButtons(context(root),key,spin,{},nullptr,0,1,row);layout->addWidget(buttons);}return row;
+  if(!spin->property("fixedParameterSettings").toBool()){auto *buttons=new SettingsButtons(context(root),key,spin,defaults,nullptr,0,1,row);layout->addWidget(buttons);}return row;
 }
 inline void decorate(QWidget *root,const std::string &prefix){
   auto *binding=context(root);qApp->removeEventFilter(root);binding->wheel_selection();

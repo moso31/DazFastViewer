@@ -16,7 +16,7 @@ namespace dfv::editor {
 bool physics_eligible(const Document &d,size_t t) {
   if(t>=d.catalog.targets.size()||growth_character(d,t))return false;
   const auto &target=d.catalog.targets[t];const auto &i=d.loaded.scene.instances.at(target.instance);
-  if(water::find(d.waters,i.id)||cloud::find(d.clouds,i.id))return false;
+  if(water::find(d.waters,i.id)||cloud::find(d.clouds,i.id)||d.liquids.contains(i.instance_node))return false;
   for(const auto &o:d.loaded.objects)if(o.instance==target.instance&&(o.content_type=="Actor"||o.content_type.starts_with("Actor/")))return false;
   const auto &m=d.loaded.scene.meshes.at(i.mesh);
   // GeoGraft 和 Shell 属于宿主依赖曲面，不作为独立衣物模拟。

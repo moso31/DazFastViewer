@@ -57,6 +57,14 @@ std::vector<size_t> copy_selection(Document &d,Snapshot &s,const std::vector<siz
   auto copy_water=[&](auto &to,const auto &from){for(const auto &v:from)if(ids.contains(v->id)){auto copy=std::make_shared<water::Water>(*v);copy->id=ids.at(v->id);for(auto &source:copy->config.sources)if(ids.contains(source.id))source.id=ids.at(source.id);to.push_back(std::move(copy));}};
   auto copy_cloud=[&](auto &to,const auto &from){for(const auto &v:from)if(ids.contains(v->id)){auto copy=std::make_shared<cloud::Cloud>(*v);copy->id=ids.at(v->id);for(auto &source:copy->config.sources)if(ids.contains(source))source=ids.at(source);to.push_back(std::move(copy));}};
   copy_water(d.waters,original.waters);copy_water(s.water_overrides,state.water_overrides);copy_cloud(d.clouds,original.clouds);copy_cloud(s.cloud_overrides,state.cloud_overrides);
+  auto copy_liquids=[&](auto &destination,const auto &source) {
+    for(const auto &[id,system]:source)if(ids.contains(id)) {
+      auto copy=system;copy.id=ids.at(id);
+      for(auto &ref:copy.colliders)if(ids.contains(ref))ref=ids.at(ref);
+      destination.emplace(copy.id,copy);
+    }
+  };
+  copy_liquids(d.liquids,original.liquids);copy_liquids(s.liquid_overrides,state.liquid_overrides);
   d.operations.push_back({{"op","copy_nodes"},{"nodes",roots},{"children",children},{"prefix",prefix}});daz::apply_graft_masks(d.loaded);release_load_data(d);d.loaded.scene.validate();++s.revision;return copies;
 }
 }

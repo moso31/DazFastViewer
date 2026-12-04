@@ -132,6 +132,7 @@ set_tests_properties(prop_split_dialog prop_split_dialog_native PROPERTIES ENVIR
 set_tests_properties(prop_split_dialog prop_split_dialog_native PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM_PLUGIN_PATH=${DFV_QT_ROOT}/plugins/platforms")
 target_sources(DazFastViewer PRIVATE "${DFV_ROOT}/src/city/panel.cpp")
 target_sources(DazFastViewer PRIVATE "${DFV_ROOT}/src/water/panel.cpp")
+target_sources(DazFastViewer PRIVATE "${DFV_ROOT}/src/bench/liquid_render.cpp" "${DFV_ROOT}/src/bench/liquid_cases.cpp")
 target_sources(DazFastViewer PRIVATE "${DFV_ROOT}/src/cloud/panel.cpp")
 add_executable(CloudPanelTest "${DFV_ROOT}/tests/cloud_panel.cpp" "${DFV_ROOT}/src/cloud/panel.cpp")
 target_link_libraries(CloudPanelTest PRIVATE dfv_content Qt6::Test)

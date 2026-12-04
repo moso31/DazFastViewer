@@ -58,6 +58,7 @@
     restoring_history_=true;
     if(powerpose_)powerpose_->cancel();if(renderer_)renderer_->cancel_edit();parameters_->bind(nullptr,nullptr);
     document_=std::move(next);snapshot_=std::move(snapshot);history_document_=state.document;history_runtime_document_=document_.get();
+    if(scene_identity_!=state.scene_id)liquid_sessions_.clear();
     scene_identity_=state.scene_id;scene_serial_=std::max(scene_serial_,scene_identity_);
     pending_parameters_=state.pending;extension_file_=state.save_file;{QSignalBlocker block(manual_morph_);manual_morph_->setChecked(state.manual);}apply_parameters_->setEnabled(!pending_parameters_.empty());
     pose_pins_=snapshot_.pose_pins;pins_generation_=document_->generation;renderer_->pose_pins(pose_pins_);

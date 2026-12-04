@@ -37,6 +37,9 @@
 #include "city/document.h"
 #include "water/document.h"
 #include "water/panel.h"
+#include "liquid/panel.h"
+#include "liquid/session.h"
+#include "bench/liquid_render.h"
 #include "cloud/document.h"
 #include "cloud/panel.h"
 #include "render_ir/default_options.h"
@@ -129,6 +132,8 @@ class Editor final:public EditorWindow {
   #include "editor/render_profile.inl"
   #include "city/editor_ui.inl"
   #include "water/editor_ui.inl"
+  #include "liquid/editor_ui.inl"
+  #include "liquid/editor_test.inl"
   #include "cloud/editor_ui.inl"
   #include "cloud/editor_test.inl"
   #include "water/editor_test.inl"
@@ -715,6 +720,7 @@ class Editor final:public EditorWindow {
   }
   void clear_scene() {
     if(loading_) return;
+    liquid_sessions_.clear();
     auto edit=history_edit(QStringLiteral("新建空场景"));
     scene_identity_=++scene_serial_;
     extension_file_.clear();pose_pins_.clear();renderer_->pose_pins({});
@@ -1111,6 +1117,7 @@ class Editor final:public EditorWindow {
     };
     binding->edit=[this,binding](const std::string &key,const runtime::ParameterSettings &value,const std::function<void()> &apply){
       if(loading_||!document_)return;auto edit=history_edit(QStringLiteral("修改参数范围与精度"));snapshot_.parameter_settings[binding->owner][key]=value;apply();
+      if(key.starts_with("liquid/"))refresh_liquid_settings(binding->owner);
     };
     binding->bind(owner);
   }
@@ -1121,10 +1128,11 @@ class Editor final:public EditorWindow {
     selected_=index;selected_joint_=joint;selected_light_=light;light_power_row_->setVisible(light>=0);
     std::string settings_owner;
     if(document_){if(light>=0)settings_owner=snapshot_.lights.at(size_t(light)).id;else if(index>=0)settings_owner=document_->catalog.targets.at(size_t(index)).id;else if(index==-2)settings_owner="@environment";else if(index==-3)settings_owner="@tonemapper";else if(auto *item=active_selection(hierarchy_))settings_owner=item->data(0,Qt::UserRole+3).toString().toStdString();}
-    for(auto *p:std::initializer_list<QWidget *>{parameters_,cloud_panel_,water_panel_,ground_panel_,physics_panel_,extension_panel_,light_power_row_})bind_widget_settings(p,settings_owner);
-    bind_water();bind_cloud();
-    parameters_->setVisible(!selected_water()&&!selected_cloud());
-    for(auto *control:std::initializer_list<QWidget *>{refresh_parameters_,retry_parameters_,manual_morph_,apply_parameters_})if(control)control->setVisible(!selected_water()&&!selected_cloud());
+    for(auto *p:std::initializer_list<QWidget *>{parameters_,cloud_panel_,water_panel_,liquid_panel_,ground_panel_,physics_panel_,extension_panel_,light_power_row_})bind_widget_settings(p,settings_owner);
+    bind_water();bind_cloud();bind_liquid();
+    const bool show_morphs=!selected_water()&&!selected_cloud()&&!selected_liquid();
+    parameters_->setVisible(show_morphs);
+    for(auto *control:std::initializer_list<QWidget *>{refresh_parameters_,retry_parameters_,manual_morph_,apply_parameters_})if(control)control->setVisible(show_morphs);
     if(materials_){auto *item=active_selection(hierarchy_);const auto selection=tree_deletion_selection(hierarchy_);materials_->bind(document_,&snapshot_,index,index==-4&&item?item->data(0,Qt::UserRole+3).toString().toStdString():std::string{},selection.targets,selection.nodes);}
     bind_extension();bind_physics();bind_geograft();
     if(garment_panel_) {
@@ -1166,7 +1174,7 @@ class Editor final:public EditorWindow {
     if(!selected_group_.empty()){bind_group();return;}
     if(index<0 || !document_) {auto *item=active_selection(hierarchy_);selection_->setText(index<=-4&&item?item->text(0):QStringLiteral("请先选择场景对象"));parameters_->bind(nullptr,nullptr);for(auto *spin:transform_) spin->setEnabled(false);return;}
     const auto &target=document_->catalog.targets[size_t(index)];selection_->setText(text(target.label));
-    if(selected_water()||selected_cloud()){parameters_->bind(nullptr,nullptr);return;}
+    if(selected_water()||selected_cloud()||selected_liquid()){parameters_->bind(nullptr,nullptr);return;}
     const auto &values=snapshot_.values[size_t(index)];
     const auto &t=values.transform;
     const float data[]={t.translation_cm.x,t.translation_cm.y,t.translation_cm.z,t.rotation_degrees.x,t.rotation_degrees.y,t.rotation_degrees.z,t.scale.x*100,t.scale.y*100,t.scale.z*100};
@@ -1691,6 +1699,7 @@ class Editor final:public EditorWindow {
     if(saving_extension_)return;
     city_tick();
     water_tick();
+    liquid_tick();
     cloud_tick();
     update_history_actions();
     if(recovery_)recovery_error_=recovery_->error();
@@ -1708,6 +1717,7 @@ class Editor final:public EditorWindow {
     if(history_test_){history_test_tick(state);return;}
     if(preset_test_){preset_test_tick(state);return;}
     if(city_test_){city_test_tick(state);return;}
+    if(liquid_test_){liquid_test_tick(state);return;}
     if(water_test_){water_test_tick(state);return;}
     if(cloud_test_){cloud_test_tick(state);return;}
     if(!render_plan_.empty()) {render_profile_tick(state);return;}
@@ -2236,6 +2246,9 @@ public:
     auto *morph_body=new QWidget;auto *morph_layout=new QVBoxLayout(morph_body);morph_layout->setContentsMargins(0,0,0,0);properties->addWidget(morph_body);
     parameters_=new ParameterPanel;parameters_->shared_scroll(property_scroll);parameters_->changed=[this](size_t index,double value) {set_morph(index,value);};morph_layout->addWidget(parameters_);
     water_panel_=new water::Panel;morph_layout->addWidget(water_panel_);
+    liquid_panel_=new liquid::Panel;morph_layout->addWidget(liquid_panel_);
+    liquid_panel_->changed=[this](const liquid::System &s){edit_liquid(s);};
+    liquid_panel_->run=[this](bool reset){if(auto *s=selected_liquid())run_liquid(*s,reset,reset?0:s->frames);};
     cloud_panel_=new cloud::Panel;morph_layout->addWidget(cloud_panel_);cloud_panel_->refresh_candidates=[this]{bind_cloud();};cloud_panel_->changed=[this](cloud::Config config){if(const auto *v=selected_cloud())generate_cloud(std::move(config),v->id);};
     water_panel_->refresh_candidates=[this]{bind_water();};
     water_panel_->changed=[this](water::Config config,bool recalculate){if(const auto *w=selected_water())generate_water(std::move(config),w->id,recalculate);};water_panel_->cancel=[this]{loader_.request_stop();};
@@ -2256,6 +2269,7 @@ public:
     connect(apply_parameters_,&QPushButton::clicked,this,[this]{if(history_)history_->finish_gesture();apply_parameters();});connect(manual_morph_,&QCheckBox::toggled,this,[this](bool manual){if(history_)history_->finish_gesture();if(!manual&&!pending_parameters_.empty()){QSignalBlocker block(manual_morph_);manual_morph_->setChecked(true);auto edit=history_edit(QStringLiteral("关闭手动模式并应用参数"));manual_morph_->setChecked(false);apply_parameters();}checkpoint();});
     auto *property_dock=dock(QStringLiteral("对象属性与 Morph"),property_scroll,Qt::RightDockWidgetArea);splitDockWidget(viewport_dock,property_dock,Qt::Horizontal);
     materials_=new MaterialPanel;materials_->changed=[this]{if(!loading_&&renderer_)send();};materials_->interaction_changed=[this](bool active){history_interaction(active,quintptr(materials_));};
+    materials_->liquid_properties=[this](const auto &id){return liquid_material_widget(id);};
     materials_->edit_requested=[this](const QString &name,const std::function<void()> &change){if(loading_)return;auto edit=history_edit(name);change();};
     materials_->preset_requested=[this](const auto &file,const auto &surfaces){apply_surface_material_file(file,surfaces);};
     materials_->paste_requested=[this](const auto &copy,const auto &surfaces){
@@ -2339,6 +2353,7 @@ public:
     auto *create_environment=create->addAction(QStringLiteral("环境设置"));create_environment->setObjectName("CreateEnvironment");connect(create_environment,&QAction::triggered,this,[this]{create_options(true);});
     auto *create_tone=create->addAction(QStringLiteral("色调设置"));create_tone->setObjectName("CreateTonemapper");connect(create_tone,&QAction::triggered,this,[this]{create_options(false);});
     auto *create_water=create->addAction(QStringLiteral("水体"));create_water->setObjectName("CreateWater");connect(create_water,&QAction::triggered,this,[this]{generate_water({}, {},false);});
+    auto *create_liquid_action=create->addAction(QStringLiteral("液体球"));create_liquid_action->setObjectName("CreateLiquid");connect(create_liquid_action,&QAction::triggered,this,[this]{create_liquid();});
     auto *create_cloud=create->addAction(QStringLiteral("体积云"));create_cloud->setObjectName("CreateCloud");connect(create_cloud,&QAction::triggered,this,[this]{generate_cloud({});});
     install_city_ui(create);
     connect(create->addAction(QStringLiteral("面光源")),&QAction::triggered,this,[this] {add_light();});
@@ -2428,7 +2443,7 @@ public:
     QMainWindow::closeEvent(event);
   }
 
-  ~Editor() override {closing_=true;loader_.request_stop();if(loader_.joinable()) loader_.join();if(history_input_){delete history_input_;history_input_=nullptr;}if(history_)history_->finish_gesture();auto final_state=recovery_?std::optional<EditState>(capture_edit()):std::nullopt;renderer_.reset();if(recovery_&&final_state){recovery_->checkpoint(std::move(*final_state),roots_,true);recovery_->flush();}}
+  ~Editor() override {closing_=true;liquid_sessions_.clear();loader_.request_stop();if(loader_.joinable()) loader_.join();if(history_input_){delete history_input_;history_input_=nullptr;}if(history_)history_->finish_gesture();auto final_state=recovery_?std::optional<EditState>(capture_edit()):std::nullopt;renderer_.reset();if(recovery_&&final_state){recovery_->checkpoint(std::move(*final_state),roots_,true);recovery_->flush();}}
   void options_test() {options_test_=self_test_=true;}
   void navigation_test() {navigation_test_=self_test_=true;}
   void interaction_test() {interaction_test_=self_test_=true;for(auto *timer:findChildren<QTimer *>()) if(timer->interval()==50) timer->setInterval(16);}
@@ -2446,6 +2461,7 @@ public:
   void feedback_test(){feedback_test_=true;self_test_=true;}
   void city_test(){city_test_=self_test_=true;}
   void water_test(){water_test_=self_test_=true;}
+  void liquid_test(){liquid_test_=self_test_=true;}
   void cloud_test(){cloud_test_=self_test_=true;}
   void water_scene_test(){water_scene_test_=water_test_=self_test_=true;}
   void empty_scene(){clear_scene();if(history_){history_->clear();history_->mark_saved();}checkpoint();}
@@ -2530,6 +2546,8 @@ public:
           document_=document;opened_scene_=true;loading_=false;open_->setEnabled(true);project_action_->setEnabled(true);snapshot_=loaded_snapshot;snapshot_.values.clear();snapshot_.poses.clear();snapshot_.options=(preserve||previous_document)?previous.options:loaded_snapshot.options;if(preserve||previous_document){for(const auto &entry:previous.subdivision_levels){snapshot_.subdivision_levels[entry.first]=entry.second;}}snapshot_.generation=document->generation;snapshot_.revision=1;
           if(!previous_document)extension_file_=sidecar;
           if(preserve||previous_document){for(const auto &entry:previous.city_views)snapshot_.city_views[entry.first]=entry.second;}
+          if(!previous_document)liquid_sessions_.clear();
+          if(preserve||previous_document)for(const auto &entry:previous.liquid_overrides)if(document_->liquids.contains(entry.first))snapshot_.liquid_overrides[entry.first]=entry.second;
           if(preserve||previous_document)for(const auto &w:previous.water_overrides)if(water::find(document_->waters,w->id))snapshot_.water_overrides.push_back(w);
           if(preserve||previous_document)for(const auto &v:previous.cloud_overrides)if(cloud::find(document_->clouds,v->id))snapshot_.cloud_overrides.push_back(v);
           if(preserve||previous_document){for(const auto &[id,patch]:previous.material_overrides)snapshot_.material_overrides[id]=patch;prune_material_overrides(document_->loaded.scene,snapshot_.material_overrides);}
@@ -2639,6 +2657,8 @@ int main(int argc,char **argv) {
   parser.addOption({"collective-ground-test",QStringLiteral("验证指定 Group 和多选模型整体 Ctrl+D 与撤销重做"),"label"});
   parser.addOption({"ground-test",QStringLiteral("副屏验证普通对象与 Instance 的 Ctrl+D 地面对齐")});
   parser.addOption({"physics-ui-test",QStringLiteral("验证物理属性公共滚动、收起布局和模型筛选")});
+  parser.addOption({"liquid-acceptance",QStringLiteral("同时实测并渲染水球、直筒杯和指定 Genesis 8 角色的前臂"),"actor.duf"});
+  parser.addOption({"liquid-ui-test",QStringLiteral("验证液体菜单、可变拓扑、材质编辑与连续模拟")});
   parser.addOption({"empty-test",QStringLiteral("验证默认空场景及移动缩放后的视口刷新")});
   parser.addOption({"extension-test",QStringLiteral("副屏验证生长、重量、密度、折叠与 DUFEX 保存重开")});
   parser.addOption({"weight-module-test",QStringLiteral("验证指定节点的角色生长／道具密度模块分配"),"label"});
@@ -2683,13 +2703,15 @@ int main(int argc,char **argv) {
     }
     auto project=ProjectSettings::load(project_file);
     project.content_roots=ProjectSettings::normalize(parser.values("content-root")+project.content_roots);
-    Editor editor(output,std::move(project),parser.isSet("self-test")||parser.isSet("extension-test")||parser.isSet("weight-module-test")||parser.isSet("cloud-test")||parser.isSet("water-test")||parser.isSet("water-scene-test")||parser.isSet("city-test")||parser.isSet("physics-ui-test")||parser.isSet("render-profile")||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||parser.isSet("rebuild-test")||parser.isSet("wear-test")||parser.isSet("reload-test")||parser.isSet("lifecycle-test")||parser.isSet("scene-reopen-test")||parser.isSet("lazy-test")||parser.isSet("interaction-test"),parser.isSet("reload-test")?file_path(parser.value("reload-test")):std::filesystem::path{},
+    if(parser.isSet("liquid-acceptance")){std::vector<std::filesystem::path> roots;for(const auto &r:project.content_roots)roots.push_back(file_path(r));return dfv::liquid::bench::render_batch(output,file_path(parser.value("liquid-acceptance")),roots);}
+    Editor editor(output,std::move(project),parser.isSet("self-test")||parser.isSet("liquid-ui-test")||parser.isSet("extension-test")||parser.isSet("weight-module-test")||parser.isSet("cloud-test")||parser.isSet("water-test")||parser.isSet("water-scene-test")||parser.isSet("city-test")||parser.isSet("physics-ui-test")||parser.isSet("render-profile")||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||parser.isSet("rebuild-test")||parser.isSet("wear-test")||parser.isSet("reload-test")||parser.isSet("lifecycle-test")||parser.isSet("scene-reopen-test")||parser.isSet("lazy-test")||parser.isSet("interaction-test"),parser.isSet("reload-test")?file_path(parser.value("reload-test")):std::filesystem::path{},
       parser.isSet("pose-test")?file_path(parser.value("pose-test")):parser.isSet("pose")?file_path(parser.value("pose")):std::filesystem::path{},parser.isSet("pose-test"),parser.isSet("formula-test"),sampling);
     editor.test_parameters(parser.values("test-parameter"));
     if(parser.isSet("history-test"))editor.history_test();
     if(parser.isSet("preset-test"))editor.preset_test();
     if(parser.isSet("city-test"))editor.city_test();
     if(parser.isSet("water-test"))editor.water_test();
+    if(parser.isSet("liquid-ui-test"))editor.liquid_test();
     if(parser.isSet("cloud-test"))editor.cloud_test();
     if(parser.isSet("water-scene-test"))editor.water_scene_test();
     if(parser.isSet("edit-regression-test")) editor.edit_regression_test();

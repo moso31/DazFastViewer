@@ -10,6 +10,8 @@
 #include "bench/telemetry.h"
 #include "city/runtime.h"
 #include "water/document.h"
+#include "liquid/document.h"
+#include <deque>
 #include <memory>
 #include <thread>
 #include <future>
@@ -128,6 +130,9 @@ class Renderer {
   std::unique_ptr<CaptureRequest> capture_;
   struct WaterRequest {uint64_t generation,revision;water::Water water;std::promise<water::Inputs> result;};
   std::unique_ptr<WaterRequest> water_request_;
+  struct LiquidRequest {uint64_t generation,revision;liquid::System system;std::promise<liquid::Inputs> result;};
+  std::deque<LiquidRequest> liquid_requests_;
+  std::map<std::string,std::shared_ptr<const ir::Mesh>> liquid_frames_;
   void capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera);
   RenderQuality requested_render_quality_;
   runtime::PhysicsOptions physics_options_;
@@ -185,6 +190,8 @@ public:
   std::future<ViewportCapture> capture(uint64_t generation,uint64_t revision);
   void cancel_capture();
   std::future<water::Inputs> water_inputs(uint64_t generation,uint64_t revision,const water::Water &);
+  std::future<liquid::Inputs> liquid_inputs(uint64_t generation,uint64_t revision,const liquid::System &);
+  void liquid_frame(uint64_t generation,const std::string &id,std::shared_ptr<const ir::Mesh> mesh);
   void orbit(float x,float y);
   void keyboard(int key,bool pressed);
   void frame(const ir::Bounds &bounds);

@@ -243,6 +243,7 @@ void MaterialPanel::rebuild_properties(){
   auto *body=new QWidget;auto *layout=new QVBoxLayout(body);layout->setContentsMargins(6,6,6,6);layout->setSpacing(5);properties_->setWidget(body);status_->clear();
   const auto selected=surfaces();if(!document_||!snapshot_||selected.empty()){heading_->setText(QStringLiteral("选择左侧子材质查看参数"));layout->addStretch();return;}
   const auto &scene=document_->loaded.scene;const auto first=selected.front();const auto &instance=scene.instances.at(first.instance);
+  if(selected.size()==1&&liquid_properties)if(auto *physics=liquid_properties(instance.id))layout->addWidget(physics);
   heading_->setText(selected.size()==1?QStringLiteral("表面：%1").arg(text(scene.meshes.at(instance.mesh).material_slots.at(first.slot))):QStringLiteral("已选 %1 个表面 · 不同数值标记为“多值”").arg(selected.size()));
   // 实例共享材质时只读取一次。纹理表最多复制一次且仅发生在有覆盖时，
   // 避免“大量表面 × 全场纹理表”的内存和主线程开销。

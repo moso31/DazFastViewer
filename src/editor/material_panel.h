@@ -57,6 +57,7 @@ public:
   explicit MaterialPanel(QWidget *parent=nullptr);
   void render_quality(RenderQuality quality);
   std::function<void()> changed;
+  std::function<QWidget *(const std::string &)> liquid_properties;
   std::function<void(const QString &,const std::function<void()> &)> edit_requested;
   std::function<void(bool)> interaction_changed;
   std::function<void(const std::vector<MaterialSurface> &)> hovered;
