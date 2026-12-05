@@ -1,9 +1,10 @@
 #include "runtime/hd_nipple_physics.h"
-#include "liquid/math.h"
+#include "liquid/lattice.h"
 #include <algorithm>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <unordered_map>
 
 namespace dfv::runtime {
 namespace {
@@ -54,43 +55,65 @@ HdGraftTopology::HdGraftTopology(const ir::Mesh &mesh){
   for(size_t i=0;i<n;++i)if(pinned[i])attached[root(uint32_t(i))]=true;
   for(const auto &[ends,edge]:edges)if(edge.faces!=2&&(edge.faces!=1||!pinned[ends.first]||!pinned[ends.second]))can_enclose[root(ends.first)]=false;
   std::map<uint32_t,size_t> volume_index;
-  std::vector<uint32_t> outer;
   for(uint32_t v=0;v<n;++v){
     const auto r=root(v);if(!attached[r]||adjacent_faces[v].empty())continue;
-    outer.push_back(v);
+    surface_vertices_.push_back(v);
     if(can_enclose[r]){
       auto [it,inserted]=volume_index.try_emplace(r,volumes_.size());if(inserted)volumes_.emplace_back();
       volumes_[it->second].vertices.push_back(v);
     }
   }
-  if(outer.empty())throw std::runtime_error("附件接缝未连接到表面");
+  if(surface_vertices_.empty())throw std::runtime_error("附件接缝未连接到表面");
   for(auto f:faces_)if(auto it=volume_index.find(root(f[0]));it!=volume_index.end())volumes_[it->second].faces.push_back(f);
 
   // 产品的两个 Inner 网格与皮肤没有共边。将每个内层粒子连接到最近皮肤面上的三个粒子，提供厚度与剪切支撑。
   for(uint32_t v=0;v<n;++v)if(!attached[root(v)]){
-    double nearest=std::numeric_limits<double>::infinity();uint32_t vertex=outer.front();
-    for(auto w:outer){const auto d=points[w]-points[v];const double dist=dot(d,d);if(dist<nearest){nearest=dist;vertex=w;}}
+    double nearest=std::numeric_limits<double>::infinity();uint32_t vertex=surface_vertices_.front();
+    for(auto w:surface_vertices_){const auto d=points[w]-points[v];const double dist=dot(d,d);if(dist<nearest){nearest=dist;vertex=w;}}
     double best=std::numeric_limits<double>::infinity();auto face=adjacent_faces[vertex].front();
     for(auto f:adjacent_faces[vertex]){
       const auto [a,b,c]=faces_[f];const auto d=(points[a]+points[b]+points[c])*(1./3)-points[v];
       const double dist=dot(d,d);if(dist<best){best=dist;face=f;}
     }
     for(auto w:faces_[face])links_.push_back({v,w,.48f});
+    if(auto it=volume_index.find(root(vertex));it!=volume_index.end())volumes_[it->second].vertices.push_back(v);
   }
 
   ir::Bounds bounds;for(auto p:points)bounds.add(p);const double span=std::max(1e-6,double(bounds.extent()));
   const double depth=std::max(1e-6,double(bounds.maximum.y-bounds.minimum.y));
-  mobility_.resize(n);support_vertex_.resize(n);support_length2_.resize(n);
-  for(size_t v=0;v<n;++v)if(!pinned[v]){
+  const auto center=bounds.center();
+  mobility_.resize(n);left_fraction_.resize(n);
+  for(size_t v=0;v<n;++v){
+    left_fraction_[v]=float(smooth(.5+(points[v].x-center.x)/(.12*span)));
+    if(pinned[v])continue;
     double d2=std::numeric_limits<double>::infinity();
     for(auto pair:mesh.graft_vertex_pairs){
-      const auto d=points[v]-points[pair[0]];const double distance=dot(d,d);
-      if(distance<d2){d2=distance;support_vertex_[v]=pair[0];}
+      const auto d=points[v]-points[pair[0]];
+      d2=std::min(d2,dot(d,d));
     }
-    support_length2_[v]=d2+.015*.015*span*span;
     // DAZ 附件静止坐标的前方为 -Y。胸壁附近支撑较强，凸出的乳房组织自由度逐渐增加。
     const double anterior=smooth(((bounds.maximum.y-points[v].y)/depth-.20)/.73);
     mobility_[v]=float(std::max(.001,smooth(std::sqrt(d2)/(.23*span))*(.09+.91*anterior)));
+  }
+  for(auto [a,b,c]:faces_)if(attached[root(a)]){
+    const double area=length(cross(points[b]-points[a],points[c]-points[a]))*.5;
+    const double left=(left_fraction_[a]+left_fraction_[b]+left_fraction_[c])/3.;
+    reference_area_[0]+=area*left;reference_area_[1]+=area*(1-left);
+  }
+  // 体积压力作用在组织尺度。插值权重固定在参考形状，角色转身或皮肤接触时不会切换压力格点。
+  for(auto &part:volumes_){
+    std::unordered_map<Cell,uint32_t,CellHash> nodes;
+    for(auto v:part.vertices){
+      const auto p=(points[v]-center)*(10/span);
+      const auto base=cell_at(p);const auto frac=p-position(base,1);
+      auto &sample=part.samples.emplace_back();sample.vertex=v;
+      for(size_t k=0;k<std::size(corners);++k){
+        const auto c=corners[k];
+        sample.nodes[k]=nodes.try_emplace(base+c,uint32_t(nodes.size())).first->second;
+        sample.weights[k]=(c.x?frac.x:1-frac.x)*(c.y?frac.y:1-frac.y)*(c.z?frac.z:1-frac.z);
+      }
+    }
+    part.node_count=nodes.size();
   }
 }
 
@@ -114,19 +137,27 @@ HdGraftSimulation::HdGraftSimulation(std::shared_ptr<const HdGraftTopology> topo
     position_[i]=world.point(posed[i])-origin;
     rest_[i]=position_[i]-vector(frame,offset(displayed,i)-offset(base,i));bounds.add(rest_[i]);
   }
+  std::vector<double> mass(n);
   for(auto [a,b,c]:topology_->faces_){
     const auto area=length(cross(rest_[b]-rest_[a],rest_[c]-rest_[a]))/6.;
-    for(auto v:{a,b,c})inverse_mass_[v]+=area;
+    for(auto v:{a,b,c})mass[v]+=area;
   }
-  const auto mean=std::accumulate(inverse_mass_.begin(),inverse_mass_.end(),0.)/n;
+  const auto mean=std::accumulate(mass.begin(),mass.end(),0.)/n;
   const double omega=2*pi*settings.frequency_hz,span=std::max(1e-6,double(bounds.extent()));
+  // 由各侧整片皮肤的面积变化估计组织跨度平方，胸骨附近连续过渡。局部雕刻随同一片组织下坠。
+  std::array<double,2> posed_area{};
+  for(auto v:topology_->surface_vertices_){
+    const double left=topology_->left_fraction_[v];
+    posed_area[0]+=mass[v]*left;posed_area[1]+=mass[v]*(1-left);
+  }
+  std::array<double,2> area_scale;
+  for(size_t side=0;side<2;++side)area_scale[side]=(posed_area[side]+1e-16)/(topology_->reference_area_[side]+1e-16);
   for(size_t i=0;i<n;++i){
     const double mobility=topology_->mobility_[i];
-    if(!mobility){inverse_mass_[i]=0;continue;}
-    // 当前 Morph、角色缩放和姿势改变了支撑跨度。同材质的较厚组织单位面积质量更大，自振频率随跨度减小。
-    const auto reach=rest_[i]-rest_[topology_->support_vertex_[i]];
-    const double scale2=(dot(reach,reach)+.015*.015*span*span)/topology_->support_length2_[i];
-    inverse_mass_[i]=1/(std::max({inverse_mass_[i],.05*mean,1e-12})*std::sqrt(scale2));
+    const double scale2=std::lerp(area_scale[1],area_scale[0],double(topology_->left_fraction_[i]));
+    mass[i]=std::max({mass[i],.05*mean,1e-12})*std::sqrt(scale2);
+    if(!mobility)continue;
+    inverse_mass_[i]=1/mass[i];
     frequency_squared_[i]=omega*omega/(mobility*scale2);travel_squared_[i]=.24*.24*span*span*mobility;
     if(!std::isfinite(frequency_squared_[i])||!std::isfinite(damping_*std::sqrt(frequency_squared_[i])))throw std::runtime_error("附件弹性参数超出数值范围");
   }
@@ -134,7 +165,12 @@ HdGraftSimulation::HdGraftSimulation(std::shared_ptr<const HdGraftTopology> topo
     const double sum=inverse_mass_[a]+inverse_mass_[b],len=length(rest_[a]-rest_[b]);if(!sum||len<1e-8)continue;
     links_.push_back({a,b,float(len),float(s*inverse_mass_[a]/sum),float(s*inverse_mass_[b]/sum)});
   }
-  for(const auto &part:topology_->volumes_)rest_volume_.push_back(volume6(part.faces,rest_));
+  for(const auto &part:topology_->volumes_){
+    auto &state=volume_state_.emplace_back();state.rest_volume=volume6(part.faces,rest_);state.nodes.resize(part.node_count);
+    for(const auto &sample:part.samples)for(size_t k=0;k<sample.nodes.size();++k)
+      state.nodes[sample.nodes[k]].inverse_mass+=sample.weights[k]*mass[sample.vertex];
+    for(auto &node:state.nodes)if(node.inverse_mass>0)node.inverse_mass=1/node.inverse_mass;
+  }
   build_bending_rings(span);
   if(gravity_==0&&base==displayed)quiet_frames_=8;
 }
@@ -188,17 +224,53 @@ void HdGraftSimulation::preserve_curvature(){
   }
 }
 
-void HdGraftSimulation::preserve_volume(size_t index){
-  const auto &component=topology_->volumes_[index];double volume=0,denominator=0;
+void HdGraftSimulation::project_tissue(size_t index){
+  const auto &component=topology_->volumes_[index];
+  auto &state=volume_state_[index];
+  auto clear_nodes=[&]{for(auto &node:state.nodes)node.value={};};
+  auto distribute=[&](const auto &sample,ir::Vec3 field){
+    for(size_t k=0;k<sample.nodes.size();++k){
+      auto &value=state.nodes[sample.nodes[k]].value;
+      value=value+field*sample.weights[k];
+    }
+  };
+  auto interpolate=[&](const auto &sample){
+    ir::Vec3 field{};
+    for(size_t k=0;k<sample.nodes.size();++k)field=field+state.nodes[sample.nodes[k]].value*sample.weights[k];
+    return field;
+  };
+  // 内外层共同承担剪切。阻尼抑制相邻粒子的相对运动，共同下坠的速度和原始雕刻都得以保留。
+  constexpr double shear=.35;
+  const double viscosity=(1-shear)*std::min(1.,damping_);
+  clear_nodes();
+  for(const auto &sample:component.samples){
+    const auto v=sample.vertex;
+    if(!inverse_mass_[v])continue;
+    gradient_[v]=(position_[v]-rest_[v])*shear+(position_[v]-previous_[v])*viscosity;
+    distribute(sample,gradient_[v]*(1/inverse_mass_[v]));
+  }
+  for(auto &node:state.nodes)node.value=node.value*node.inverse_mass;
+  for(const auto &sample:component.samples){
+    const auto v=sample.vertex;
+    if(inverse_mass_[v])position_[v]=position_[v]+(interpolate(sample)-gradient_[v]);
+  }
+  double volume=0,denominator=0;
   for(auto v:component.vertices)gradient_[v]={};
   for(auto [a,b,c]:component.faces){
     const auto bc=cross(position_[b],position_[c]);volume+=dot(position_[a],bc);
     gradient_[a]=gradient_[a]+bc;gradient_[b]=gradient_[b]+cross(position_[c],position_[a]);gradient_[c]=gradient_[c]+cross(position_[a],position_[b]);
   }
-  for(auto v:component.vertices)denominator+=inverse_mass_[v]*dot(gradient_[v],gradient_[v]);
+  // 同一组权重把真实表面的体积梯度汇集到组织格点，再把压力位移分回皮肤，保留乳头与乳晕的局部曲率。
+  clear_nodes();
+  for(const auto &sample:component.samples)distribute(sample,gradient_[sample.vertex]*topology_->mobility_[sample.vertex]);
+  for(const auto &node:state.nodes)denominator+=node.inverse_mass*dot(node.value,node.value);
   if(denominator<1e-18)return;
-  const double lambda=(rest_volume_[index]-volume)/denominator;
-  for(auto v:component.vertices)position_[v]=position_[v]+gradient_[v]*(inverse_mass_[v]*lambda);
+  const double lambda=(state.rest_volume-volume)/denominator;
+  for(auto &node:state.nodes)node.value=node.value*(node.inverse_mass*lambda);
+  for(const auto &sample:component.samples){
+    const auto v=sample.vertex;
+    if(inverse_mass_[v])position_[v]=position_[v]+interpolate(sample)*topology_->mobility_[v];
+  }
 }
 
 bool HdGraftSimulation::advance(){
@@ -222,7 +294,7 @@ bool HdGraftSimulation::advance(){
     for(const auto &l:links_)project(l);
     for(auto l=links_.rbegin();l!=links_.rend();++l)project(*l);
     preserve_curvature();
-    for(size_t i=0;i<rest_volume_.size();++i)preserve_volume(i);
+    for(size_t i=0;i<volume_state_.size();++i)project_tissue(i);
     for(size_t i=0;i<position_.size();++i){
       // 只约束可动组织。若原始姿势已经埋入地面，阻止进一步穿入，同时尊重角色固定的胸壁。
       if(ground_&&inverse_mass_[i])position_[i].z=std::max(position_[i].z,std::min(float(*ground_),rest_[i].z));

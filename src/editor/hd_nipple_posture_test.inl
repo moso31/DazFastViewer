@@ -164,6 +164,8 @@
       const auto t=hd_test_tip_vertices_[s];
       out[s?"right":"left"]={{"body_drop_mm",dz},{"anterior_mm",forward},{"leftward_mm",side},
         {"outward_mm",s?-side:side},{"cranial_mm",head},{"tip_drop_mm",1000.*(world.point(before[t]).z-world.point(after[t]).z)}};
+      const bool contour_ok=record_hd_contour(s,before,after,world,out[s?"right":"left"]);
+      if(!trial.supported)require(contour_ok,"悬空乳头的根部折返或中心凹入");
       require(dz>.8,"乳房主体没有沿世界重力移动");
       if(key=="supine"||key=="flat_supine")require(forward<-.6,"仰卧时胸部没有向胸壁回落");
       if(key=="flat_supine")require((s?-side:side)>.15,"水平仰卧时胸部主体没有向两侧展开");
