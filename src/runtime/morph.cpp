@@ -57,6 +57,11 @@ MorphRuntime::MorphRuntime(ir::Scene &scene,const std::vector<Target> &targets):
     for(size_t m=0;m<target.morphs.size();++m) if(target.morphs[m].unsupported.empty()||target.morphs[m].evaluable) set_morph(index,m,target.morphs[m].initial);
   }
 }
+bool MorphRuntime::set_hd_graft_shape(size_t target,const HdGraftShape &shape) {
+  auto &previous=values_.at(target).hd_graft_shape;if(previous==shape)return false;
+  validate_hd_graft_shape(shape,scene_.meshes.at(scene_.instances.at(targets_[target].instance).mesh));
+  previous=shape;dirty_meshes_.insert(target);return true;
+}
 bool MorphRuntime::set_morph(size_t target,size_t index,float value,bool enforce_limits) {
   const auto &m=targets_.at(target).morphs.at(index);auto &current=values_.at(target).morphs.at(index);
   if(!m.unsupported.empty()&&!m.evaluable) throw std::runtime_error(m.unsupported);
@@ -257,6 +262,9 @@ ir::Delta MorphRuntime::evaluate(const std::vector<bool> &required) {
       }
     }
     for(size_t v=0;v<follow_offsets_[target].size();++v) {const auto d=follow_offsets_[target][v];positions[v].x+=d.x;positions[v].y+=d.y;positions[v].z+=d.z;}
+    if(const auto &offsets=values_[target].hd_graft_shape.offsets){
+      for(size_t v=0;v<positions.size();++v){const auto d=(*offsets)[v];positions[v].x+=d.x;positions[v].y+=d.y;positions[v].z+=d.z;}
+    }
     const auto mesh=scene_.instances.at(targets_[target].instance).mesh;
     for(auto p:positions) finite(p);
     scene_.meshes[mesh].positions=positions;delta.meshes.push_back({mesh,std::move(positions)});++stats_.morph_evaluations;

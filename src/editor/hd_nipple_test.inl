@@ -1,24 +1,108 @@
   bool hd_physics_test_=false;
   int hd_test_host_=-1,hd_test_graft_=-1,hd_test_other_=-1;
   std::vector<uint64_t> hd_test_meshes_;
-  std::vector<std::vector<runtime::JointPose>> hd_test_raw_,hd_test_input_,hd_test_adopted_;
-  std::array<ir::Vec3,2> hd_test_tips_;
-  uint64_t hd_test_revision_=0,hd_test_frame_=0;
+  std::vector<uint64_t> hd_test_adopted_meshes_;
+  std::vector<std::vector<runtime::JointPose>> hd_test_raw_,hd_test_input_;
+  runtime::HdGraftShape hd_test_adopted_;
+  std::shared_ptr<const std::vector<ir::Vec3>> hd_test_surface_;
+  std::array<size_t,2> hd_test_tip_vertices_{};
+  ir::Transform hd_standing_world_;
+  runtime::Properties hd_original_host_;
+  runtime::PhysicsOptions hd_original_environment_;
+  uint64_t hd_test_revision_=0,hd_test_frame_=0,hd_test_holds_=0;
   nlohmann::json hd_test_report_;
+  #include "editor/hd_nipple_posture_test.inl"
+  void measure_hd_surface(const RenderStatus &state){
+    const auto &scene=document_->loaded.scene;const auto &instance=scene.instances[document_->catalog.targets[hd_test_graft_].instance];
+    const auto &mesh=scene.meshes[instance.mesh];const auto &before=*hd_test_surface_,&after=*state.hd_graft_surfaces.at(hd_test_graft_);
+    const auto &world=state.target_world.at(hd_test_graft_);
+    auto require=[](bool ok,const char *msg){if(!ok)throw std::runtime_error(msg);};
+    std::vector<bool> pinned(before.size());for(auto pair:mesh.graft_vertex_pairs)pinned.at(pair[0])=true;
+    std::vector<double> drop(before.size());size_t moved=0;double seam_motion=0;
+    for(size_t v=0;v<drop.size();++v){
+      const auto a=world.point(before[v]),b=world.point(after[v]);drop[v]=1000.*(a.z-b.z);
+      const double mm=1000.*std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+      if(pinned[v])seam_motion=std::max(seam_motion,mm);else moved+=mm>.01;
+    }
+    const auto free=before.size()-std::count(pinned.begin(),pinned.end(),true);
+    hd_test_report_["vertices"]=before.size();hd_test_report_["free_vertices"]=free;
+    hd_test_report_["moved_over_0.01_mm"]=moved;hd_test_report_["seam_motion_mm"]=seam_motion;
+    require(moved>.96*free&&seam_motion<.001,"整片附件未参与形变或接缝移动");
+    auto &tips=hd_test_tip_vertices_;const auto unset_depth=std::numeric_limits<float>::max();std::array<float,2> front{unset_depth,unset_depth};ir::Bounds bounds;
+    for(auto point:mesh.positions)bounds.add(point);
+    for(const auto &tri:mesh.triangles){
+      const auto &material=mesh.material_slots.at(tri.material_slot);if(!material.starts_with("HD Nipples"))continue;
+      for(auto v:tri.vertices){const int side=mesh.positions[v].x>0?0:1;if(mesh.positions[v].y<front[side]){front[side]=mesh.positions[v].y;tips[side]=v;}}
+    }
+    struct Region{double area=0,weighted=0;void add(double a,double z){area+=a;weighted+=a*z;}};
+    std::array<Region,2> breast,lower,inner;double volume_before=0,volume_after=0;
+    auto volume_term=[](ir::Vec3 a,ir::Vec3 b,ir::Vec3 c,ir::Vec3 origin){
+      const double x=a.x-origin.x,y=a.y-origin.y,z=a.z-origin.z;
+      const double u=b.x-origin.x,v=b.y-origin.y,w=b.z-origin.z;
+      const double i=c.x-origin.x,j=c.y-origin.y,k=c.z-origin.z;
+      return x*(v*k-w*j)+y*(w*i-u*k)+z*(u*j-v*i);
+    };
+    const auto origin=before[mesh.graft_vertex_pairs.front()[0]];
+    nlohmann::json profile=nlohmann::json::array();
+    const double slice=mesh.positions[tips[0]].x;
+    auto front_axis=world.value;const auto forward_length=std::hypot(front_axis[1],front_axis[5]);
+    for(const auto &tri:mesh.triangles){
+      const auto [a,b,c]=tri.vertices;const auto &material=mesh.material_slots.at(tri.material_slot);
+      const auto pa=world.point(before[a]),pb=world.point(before[b]),pc=world.point(before[c]);
+      const double ux=pb.x-pa.x,uy=pb.y-pa.y,uz=pb.z-pa.z,vx=pc.x-pa.x,vy=pc.y-pa.y,vz=pc.z-pa.z;
+      const double area=std::hypot(uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx),dz=(drop[a]+drop[b]+drop[c])/3;
+      const auto &qa=mesh.positions[a],&qb=mesh.positions[b],&qc=mesh.positions[c];const int side=qa.x+qb.x+qc.x>0?0:1;
+      if(material=="Inner"){inner[side].add(area,dz);continue;}
+      volume_before+=volume_term(before[a],before[b],before[c],origin);volume_after+=volume_term(after[a],after[b],after[c],origin);
+      const double depth=(bounds.maximum.y-(qa.y+qb.y+qc.y)/3)/(bounds.maximum.y-bounds.minimum.y);
+      if(material=="Breast"&&depth>.53){
+        breast[side].add(area,dz);if((qa.z+qb.z+qc.z)/3<mesh.positions[tips[side]].z)lower[side].add(area,dz);
+      }
+      if(side||depth<.42||forward_length<1e-6)continue;
+      nlohmann::json segment=nlohmann::json::array();
+      for(int k=0;k<3;++k){const auto v=tri.vertices[k],w=tri.vertices[(k+1)%3];const auto x=mesh.positions[v].x,y=mesh.positions[w].x;
+        if((x<slice)==(y<slice))continue;const double t=(slice-x)/(y-x);
+        auto point=[&](const auto &p){const auto start=world.point(p[v]),end=world.point(p[w]);
+          const double px=start.x+t*(end.x-start.x),py=start.y+t*(end.y-start.y);
+          return std::array{-(front_axis[1]*px+front_axis[5]*py)/forward_length*100.,(start.z+t*(end.z-start.z))*100.};};
+        segment.push_back({point(before),point(after)});
+      }
+      if(segment.size()==2)profile.push_back(std::move(segment));
+    }
+    std::ofstream(output_/"hd-graft-profile.json")<<profile.dump();
+    double forward=-std::numeric_limits<double>::infinity(),front_height=0;
+    for(const auto &segment:profile)for(const auto &end:segment){
+      const double x=end[0][0];if(x>forward){forward=x;front_height=end[0][1];}
+    }
+    double upper_reversal_mm=0;
+    for(const auto &segment:profile){
+      const auto top=segment[0][0][1]>segment[1][0][1]?0:1;
+      const auto &a=segment[top],&b=segment[1-top];
+      const double dx=b[0][0].get<double>()-a[0][0].get<double>();
+      const double dz=b[0][1].get<double>()-a[0][1].get<double>();
+      if(b[0][1].get<double>()>front_height+.4&&dx>.005&&dz<-.5*dx)
+        upper_reversal_mm=std::max(upper_reversal_mm,10*(b[1][1].get<double>()-a[1][1].get<double>()));
+    }
+    hd_test_report_["upper_profile_reversal_mm"]=upper_reversal_mm;
+    require(upper_reversal_mm<.3,"直立时原先连续向下的上胸轮廓出现局部折返");
+    for(int s=0;s<2;++s){
+      require(front[s]!=unset_depth&&breast[s].area>0&&lower[s].area>0&&inner[s].area>0,"测试附件缺少胸部主体、下缘或内层");
+      const double body=breast[s].weighted/breast[s].area,pole=lower[s].weighted/lower[s].area,inside=inner[s].weighted/inner[s].area;
+      hd_test_report_[s?"right":"left"]={{"breast_drop_mm",body},{"lower_drop_mm",pole},{"inner_drop_mm",inside},{"tip_drop_mm",drop[tips[s]]}};
+      require(body>2&&pole>2&&inside>1&&drop[tips[s]]>3,"实际乳房主体、下缘或内部组织没有随重力下坠");
+    }
+    const double change=std::abs((volume_after-volume_before)/volume_before);
+    hd_test_report_["enclosed_volume_change_percent"]=100*change;
+    require(change<.012,"带固定边界的胸部表面发生明显体积损失");
+  }
   void hd_test_tick(const RenderStatus &state){
-    if(QDateTime::currentMSecsSinceEpoch()-test_started_>360000){finish_test(false,"HD nipples 场景验证超时");return;}
+    if(QDateTime::currentMSecsSinceEpoch()-test_started_>480000){finish_test(false,"HD nipples 场景验证超时");return;}
     if(loading_||!document_||state.generation!=snapshot_.generation||!state.frames)return;
     try{
       auto require=[](bool ok,const char *message){if(!ok)throw std::runtime_error(message);};
       require(state.edit_error.empty()&&state.error.empty(),(state.edit_error+state.error).c_str());
       auto click=[&](const char *id){auto *b=hd_panel_->findChild<QPushButton *>(id);require(b&&b->isEnabled(),"附件操作按钮未启用");b->click();};
       auto *header=hd_panel_->findChild<QToolButton *>("HdNippleCollapse");
-      auto tips=[&]{
-        const int s=document_->formulas.graphs.at(hd_test_graft_).skin;const auto &skin=document_->skeletons.skins.at(s);
-        const auto rig=runtime::hd_nipple_rig(skin).value();
-        auto tip=[&](int j){return state.skin_world.at(s).point(runtime::joint_point(skin,state.effective_poses.at(s),j,true));};
-        return std::array{tip(rig[2]),tip(rig[5])};
-      };
       const bool displayed=state.applied_revision==snapshot_.revision&&state.presented_revision==snapshot_.revision&&!state.ragdoll_clay&&!state.pose_restoring;
       if(test_stage_==0){
         if(!displayed||state.mesh_hashes.empty())return;
@@ -31,37 +115,33 @@
         require(hd_test_host_>=0&&hd_test_other_>=0,"测试场景需包含带 HD nipples 的角色与未安装该附件的角色");
         choose(hd_test_other_);require(hd_panel_->isHidden(),"无附件的角色显示了局部物理组");
         choose(hd_test_host_);require(!hd_panel_->isHidden()&&hd_selected_==hd_test_graft_&&!header->isChecked(),"宿主缺少默认收起的附件物理组");
-        header->click();choose(hd_test_graft_);require(selected_==hd_test_graft_&&hd_selected_==selected_&&header->isChecked(),"直接选择附件未绑定同一组");
+        auto *parent=ragdoll_panel_->findChild<QToolButton *>("RagdollCollapse");
+        require(ragdoll_panel_->isAncestorOf(hd_panel_)&&!parent->isChecked()&&!header->isVisible(),"胸部附件物理没有归入默认收起的物理组");
+        parent->click();header->click();parent->click();require(!header->isVisible()&&header->isChecked(),"收起父组丢失了子组展开状态");
+        parent->click();choose(hd_test_graft_);require(parent->isVisible()&&header->isVisible()&&ragdoll_panel_->controls()->isHidden(),"直接选附件时父组或人体控件状态错误");require(selected_==hd_test_graft_&&hd_selected_==selected_&&header->isChecked(),"直接选择附件未绑定同一组");
         for(auto g:geograft_targets(*document_,hd_test_host_))if(int(g)!=hd_test_graft_){
           choose(int(g));require(hd_panel_->isHidden(),"其他 Geograft 被识别为 HD nipples");
         }
         choose(hd_test_host_);require(!snapshot_.values[hd_test_host_].ragdoll.enabled&&ragdolls_.empty(),"局部物理意外开启人体布娃娃");
-        hd_test_meshes_=state.mesh_hashes;hd_test_raw_=snapshot_.poses;hd_test_input_=state.input_poses;hd_test_tips_=tips();
+        hd_test_meshes_=state.mesh_hashes;hd_test_raw_=snapshot_.poses;hd_test_input_=state.input_poses;hd_test_surface_=state.hd_graft_surfaces.at(hd_test_graft_);
+        hd_standing_world_=state.target_world.at(hd_test_graft_);hd_original_host_=snapshot_.values[hd_test_host_];hd_original_environment_=project_.physics;
         hd_test_revision_=snapshot_.revision;click("HdNippleRun");choose(hd_test_other_);++test_stage_;return;
       }
-      const int skin=document_->formulas.graphs[hd_test_graft_].skin;const auto t=document_->catalog.targets[hd_test_graft_].instance;
+      const auto t=document_->catalog.targets[hd_test_graft_].instance;
       const auto mesh=document_->loaded.scene.instances[t].mesh;const auto it=hd_previews_.find(hd_test_graft_);
+      if(test_stage_>=11){if(displayed)hd_posture_tick(state);return;}
       if(test_stage_==1){
         if(!displayed||it==hd_previews_.end()||it->second.busy())return;
         require(it->second.frame==20&&snapshot_.revision==hd_test_revision_+1,"默认 20 帧没有一次性完成");
         require(snapshot_.poses==hd_test_raw_&&ragdolls_.empty()&&!snapshot_.values[hd_test_host_].ragdoll.enabled,"局部预览改写了原始姿势或启动了人体物理");
-        auto expected=hd_test_input_;const auto &p=it->second;
-        for(int j:p.rig){
-          const auto &result=state.input_poses.at(skin).at(j);
-          require(result.rotation_degrees!=expected[skin][j].rotation_degrees,"附件的一节骨骼未受到重力影响");
-          expected[skin][j].rotation_degrees=result.rotation_degrees;
-        }
-        require(state.input_poses==expected,"局部预览修改了六节旋转以外的骨骼通道");
+        require(state.input_poses==hd_test_input_,"全表面解算修改了骨骼通道");
         auto hashes=hd_test_meshes_;require(state.mesh_hashes.at(mesh)!=hashes.at(mesh),"HD nipples 的实际蒙皮网格没有改变");
         hashes.at(mesh)=state.mesh_hashes.at(mesh);require(state.mesh_hashes==hashes,"局部物理影响到其他网格");
         const auto seam=std::find_if(state.graft_seams.begin(),state.graft_seams.end(),[&](const auto &s){return s.follower==t;});
         require(seam!=state.graft_seams.end()&&seam->pairs>0&&seam->max_gap_m<.0001,"附件与身体的焊接点有可测间隙");
         hd_test_report_={{"host",document_->catalog.targets[hd_test_host_].label},{"graft",document_->catalog.targets[hd_test_graft_].label},
-          {"changed_joints",p.rig.size()},{"other_meshes_unchanged",hashes.size()-1},{"seam_pairs",seam->pairs},{"max_seam_gap_m",seam->max_gap_m},{"batch_scene_updates",snapshot_.revision-hd_test_revision_}};
-        const auto ends=tips();for(size_t i=0;i<ends.size();++i){
-          const double drop=(hd_test_tips_[i].z-ends[i].z)*1000;
-          hd_test_report_["tip_drop_mm"].push_back(drop);require(drop>0,"实际附件末端没有随重力下垂");
-        }
+          {"changed_joints",0},{"other_meshes_unchanged",hashes.size()-1},{"seam_pairs",seam->pairs},{"max_seam_gap_m",seam->max_gap_m},{"batch_scene_updates",snapshot_.revision-hd_test_revision_}};
+        measure_hd_surface(state);
         choose(hd_test_graft_);click("HdNippleReset");++test_stage_;return;
       }
       if(test_stage_==2){
@@ -89,21 +169,52 @@
       }
       if(test_stage_==4){
         if(!displayed||it==hd_previews_.end()||it->second.busy())return;
-        require(it->second.frame==5,"单帧没有从播放结束处继续");hd_test_adopted_=state.input_poses;
-        click("HdNippleAdopt");require(snapshot_.poses==hd_test_adopted_&&hd_previews_.empty(),"采用的姿势与预览不同");
-        history_->finish_gesture();history_->undo();require(snapshot_.poses==hd_test_raw_,"撤销采用附件姿势失败");
-        history_->redo();require(snapshot_.poses==hd_test_adopted_,"重做采用附件姿势失败");
+        require(it->second.frame==5,"单帧没有从播放结束处继续");hd_test_adopted_=it->second.shown;hd_test_adopted_meshes_=state.mesh_hashes;
+        click("HdNippleAdopt");require(snapshot_.values[hd_test_graft_].hd_graft_shape==hd_test_adopted_&&hd_previews_.empty(),"采用的姿势与预览不同");
+        history_->finish_gesture();history_->undo();require(!snapshot_.values[hd_test_graft_].hd_graft_shape.offsets&&snapshot_.poses==hd_test_raw_,"撤销采用附件形变失败");
+        history_->redo();require(snapshot_.values[hd_test_graft_].hd_graft_shape==hd_test_adopted_,"重做采用附件形变失败");
         const auto path=output_/"hd-nipples.dufex";save_scene_extension(path,*document_,snapshot_);
-        auto restored=load_scene_extension(path,roots_,document_->generation+1);
-        require(restored.snapshot.poses==snapshot_.poses&&restored.snapshot.values.at(hd_test_graft_).hd_nipples==snapshot_.values[hd_test_graft_].hd_nipples,"DUFEX 未保存附件设置或采用后的姿势");
-        hd_test_report_["adopt_undo_redo_save"]=true;choose(hd_test_host_);click("HdNippleRun");++test_stage_;return;
+        choose(hd_test_host_);click("HdNippleRun");++test_stage_;return;
       }
       if(test_stage_==5){
         if(it==hd_previews_.end()||!it->second.frame)return;
         require(it->second.remaining>0,"没有在逐帧运行期间暂停");hd_test_frame_=it->second.frame;click("HdNipplePause");++test_stage_;return;
       }
       if(!displayed)return;
-      require(it!=hd_previews_.end()&&it->second.frame==hd_test_frame_&&!it->second.busy()&&ragdolls_.empty(),"暂停后附件继续推进");
-      hd_test_report_["paused_frame"]=hd_test_frame_;finish_test(true);
+      if(test_stage_==6){
+        if(it!=hd_previews_.end()&&it->second.busy())return;
+        require(it!=hd_previews_.end()&&it->second.frame==hd_test_frame_&&ragdolls_.empty(),"暂停后附件继续推进");
+        hd_test_report_["paused_frame"]=hd_test_frame_;++test_stage_;load(output_/"hd-nipples.dufex");return;
+      }
+      if(test_stage_==7){
+        const auto &value=snapshot_.values.at(hd_test_graft_);
+        require(value.hd_graft_shape==hd_test_adopted_&&value.hd_nipples.frames==4&&value.hd_nipples.play_frames&&snapshot_.poses==hd_test_raw_&&state.mesh_hashes==hd_test_adopted_meshes_,"重新打开 DUFEX 后实际网格、已采用形变或设置不一致");
+        hd_test_report_["adopt_undo_redo_save"]=true;choose(hd_test_host_);
+        snapshot_.values[hd_test_graft_].hd_graft_shape={};snapshot_.values[hd_test_host_].transform.rotation_degrees.x+=180;
+        project_.physics.ground=false;
+        auto settings=runtime::HdNippleSettings{};settings.frames=360;change_hd_nipples(settings);send();++test_stage_;return;
+      }
+      const auto &world=state.target_world.at(hd_test_graft_);const auto points=state.hd_graft_surfaces.at(hd_test_graft_);
+      if(test_stage_==8){
+        require(world.value[10]*hd_standing_world_.value[10]<0,"试验角色未翻转");hd_test_surface_=points;
+        hd_test_holds_=state.ragdoll_holds;
+        click("HdNippleRun");++test_stage_;return;
+      }
+      if(it==hd_previews_.end()||it->second.busy())return;
+      if(test_stage_==9){
+        require(it->second.frame==360,"长时解算未达到指定帧数");
+        require(state.ragdoll_holds>hd_test_holds_&&!state.ragdoll_render_paused,"胸部批量解算未暂停并恢复光追");
+        hd_test_report_["batch_render_pause_resume"]=true;
+        for(auto v:hd_test_tip_vertices_){
+          const double mm=1000.*(world.point(hd_test_surface_->at(v)).z-world.point(points->at(v)).z);
+          hd_test_report_["inverted_world_drop_mm"].push_back(mm);require(mm>3,"翻转角色后组织没有依世界重力下垂");
+        }
+        hd_test_surface_=points;auto settings=snapshot_.values[hd_test_graft_].hd_nipples;
+        settings.frames=60;change_hd_nipples(settings);click("HdNippleRun");++test_stage_;return;
+      }
+      require(it->second.frame==420,"继续运行未达到第 420 帧");double drift=0;
+      for(size_t i=0;i<points->size();++i){const auto a=world.point((*hd_test_surface_)[i]),b=world.point((*points)[i]);drift=std::max(drift,1000.*std::hypot(a.x-b.x,a.y-b.y,a.z-b.z));}
+      hd_test_report_["max_drift_360_to_420_mm"]=drift;require(drift<.5,"胸部组织在长时静置后仍明显下沉");
+      start_hd_posture();
     }catch(const std::exception &e){finish_test(false,e.what());}
   }

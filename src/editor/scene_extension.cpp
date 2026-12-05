@@ -139,6 +139,11 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
       runtime::validate_hd_nipples(hd);
       j["objects"][target.id]["hd_nipples"]={{"frames",hd.frames},{"frequency_hz",hd.frequency_hz},{"damping_ratio",hd.damping_ratio},{"play_frames",hd.play_frames}};
     }
+    if(const auto &offsets=v.hd_graft_shape.offsets){
+      runtime::validate_hd_graft_shape(v.hd_graft_shape,d.loaded.scene.meshes.at(d.loaded.scene.instances.at(target.instance).mesh));
+      auto &points=j["objects"][target.id]["hd_graft_offsets_m"]=J::array();
+      for(auto offset:*offsets)points.push_back(vec(offset));
+    }
     if(runtime::growth_male(target))j["objects"][target.id]["extension"]["male_baby_version"]=1;
     j["objects"][target.id]["follow_smoothing_iterations"]=v.follow_smoothing_iterations;j["objects"][target.id]["torso_correction_iterations"]=v.torso_correction_iterations;
   }
@@ -185,6 +190,15 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
     v.physics=runtime::physics_object_from_json(o.value("physics",J{}));
     v.ragdoll=runtime::ragdoll_from_json(o.value("ragdoll",J{}));
     v.hd_nipples={};
+    v.hd_graft_shape={};
+    if(o.contains("hd_graft_offsets_m")){
+      const auto &points=o.at("hd_graft_offsets_m");
+      const auto &mesh=d.loaded.scene.meshes.at(d.loaded.scene.instances.at(target.instance).mesh);
+      if(!points.is_array()||points.size()!=mesh.positions.size())throw std::runtime_error("附件形变与网格顶点数量不一致");
+      auto offsets=std::make_shared<std::vector<ir::Vec3>>();offsets->reserve(points.size());
+      for(const auto &point:points)offsets->push_back(vector(point));
+      v.hd_graft_shape={std::move(offsets)};runtime::validate_hd_graft_shape(v.hd_graft_shape,mesh);
+    }
     if(o.contains("hd_nipples")){
       const auto &saved=o.at("hd_nipples");auto &hd=v.hd_nipples;
       const double frames=saved.value("frames",double(hd.frames));

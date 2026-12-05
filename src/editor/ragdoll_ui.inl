@@ -36,6 +36,11 @@
     if(live.job.valid())retired_ragdolls_.push_back(std::move(live.job));
     live.simulation.reset();live.progress.reset();live.remaining=0;live.awaiting_present=0;live.playing=false;live.error.clear();
   }
+  bool ragdoll_batch_active() const{
+    return std::any_of(ragdolls_.begin(),ragdolls_.end(),[](const auto &item){
+      const auto &live=item.second;return live.batch&&!live.playing&&live.busy();
+    });
+  }
   void sync_ragdoll_clay(){
     const bool editing=ragdoll_pin_edit_.has_value();
     if(ragdoll_nodes_)ragdoll_nodes_->editing(editing);
@@ -45,6 +50,8 @@
     view.clay=editing||std::any_of(ragdolls_.begin(),ragdolls_.end(),needs_clay)||std::any_of(hd_previews_.begin(),hd_previews_.end(),needs_clay);
     if(editing&&ragdoll_panel_->editing_nodes()){view.pin_generation=snapshot_.generation;view.pin_target=selected_;}
     renderer_->ragdoll_view(view);
+    const bool hold=!loading_&&!closing_&&(ragdoll_batch_active()||hd_batch_solving());
+    renderer_->ragdoll_hold(hold?snapshot_.generation:0);
   }
   void set_ragdoll_pin_edit(bool on){
     if(on){
@@ -64,7 +71,7 @@
     auto frame=renderer_->displayed_markers();
     return frame&&frame->generation==snapshot_.generation&&frame->target==selected_?frame:nullptr;
   }
-  void clear_ragdolls(){for(auto &[_,live]:ragdolls_)stop_ragdoll(live);ragdolls_.clear();ragdoll_publish_pending_=false;if(renderer_)renderer_->ragdoll_hold(0);sync_ragdoll_clay();}
+  void clear_ragdolls(){for(auto &[_,live]:ragdolls_)stop_ragdoll(live);ragdolls_.clear();ragdoll_publish_pending_=false;sync_ragdoll_clay();}
   bool ragdoll_input_matches(size_t target,const LiveRagdoll &live,const Snapshot &base)const{
     if(live.document!=document_||live.base.generation!=base.generation||target>=base.values.size()||!base.values[target].ragdoll.enabled||
        live.base.group_transforms!=base.group_transforms||live.base.instance_ground!=base.instance_ground||live.base.node_properties!=base.node_properties)return false;
@@ -93,7 +100,7 @@
     sync_ragdoll_clay();
   }
   void ragdoll_status(){
-    if(!ragdoll_panel_||ragdoll_panel_->isHidden())return;
+    if(loading_||selected_<0||!ragdoll_panel_||!ragdoll_panel_->has_actor())return;
     auto it=ragdolls_.find(size_t(selected_));const bool paused=project_.physics.paused;
     const auto measured=ragdoll_mass(selected_);
     ragdoll_panel_->mass_result(measured);
@@ -158,7 +165,6 @@
     auto &live=it->second;live.error.clear();live.batch=action==RagdollAction::batch;live.remaining=live.batch?settings.frames:1;
     live.playing=live.batch&&settings.play_frames;live.play_in_render=false;
     if(!live.simulation)live.mass=*mass;
-    if(live.batch&&!live.playing)renderer_->ragdoll_hold(snapshot_.generation);
     sync_ragdoll_clay();
     ragdoll_status();
   }
@@ -219,7 +225,7 @@
       if(!live.busy()&&!show_frame)live.playing=false;
       ++it;
     }
-    const bool hold=std::any_of(ragdolls_.begin(),ragdolls_.end(),[](const auto &e){return e.second.batch&&!e.second.playing&&e.second.busy();});
+    const bool hold=ragdoll_batch_active();
     ragdoll_publish_pending_|=publish;
     if(ragdoll_publish_pending_&&(!hold||!animated.empty())&&document_){
       ragdoll_publish_pending_=false;snapshot_.revision=next_revision();renderer_->edit(submitted_snapshot());
@@ -231,7 +237,6 @@
            (live.playing?state.ragdoll_clay||live.play_in_render:!live.batch||state.ragdoll_render_paused))launch_ragdoll(target,live);
       }
     }
-    if(!hold)renderer_->ragdoll_hold(0);
     sync_ragdoll_clay();
     ragdoll_status();
     if(ragdoll_nodes_)ragdoll_nodes_->refresh();

@@ -1,4 +1,5 @@
 #include "editor/renderer.h"
+#include "editor/geograft_materials.h"
 #include "editor/group_transforms.h"
 #include "editor/node_properties.h"
 #include "water/document.h"
@@ -465,6 +466,7 @@ void Renderer::run(std::stop_token stop) {
         queued_subdivision_before.clear();
         if(!defer_scene_sync){Frame f;f.epoch=epoch;f.id=applied_revision;f.width=buffers.width;f.height=buffers.height;telemetry_.event("edit_reset",f);}
         state={};state.city=city_runtime.stats;state.clicks=clicks;state.generation=current->generation;state.applied_revision=applied_revision;measured_evaluation=measured_skinning=measured_transform=UINT64_MAX;
+        for(size_t t=0;t<current->catalog.targets.size();++t)if(hd_nipple_graft(*current,t))state.hd_graft_surfaces.try_emplace(t);
         state.ragdoll_clay=ragdoll_clay;session->set_pause(ragdoll_clay);
       }
       auto &render_scene=*render_scene_ptr;
@@ -941,6 +943,11 @@ void Renderer::run(std::stop_token stop) {
       display->set_reconstruction(quality.reconstruction);
       display->set_sharpen(quality.sharpen);
       const bool bounds_dirty=geometry_dirty||!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.masks.empty();
+      for(auto &[target,points]:state.hd_graft_surfaces){
+        const auto m=render_scene.instances.at(current->catalog.targets[target].instance).mesh;
+        if(!points||geometry_dirty||std::any_of(delta.meshes.begin(),delta.meshes.end(),[m](const auto &edit){return edit.index==m;}))
+          points=std::make_shared<const std::vector<ir::Vec3>>(render_scene.meshes[m].positions);
+      }
       bool picking_changed=false;if(pick_revision!=desired.revision){picking_changed=refresh_pickable(*current,desired,render_scene,false);pick_revision=desired.revision;}
       if(geometry_dirty) {instance_groups.emplace(render_scene);auto begin=now();overlay.update(render_scene,regions,&runtime->attachment_previews());timing("overlay_update",begin,applied_revision);begin=now();picking.update(render_scene,pickable);timing("picking_update",begin,applied_revision);geometry_dirty=false;}
       else if(bounds_dirty) {auto begin=now();overlay.apply(render_scene,regions,delta);timing("overlay_update",begin,applied_revision);begin=now();picking.apply(render_scene,delta);timing("picking_update",begin,applied_revision);}

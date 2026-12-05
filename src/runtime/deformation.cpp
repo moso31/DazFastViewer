@@ -338,13 +338,17 @@ ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,con
     if(required[a.follower]&&(required_instances_.empty()||!required_instances_[a.follower]))attachment_changed_=true;
   required_instances_=std::move(required);
   const auto foreground=foreground_required();
+  bool graft_shape_changed=false;
+  for(size_t t=0;t<values.size();++t)graft_shape_changed|=morph_.set_hd_graft_shape(t,values[t].hd_graft_shape);
   if(!same_required)evaluated_=false; // 验证失败后重试也必须补算刚恢复可见的附件。
   if(same_required&&same_shape(values,poses)) {
     diagnostics::Scope scope("transform_only");
     // 实例编辑不参与骨骼 / ERC 输入；沿已有依赖树传播矩阵即可。
     for(const auto &p:values) validate_transform(p.transform);
     for(size_t t=0;t<values.size();++t) {morph_.set_transform(t,values[t].transform);morph_.set_visible(t,values[t].visible);morph_.set_graft_enabled(t,values[t].graft_enabled);}
-    auto delta=update_geometry_shells(scene_,weld_grafts(follow_surfaces(collide(weld_grafts(activate_grafts(values,morph_.evaluate(foreground)))),effective_poses_)));previous_=values;return delta;
+    auto geometry=morph_.evaluate(foreground);
+    if(graft_shape_changed)geometry=skin_.evaluate(std::move(geometry),foreground);
+    auto delta=update_geometry_shells(scene_,weld_grafts(follow_surfaces(collide(weld_grafts(activate_grafts(values,std::move(geometry)))),effective_poses_)));previous_=values;return delta;
   }
   std::vector<std::vector<float>> weights,followed;auto resolved=poses;
   try {

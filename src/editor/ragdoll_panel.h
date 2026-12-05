@@ -88,6 +88,9 @@ class RagdollPanel final:public QWidget {
   runtime::RagdollLayout layout_;
   runtime::RagdollSettings value_;
   QToolButton *header_;
+  QVBoxLayout *sections_;
+  QWidget *controls_;
+  bool has_attachment_=false;
   QCheckBox *enabled_,*follow_,*play_;
   QPushButton *viewport_;
   QStackedWidget *mass_row_;
@@ -106,7 +109,9 @@ public:
     auto *outer=new QVBoxLayout(this);outer->setContentsMargins(0,0,0,0);
     header_=new QToolButton;header_->setObjectName("RagdollCollapse");header_->setText(QStringLiteral("物理"));header_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     header_->setCheckable(true);header_->setArrowType(Qt::RightArrow);outer->addWidget(header_);
-    auto *body=new QWidget;body->setVisible(false);outer->addWidget(body);auto *box=new QVBoxLayout(body);box->setContentsMargins(4,0,4,4);
+    auto *body=new QWidget;body->setVisible(false);outer->addWidget(body);
+    sections_=new QVBoxLayout(body);sections_->setContentsMargins(4,0,4,4);
+    controls_=new QWidget;sections_->addWidget(controls_);auto *box=new QVBoxLayout(controls_);box->setContentsMargins(0,0,0,0);
     connect(header_,&QToolButton::toggled,this,[this,body](bool on){body->setVisible(on);header_->setArrowType(on?Qt::DownArrow:Qt::RightArrow);});
     enabled_=parameter_widgets::checkbox(QStringLiteral("启用角色布娃娃"),"RagdollEnabled");box->addWidget(enabled_);
     connect(enabled_,&QCheckBox::toggled,this,[this](bool on){value_.enabled=on;publish();});
@@ -124,7 +129,7 @@ public:
     auto field=[&](QHBoxLayout *line,const char *id,const QString &name,double lo,double hi,double step,int decimals){
       auto *spin=parameter_widgets::number(id);spin->set_input_decimals(decimals);spin->setDecimals(decimals);spin->setRange(lo,hi);spin->setSingleStep(step);
       auto *caption=new QLabel(name);caption->setBuddy(spin);line->addWidget(caption);
-      auto *editor=parameter_widgets::decorate_number(this,spin,std::string("ragdoll/")+id,caption,{false,lo,hi,step,decimals?decimals:-1});
+      auto *editor=parameter_widgets::decorate_number(controls_,spin,std::string("ragdoll/")+id,caption,{false,lo,hi,step,decimals?decimals:-1});
       spin->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);spin->setMinimumWidth(spin->fontMetrics().horizontalAdvance("0.00")+20);
       line->addWidget(editor,1);return spin;
     };
@@ -153,12 +158,16 @@ public:
     reset_=button("RagdollReset",QStringLiteral("重置"),RagdollAction::reset);adopt_=button("RagdollAdopt",QStringLiteral("采用当前姿势"),RagdollAction::adopt);
     one_->setToolTip(QStringLiteral("从当前姿势推进 1/60 秒"));batch_->setToolTip(QStringLiteral("连续演算指定帧数。勾选播放每帧动画可逐帧查看结果。"));
     status_=new QLabel;status_->setObjectName("RagdollStatus");status_->setWordWrap(true);box->addWidget(status_);
-    parameter_widgets::context(this)->wheel_selection();setVisible(false);
+    parameter_widgets::context(controls_)->wheel_selection();setVisible(false);
   }
+  QWidget *controls()const{return controls_;}
+  bool has_actor()const{return bool(skin_);}
+  void add_section(QWidget *panel){sections_->addWidget(panel);}
+  void show_attachment(bool available){has_attachment_=available;setVisible(bool(skin_)||has_attachment_);}
   void bind(std::shared_ptr<const runtime::Skin> skin,const runtime::RagdollSettings &s,bool editing){
     if(skin_!=skin){skin_=std::move(skin);layout_=skin_?runtime::ragdoll_layout(*skin_):runtime::RagdollLayout{};}
     viewport_->setChecked(editing);
-    setVisible(bool(skin_));if(!skin_)return;
+    controls_->setVisible(bool(skin_));setVisible(bool(skin_)||has_attachment_);if(!skin_)return;
     value_=s;QSignalBlocker a(enabled_),b(frames_),c(mass_),d(friction_),e(damping_),f(follow_),g(play_);
     play_->setChecked(s.play_frames);
     follow_->setChecked(s.follow_weight);mass_->setEnabled(!s.follow_weight);mass_row_->setCurrentIndex(s.follow_weight?1:0);

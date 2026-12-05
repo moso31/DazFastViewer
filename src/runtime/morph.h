@@ -94,6 +94,7 @@ struct Properties {
   std::set<std::string> disabled_deformation_regions;
   RagdollSettings ragdoll;
   HdNippleSettings hd_nipples;
+  HdGraftShape hd_graft_shape;
   bool operator==(const Properties &) const = default;
 };
 void validate_transform(const TransformValues &value);
@@ -135,6 +136,7 @@ public:
   void set_attachment(size_t target,const ir::Transform &delta);
   void set_reference_frames(const std::vector<ir::Transform> &frames,const std::vector<ir::Transform> &attachment_frames);
   bool set_follow_offsets(size_t target,const std::vector<ir::Vec3> &offsets);
+  bool set_hd_graft_shape(size_t target,const HdGraftShape &shape);
   void prepose(size_t target,const std::vector<ir::Transform> &transforms);
   void set_deformation_regions(size_t target,const std::set<std::string> &disabled,const std::vector<float> &followed);
   void set_forefoot_uniformity(size_t target,float strength);

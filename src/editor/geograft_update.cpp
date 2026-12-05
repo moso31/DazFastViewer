@@ -107,6 +107,12 @@ GeograftMaterialStrategy geograft_material_strategy(const Document &d,size_t tar
   }
   return GeograftMaterialStrategy::skin;
 }
+bool hd_nipple_graft(const Document &d,size_t target){
+  const auto &instance=d.loaded.scene.instances.at(d.catalog.targets.at(target).instance);
+  const auto &mesh=d.loaded.scene.meshes.at(instance.mesh);
+  return instance.shell_source<0&&instance.graft_source>=0&&!mesh.graft_vertex_pairs.empty()&&!mesh.triangles.empty()&&
+    geograft_material_strategy(d,target)==GeograftMaterialStrategy::hd_nipples;
+}
 GeograftMaterialUpdate update_geograft_materials(Document &d,Snapshot &s,size_t target,const std::vector<fs::path> &roots,const fs::path &directory,const std::string &preparation_error){
   const auto host=attachment_host(d,target);const auto grafts=geograft_targets(d,host);
   if(std::find(grafts.begin(),grafts.end(),target)==grafts.end())throw std::runtime_error("此对象不是角色的 Geograft 附件");

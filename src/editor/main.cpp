@@ -42,6 +42,7 @@
 #include "water/document.h"
 #include "water/panel.h"
 #include "liquid/panel.h"
+#include "liquid/math.h"
 #include "liquid/session.h"
 #include "bench/liquid_render.h"
 #include "cloud/document.h"
@@ -1137,7 +1138,7 @@ class Editor final:public EditorWindow {
     selected_=index;selected_joint_=joint;selected_light_=light;light_power_row_->setVisible(light>=0);
     std::string settings_owner;
     if(document_){if(light>=0)settings_owner=snapshot_.lights.at(size_t(light)).id;else if(index>=0)settings_owner=document_->catalog.targets.at(size_t(index)).id;else if(index==-2)settings_owner="@environment";else if(index==-3)settings_owner="@tonemapper";else if(auto *item=active_selection(hierarchy_))settings_owner=item->data(0,Qt::UserRole+3).toString().toStdString();}
-    for(auto *p:std::initializer_list<QWidget *>{parameters_,cloud_panel_,water_panel_,liquid_panel_,ground_panel_,physics_panel_,ragdoll_panel_,extension_panel_,light_power_row_})bind_widget_settings(p,settings_owner);
+    for(auto *p:std::initializer_list<QWidget *>{parameters_,cloud_panel_,water_panel_,liquid_panel_,ground_panel_,physics_panel_,ragdoll_panel_?ragdoll_panel_->controls():nullptr,extension_panel_,light_power_row_})bind_widget_settings(p,settings_owner);
     bind_water();bind_cloud();bind_liquid();
     const bool show_morphs=!selected_water()&&!selected_cloud()&&!selected_liquid();
     parameters_->setVisible(show_morphs);
@@ -2251,7 +2252,7 @@ public:
     physics_panel_->simulate=[this](bool reset){simulate_physics(reset);};physics_panel_->hovered=[this](int slot){std::vector<MaterialSurface> surfaces;if(document_&&selected_>=0&&slot>=0)surfaces.push_back({document_->catalog.targets[size_t(selected_)].instance,size_t(slot)});if(renderer_)renderer_->hover_materials(document_?document_->generation:0,surfaces);};
     ragdoll_panel_=new RagdollPanel;properties->addWidget(ragdoll_panel_);ragdoll_panel_->changed=[this](const auto &v){change_ragdoll(v);};
     ragdoll_panel_->action=[this](RagdollAction cmd){ragdoll_action(cmd);};
-    hd_panel_=new HdNipplePanel;properties->addWidget(hd_panel_);
+    hd_panel_=new HdNipplePanel;ragdoll_panel_->add_section(hd_panel_);
     hd_panel_->action=[this](RagdollAction cmd){hd_action(cmd);};
     hd_panel_->changed=[this](const auto &value){change_hd_nipples(value);};
     hd_panel_->picked=[this](int target){hd_selected_=target;bind_hd_nipples();};

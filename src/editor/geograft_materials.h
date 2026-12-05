@@ -20,6 +20,7 @@ bool hd_primary_channel(const std::string &id);
 void finish_hd_bake(const HDBakeJob &);
 enum class GeograftMaterialStrategy {skin,hd_nipples,golden_palace};
 GeograftMaterialStrategy geograft_material_strategy(const Document &,size_t target);
+bool hd_nipple_graft(const Document &,size_t target);
 struct GeograftMaterialUpdate {
   size_t updated=0,fallback=0;
   std::string strategy_error;

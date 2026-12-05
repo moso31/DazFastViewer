@@ -50,7 +50,7 @@ public:
     };
     one_=button("HdNippleStep",QStringLiteral("单帧"),RagdollAction::one);
     run_=button("HdNippleRun",QStringLiteral("仅运行附件"),RagdollAction::batch);
-    run_->setToolTip(QStringLiteral("只解算当前 HD nipples 附件，身体姿势由角色控制。"));
+    run_->setToolTip(QStringLiteral("按世界重力解算整个胸部附件，接缝贴合躯干。降低回弹频率可增加下垂。"));
     pause_=button("HdNipplePause",QStringLiteral("暂停"),RagdollAction::pause);
     reset_=button("HdNippleReset",QStringLiteral("重置"),RagdollAction::reset);
     adopt_=button("HdNippleAdopt",QStringLiteral("采用当前姿势"),RagdollAction::adopt);

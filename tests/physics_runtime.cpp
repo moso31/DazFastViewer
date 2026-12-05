@@ -118,36 +118,40 @@ static void independent_characters(){
 }
 #include "ragdoll_physics.inl"
 static void hd_nipple_regression(){
-  Skin skin;
-  for(const bool left:{true,false}){
-    const float x=left?-10.f:10.f;
-    Joint root;root.name=left?"lPectoral":"rPectoral";root.center_cm={x,100,0};root.end_cm={x,100,10};skin.joints.push_back(root);
-    for(int n=1;n<=3;++n){
-      Joint j;j.name=(left?std::string("Left Breast "):std::string("Right Breast "))+std::to_string(n);
-      j.parent=int(skin.joints.size())-1;j.center_cm=skin.joints.back().end_cm;j.end_cm={x,100,j.center_cm.z+3};
-      for(int c=3;c<6;++c){auto &v=j.channels[c];v.present=v.clamped=true;v.minimum=-10;v.maximum=10;}
-      skin.joints.push_back(j);
+  ir::Mesh mesh;constexpr int side=11;const size_t center=(side*side)/2;
+  for(int layer=0;layer<2;++layer){
+    const int first=int(mesh.positions.size());
+    for(int z=0;z<side;++z)for(int x=0;x<side;++x){
+      const float u=float(x-5)/5,w=float(z-5)/5,bulge=(1-u*u)*(1-w*w);
+      mesh.positions.push_back({.09f*u,-.09f*bulge+.025f*layer,.09f*w});
+      const int i=first+z*side+x;
+      if(!layer&&(x==0||z==0||x==side-1||z==side-1))mesh.graft_vertex_pairs.push_back({uint32_t(i),uint32_t(i)});
+      if(x&&z){const auto a=uint32_t(i-side-1);mesh.triangles.push_back({{a,a+1,a+side+1}});mesh.triangles.push_back({{a,a+side+1,a+side}});}
     }
   }
-  skin.initial.resize(skin.joints.size());const auto rig=hd_nipple_rig(skin).value();
-  skin.joints[rig[0]].channels[4].locked=true;auto pose=skin.initial;
-  HdNippleMotion batch,steps,zero;
-  HdNippleSprings(skin,rig,pose,pose,{},0,{}).advance(zero,100);
-  check(zero.angle==HdNippleMotion{}.angle,"零重力下附件出现漂移");
-  HdNippleSprings springs(skin,rig,pose,pose,{},9.81,{});
-  springs.advance(batch,20);for(int n=0;n<20;++n)springs.advance(steps,1);
-  check(steps.angle==batch.angle&&steps.velocity==batch.velocity,"附件批量与单帧不一致");
-  batch.apply(skin,rig,pose);
-  for(int i=0;i<6;++i)check(pose[rig[i]]!=skin.initial[rig[i]],"重力未传递到左右各节骨骼");
-  check(pose[0]==skin.initial[0]&&pose[4]==skin.initial[4]&&pose[rig[0]].rotation_degrees.y==0,"附件改变了锚点或锁定通道");
-  auto inverse=ir::Transform{};inverse.value[5]=inverse.value[10]=-1;HdNippleMotion flipped;
-  HdNippleSprings(skin,rig,skin.initial,skin.initial,inverse,9.81,{}).advance(flipped,20);
-  check(flipped.angle[0]*batch.angle[0]<0,"翻转角色后重力没有反向");
-  auto soft=HdNippleSettings{};soft.frequency_hz=.2;HdNippleMotion limited;
-  HdNippleSprings(skin,rig,skin.initial,skin.initial,{},9.81,soft).advance(limited,1000);
-  auto saturated=skin.initial;limited.apply(skin,rig,saturated);
-  check(std::abs(std::abs(saturated[rig[0]].rotation_degrees.x)-10)<1e-5,"附件忽略了资产的角度边界");
-  skin.joints[rig[1]].parent=0;check(!hd_nipple_rig(skin),"错误的附件父链被当作专用骨架");
+  auto topology=std::make_shared<HdGraftTopology>(mesh);
+  auto run=[&](ir::Transform frame,double gravity,HdNippleSettings settings,std::optional<double> ground=std::nullopt){
+    HdGraftSimulation sim(topology,mesh.positions,nullptr,{},frame,{},{},gravity,settings,ground);
+    for(int i=0;i<80&&!sim.advance();++i){}
+    return sim.shape();
+  };
+  check(!run({},0,{}).offsets,"零重力下静止网格出现漂移");
+  const auto down=run({},9.81,{});validate_hd_graft_shape(down,mesh);
+  const auto &d=*down.offsets;
+  check(d[center].z<-.004&&d[center+side*side].z<-.003,"乳房表面或内层没有一起下垂");
+  for(auto pair:mesh.graft_vertex_pairs)check(d[pair[0]]==ir::Vec3{},"胸壁接缝移动");
+  const auto supported=run(ir::Transform::translate({0,0,.8f}),9.81,{},.799);
+  check(supported.offsets->at(center).z>=-.00101&&supported.offsets->at(center).z<-.0005,"支撑平面没有在正确的世界高度接住组织");
+  auto stiff=HdNippleSettings{};stiff.frequency_hz*=2;
+  check(run({},9.81,stiff).offsets->at(center).z>d[center].z,"提高组织回弹频率没有减小下垂");
+  ir::Transform flipped;flipped.value[5]=flipped.value[10]=-1;
+  check(run(flipped,9.81,{}).offsets->at(center).z>.003,"翻转角色后重力方向没有反转");
+  ir::Transform larger;larger.value[0]=larger.value[5]=larger.value[10]=1.5f;
+  check(1.5*run(larger,9.81,{}).offsets->at(center).z<d[center].z,"增大组织支撑跨度后实际下坠量没有增加");
+  auto adopted=mesh.positions;
+  for(size_t i=0;i<d.size();++i){adopted[i].x+=d[i].x;adopted[i].y+=d[i].y;adopted[i].z+=d[i].z;}
+  HdGraftSimulation resume(topology,adopted,nullptr,{}, {},down,down,0,{});
+  check(resume.advance()&&resume.shape()==down,"从已采用的形状启动时产生了重复位移");
 }
 int main(int argc,char **argv){try{
   if(argc>=4&&std::string_view(argv[1])=="--ragdoll-figure"){ragdoll_figure(argv[2],argv[3]);return 0;}

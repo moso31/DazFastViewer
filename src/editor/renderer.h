@@ -115,6 +115,7 @@ struct RenderStatus {
   double present_time=0;
   uint64_t sessions=0;
   std::vector<uint64_t> mesh_hashes;
+  std::map<size_t,std::shared_ptr<const std::vector<ir::Vec3>>> hd_graft_surfaces;
   std::vector<runtime::GraftSeam> graft_seams;
   std::vector<std::array<float,12>> instance_transforms;
   std::string error;

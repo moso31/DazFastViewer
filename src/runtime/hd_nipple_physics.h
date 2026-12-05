@@ -1,23 +1,49 @@
 #pragma once
 #include "runtime/hd_nipple_settings.h"
-#include "runtime/pose_edit.h"
+#include "runtime/skeleton.h"
 #include <optional>
+#include <span>
 
 namespace dfv::runtime {
-// 左右各三节，按各自的近端到远端排列。胸肌和躯干只提供锚点。
-using HdNippleRig=std::array<int,6>;
-std::optional<HdNippleRig> hd_nipple_rig(const Skin &skin);
-struct HdNippleMotion {
-  std::array<double,18> angle{},velocity{}; // 相对于输入姿势的弧度，弧度/秒。
-  void apply(const Skin &skin,const HdNippleRig &rig,std::vector<JointPose> &input) const;
-};
-class HdNippleSprings {
-  std::array<double,18> acceleration_{},minimum_{},maximum_{};
-  double stiffness_=0,velocity_factor_=0;
+// 所有控制顶点都对应一个粒子。拓扑和组织连接只在首次运行时建立。
+class HdGraftTopology {
+  friend class HdGraftSimulation;
+  struct Link {uint32_t a,b;float strength;};
+  struct Volume {std::vector<std::array<uint32_t,3>> faces;std::vector<uint32_t> vertices;};
+  std::vector<Link> links_;
+  std::vector<std::array<uint32_t,3>> faces_;
+  std::vector<Volume> volumes_;
+  std::vector<float> mobility_;
+  std::vector<uint32_t> support_vertex_;
+  std::vector<double> support_length2_;
 public:
-  HdNippleSprings(const Skin &skin,const HdNippleRig &rig,const std::vector<JointPose> &input,
-                  const std::vector<JointPose> &rest,ir::Transform world,double gravity,const HdNippleSettings &settings);
-  // 输入保持不动时一次推进多个 1/60 秒帧，只在需要呈现时写入六节骨骼。
-  bool advance(HdNippleMotion &motion,int frames) const;
+  explicit HdGraftTopology(const ir::Mesh &mesh);
+};
+
+class HdGraftSimulation {
+  struct Link {uint32_t a,b;float length,weight_a,weight_b;};
+  struct Neighbor {uint32_t vertex;float weight;};
+  std::shared_ptr<const HdGraftTopology> topology_;
+  HdGraftShape base_;
+  std::vector<ir::Vec3> rest_,position_,velocity_,previous_,gradient_;
+  std::vector<ir::Transform> to_bind_;
+  std::vector<double> inverse_mass_,frequency_squared_,travel_squared_,rest_volume_;
+  std::vector<Link> links_;
+  std::vector<size_t> ring_start_;
+  std::vector<Neighbor> ring_;
+  double gravity_,damping_;
+  std::optional<double> ground_;
+  int quiet_frames_=0;
+  void build_bending_rings(double span);
+  void preserve_curvature();
+  void preserve_volume(size_t component);
+public:
+  // posed 已经包含屏幕上的 displayed 形变。减去预览增量得到当前姿势的支撑形状，base 是已采用的形变。
+  HdGraftSimulation(std::shared_ptr<const HdGraftTopology> topology,std::span<const ir::Vec3> posed,
+    const Skin *skin,const std::vector<JointPose> &pose,ir::Transform world,
+    const HdGraftShape &base,const HdGraftShape &displayed,double gravity,const HdNippleSettings &settings,
+    std::optional<double> ground_height=std::nullopt);
+  bool advance(); // 1/60 秒，返回是否已达到静止平衡。
+  HdGraftShape shape() const;
 };
 }
