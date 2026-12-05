@@ -42,7 +42,6 @@ bool same_physics_input(const Snapshot &a,const Snapshot &b) {
   for(size_t i=0;i<a.values.size();++i)if(a.values[i].physics!=b.values[i].physics)return false;
   return true;
 }
-namespace {
 int physics_host(const Document &d,size_t t){
   const auto &target=d.catalog.targets[t];
   for(size_t h=0;h<d.catalog.targets.size();++h)if(growth_character(d,h)){
@@ -51,6 +50,7 @@ int physics_host(const Document &d,size_t t){
   }
   return -1;
 }
+namespace {
 bool same_targets(const std::vector<runtime::PhysicsTarget> &a,const std::vector<runtime::PhysicsTarget> &b){
   if(a.size()!=b.size())return false;for(size_t i=0;i<a.size();++i)if(a[i].instance!=b[i].instance||a[i].host!=b[i].host||a[i].kind!=b[i].kind||a[i].settings!=b[i].settings)return false;return true;
 }

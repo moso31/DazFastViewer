@@ -2,6 +2,8 @@
   MeasurementService measurements_;
   uint64_t measurement_serial_=0,measurement_generation_=0,measurement_revision_=0,measurement_displayed_=0;
   int measurement_target_=-1,extension_bound_=-1;
+  std::optional<double> measured_character_kg_;
+  QString measured_mass_error_;
   const Document *measurement_document_=nullptr;
   std::filesystem::path extension_file_;
   std::map<uint64_t,nlohmann::json> saved_scene_contents_;
@@ -142,15 +144,31 @@
     }catch(const std::exception &e){bind_extension();statusBar()->showMessage(text(e.what()),8000);}
   }
   void update_measurement() {
-    const int t=extension_target();if(t<0||snapshot_.values[t].extension.kind==runtime::ExtensionKind::none){if(measurement_target_>=0)measurements_.request(++measurement_serial_,{}, {},0);measurement_target_=-1;return;}
+    const int t=extension_target();
+    const bool follow=t>=0&&snapshot_.values[t].ragdoll.follow_weight&&growth_character(*document_,t);
+    if(t<0||(snapshot_.values[t].extension.kind==runtime::ExtensionKind::none&&!follow)){
+      if(measurement_target_>=0)measurements_.request(++measurement_serial_,{}, {},0);
+      measurement_target_=-1;measured_character_kg_.reset();measured_mass_error_.clear();return;
+    }
     if(measurement_document_!=document_.get()||measurement_generation_!=document_->generation||measurement_revision_!=snapshot_.revision||measurement_target_!=t){
       extension_panel_->pending();const auto state=renderer_->status();if(state.generation!=document_->generation||state.applied_revision!=snapshot_.revision||size_t(t)>=state.target_world.size())return;
       const bool object=snapshot_.values[t].extension.kind==runtime::ExtensionKind::density;if(object&&(state.weight_target!=t||!state.weight_positions))return;
       const bool different=measurement_document_!=document_.get()||measurement_target_!=t;
       measurement_document_=document_.get();measurement_generation_=document_->generation;measurement_revision_=snapshot_.revision;measurement_target_=t;
-      extension_panel_->bind(snapshot_.values[t].extension,different,&document_->catalog.targets.at(t));extension_panel_->pending();measurements_.request(++measurement_serial_,document_,submitted_snapshot(),size_t(t),state.target_world[t],object?state.weight_positions:nullptr);
+      extension_panel_->bind(snapshot_.values[t].extension,different,&document_->catalog.targets.at(t));extension_panel_->pending();
+      measured_character_kg_.reset();measured_mass_error_.clear();
+      auto input=submitted_snapshot(false);
+      if(follow&&input.values[t].extension.kind==runtime::ExtensionKind::none)input.values[t].extension.kind=runtime::ExtensionKind::growth;
+      measurements_.request(++measurement_serial_,document_,std::move(input),size_t(t),state.target_world[t],object?state.weight_positions:nullptr);
     }
-    const auto result=measurements_.result();if(result.serial==measurement_serial_&&result.serial!=measurement_displayed_){measurement_displayed_=result.serial;extension_panel_->result(result.weight,result.error);}
+    const auto result=measurements_.result();if(result.serial==measurement_serial_&&result.serial!=measurement_displayed_){
+      measurement_displayed_=result.serial;extension_panel_->result(result.weight,result.error);
+      measured_mass_error_=text(result.error);
+      if(measured_mass_error_.isEmpty()){
+        if(result.weight.kg>=.001&&result.weight.kg<=100000)measured_character_kg_=result.weight.kg;
+        else measured_mass_error_=QStringLiteral("测得体重超出布娃娃可用范围");
+      }
+    }
   }
   QImage scene_thumbnail(Snapshot &saved,bool automatic=false) {
     auto capture=renderer_->capture(document_->generation,snapshot_.revision);
@@ -164,7 +182,7 @@
     });poll.start();loop.exec();poll.stop();progress.hide();
     if(progress.wasCanceled()){renderer_->cancel_capture();return {};}if(!error.isEmpty()){renderer_->cancel_capture();throw std::runtime_error(error.toUtf8().toStdString());}
     auto frame=capture.get();saved.view=frame.view;
-    QImage pixels(frame.rgba.data(),frame.size,frame.size,QImage::Format_RGBA8888);return pixels.mirrored().scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
+    QImage pixels(frame.rgba.data(),frame.width,frame.height,QImage::Format_RGBA8888);return pixels.mirrored().scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
   }
   void save_extension(bool save_as=false) {
     if(loading_||saving_extension_||!document_)return;

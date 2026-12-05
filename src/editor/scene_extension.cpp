@@ -133,6 +133,7 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
     if(!std::isfinite(v.forefoot_uniformity)||v.forefoot_uniformity<0||v.forefoot_uniformity>1)throw std::runtime_error("前掌统一权重必须在 0–100% 之间");
     if(v.follow_smoothing_iterations<0||v.torso_correction_iterations<0)throw std::runtime_error("服装跟随次数不能为负数");
     j["objects"][target.id]={{"transform",transform(v.transform)},{"visible",v.visible},{"selectable",v.selectable},{"graft_enabled",v.graft_enabled},{"local_shadow",v.local_shadow},{"forefoot_uniformity",v.forefoot_uniformity},{"disabled_deformation_regions",v.disabled_deformation_regions},{"morphs",m},{"unlimited",v.unlimited_morphs},{"ground_ratio",v.ground_alignment_ratio},{"ground_offset_cm",v.ground_alignment_offset_cm},{"ground_body_only",v.ground_alignment_body_only},{"extension",extension(v.extension)},{"favorites",favorites(v.favorites)},{"physics",runtime::physics_json(v.physics)}};
+    if(v.ragdoll!=runtime::RagdollSettings{})j["objects"][target.id]["ragdoll"]=runtime::ragdoll_json(v.ragdoll);
     if(runtime::growth_male(target))j["objects"][target.id]["extension"]["male_baby_version"]=1;
     j["objects"][target.id]["follow_smoothing_iterations"]=v.follow_smoothing_iterations;j["objects"][target.id]["torso_correction_iterations"]=v.torso_correction_iterations;
   }
@@ -177,6 +178,7 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
     v.disabled_deformation_regions=o.value("disabled_deformation_regions",std::set<std::string>{});
     v.selectable=o.value("selectable",true);
     v.physics=runtime::physics_object_from_json(o.value("physics",J{}));
+    v.ragdoll=runtime::ragdoll_from_json(o.value("ragdoll",J{}));
     v.favorites=read_favorites(o.value("favorites",J{}));v.unlimited_morphs=o.at("unlimited").get<std::set<std::string>>();
     const bool male=runtime::growth_male(target);
     // 旧版男性可能保存了从未参与求值的 Baby 开关。

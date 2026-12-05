@@ -64,6 +64,8 @@ ParameterPanel::ParameterPanel(QWidget *parent):QWidget(parent) {
   for(auto it=overrides.cbegin();it!=overrides.cend();++it) favorite_overrides_[it.key().toStdString()]=it.value().toBool();
   connect(search_,&QLineEdit::textChanged,this,[this]{filter();});connect(hidden_,&QCheckBox::toggled,this,[this]{filter();});
   connect(groups_,&QTreeWidget::currentItemChanged,this,[this]{wheel_selection(-1);filter();});
+  connect(groups_,&QTreeWidget::itemExpanded,this,[this](QTreeWidgetItem *item){group_expansion_[item->data(0,Qt::UserRole).toString()]=true;});
+  connect(groups_,&QTreeWidget::itemCollapsed,this,[this](QTreeWidgetItem *item){group_expansion_[item->data(0,Qt::UserRole).toString()]=false;});
   connect(tree_,&QTreeWidget::currentItemChanged,this,[this](QTreeWidgetItem *item){current_=item?item->data(0,Qt::UserRole).toInt():-1;if(current_!=wheel_selected_) wheel_selection(-1);});
   connect(tree_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{mount();});
   auto *timer=new QTimer(this);connect(timer,&QTimer::timeout,this,[this]{mount();});timer->start(150);
@@ -280,7 +282,11 @@ void ParameterPanel::rebuild() {
   }
   groups_->setCurrentItem(all);
   for(QTreeWidgetItemIterator it(groups_);*it;++it) if((*it)->data(0,Qt::UserRole).toString()==selected_group) {groups_->setCurrentItem(*it);break;}
-  groups_->expandToDepth(1);filter();
+  for(const auto &[path,item]:paths)if(item->childCount()){
+    const auto saved=group_expansion_.find(path);
+    item->setExpanded(saved==group_expansion_.end()?path.count('/')<=2:saved->second);
+  }
+  filter();
 }
 void ParameterPanel::filter() {
   QSignalBlocker scroll(tree_->verticalScrollBar());

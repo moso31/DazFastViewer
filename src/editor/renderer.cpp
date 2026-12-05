@@ -9,6 +9,7 @@
 #include "editor/render_edit_queue.h"
 #include "editor/deformation_refiner.h"
 #include "editor/physics_present.h"
+#include "editor/ragdoll_marker_draw.h"
 #include "viewport/display.h"
 #include "viewport/overlay.h"
 #include "runtime/picking.h"
@@ -31,12 +32,16 @@ Renderer::Renderer(HWND host,int width,int height,const std::filesystem::path &o
   window_=std::make_unique<Window>(width,height,false,&telemetry_,0,host);
   thread_=std::jthread([this](std::stop_token stop) {run(stop);});
 }
-Renderer::~Renderer() {thread_.request_stop();if(thread_.joinable()) thread_.join();}
+Renderer::~Renderer() {window_->overlay_input={};thread_.request_stop();if(thread_.joinable()) thread_.join();}
+void Renderer::swap_viewport(std::shared_ptr<const RagdollMarkerFrame> markers){
+  // 按下和释放都读取已经交换到前台的命中区域，即使相机刚刚收到另一批鼠标输入。
+  std::lock_guard lock(marker_mutex_);window_->swap();displayed_markers_=std::move(markers);
+}
 void Renderer::set_document(std::shared_ptr<const Document> document,const Snapshot &snapshot,bool frame_scene) {
   if(frame_scene) {ir::Bounds bounds;for(const auto &target:document->catalog.targets) {const auto &i=document->loaded.scene.instances[target.instance];if(i.visible) for(auto p:document->loaded.scene.meshes[i.mesh].positions) bounds.add(i.transform.point(p));}
     if(!document->cities.empty()){const GroupFrames frames(*document,snapshot.group_transforms);for(const auto &c:document->cities){const auto transform=frames.delta(c->id)*ir::Transform::translate({float(c->config.origin_x),float(c->config.origin_y),float(c->config.origin_z)});for(const auto &cell:c->cells)for(int k=0;k<8;++k)bounds.add(transform.point({k&1?cell.bounds.maximum.x:cell.bounds.minimum.x,k&2?cell.bounds.maximum.y:cell.bounds.minimum.y,k&4?cell.bounds.maximum.z:cell.bounds.minimum.z}));}}frame(bounds);}
   std::lock_guard lock(mutex_);
-  if(snapshot_.generation!=snapshot.generation){liquid_frames_.clear();liquid_requests_.clear();}
+  if(snapshot_.generation!=snapshot.generation){liquid_frames_.clear();liquid_requests_.clear();ragdoll_requests_.clear();}
   document_=std::move(document);snapshot_=snapshot;
   if(sampling_.rebuild_probe) telemetry_.event("document_submitted");
 }
@@ -66,8 +71,10 @@ void Renderer::retry_resources() {std::lock_guard lock(mutex_);++retry_resources
 void Renderer::select(uint64_t generation,int target,int joint,std::vector<Selection> selections,bool ik_allowed,const std::string &group) {std::lock_guard lock(mutex_);selected_group_=group;selection_generation_=generation;selected_target_=target;selected_joint_=joint;selections_=std::move(selections);ik_allowed_=ik_allowed;++window_->pose_selection;}
 RenderStatus Renderer::status() {std::lock_guard lock(mutex_);return status_;}
 CameraState Renderer::input_camera() {return window_->mailbox.latest();}
-std::future<ViewportCapture> Renderer::capture(uint64_t generation,uint64_t revision){
-  std::lock_guard lock(mutex_);capture_=std::make_unique<CaptureRequest>();capture_->generation=generation;capture_->revision=revision;capture_->camera_epoch=window_->mailbox.latest().epoch;return capture_->result.get_future();
+std::future<ViewportCapture> Renderer::capture(uint64_t generation,uint64_t revision,CaptureLayer layer){
+  std::lock_guard lock(mutex_);
+  capture_=std::make_unique<CaptureRequest>(CaptureRequest{generation,revision,window_->mailbox.latest().epoch,layer,{}});
+  return capture_->result.get_future();
 }
 void Renderer::cancel_capture(){std::lock_guard lock(mutex_);capture_.reset();}
 std::future<liquid::Inputs> Renderer::liquid_inputs(uint64_t generation,uint64_t revision,const liquid::System &system) {
@@ -82,22 +89,35 @@ void Renderer::liquid_frame(uint64_t generation,const std::string &id,std::share
   std::lock_guard lock(mutex_);
   if(document_&&snapshot_.generation==generation&&document_->liquids.contains(id))liquid_frames_[id]=std::move(mesh);
 }
+std::future<runtime::RagdollInputs> Renderer::ragdoll_inputs(uint64_t generation,uint64_t revision,size_t target,std::vector<uint32_t> obstacles) {
+  std::lock_guard lock(mutex_);
+  RagdollRequest request{generation,revision,target,std::move(obstacles),{}};
+  auto result=request.result.get_future();
+  if(!document_||snapshot_.generation!=generation||!status_.error.empty())
+    request.result.set_exception(std::make_exception_ptr(std::runtime_error(status_.error.empty()?"布娃娃场景已切换":status_.error)));
+  else {ragdoll_requests_.push_back(std::move(request));edit_wake_.notify_one();}
+  return result;
+}
 std::future<water::Inputs> Renderer::water_inputs(uint64_t generation,uint64_t revision,const water::Water &w){
   std::lock_guard lock(mutex_);water_request_=std::make_unique<WaterRequest>();water_request_->generation=generation;water_request_->revision=revision;water_request_->water=w;return water_request_->result.get_future();
 }
-void Renderer::capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera){
-  std::unique_ptr<CaptureRequest> request;{std::lock_guard lock(mutex_);if(!capture_||capture_->generation!=generation||capture_->revision!=revision)return;request=std::move(capture_);}
+void Renderer::capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera,CaptureLayer layer){
+  std::unique_ptr<CaptureRequest> request;
+  {std::lock_guard lock(mutex_);if(!capture_||capture_->layer!=layer||capture_->generation!=generation||capture_->revision!=revision)return;request=std::move(capture_);}
   try{
     if(camera.epoch!=request->camera_epoch)throw std::runtime_error("保存期间视口发生变化，请重新保存");
     const int w=window_->width,h=window_->height,n=std::min(w,h);if(n<=0)throw std::runtime_error("视口尺寸无效");
-    ViewportCapture result;result.size=n;result.rgba.resize(size_t(n)*n*4);result.view={camera.target.x,camera.target.y,camera.target.z,camera.distance,camera.yaw,camera.pitch};
+    ViewportCapture result;
+    result.width=layer==CaptureLayer::scene_thumbnail?n:w;result.height=layer==CaptureLayer::scene_thumbnail?n:h;
+    result.rgba.resize(size_t(result.width)*result.height*4);
+    result.view={camera.target.x,camera.target.y,camera.target.z,camera.distance,camera.yaw,camera.pitch};
     GLint alignment=4,buffer=GL_BACK;glGetIntegerv(GL_PACK_ALIGNMENT,&alignment);glGetIntegerv(GL_READ_BUFFER,&buffer);glPixelStorei(GL_PACK_ALIGNMENT,1);glReadBuffer(GL_BACK);
-    glReadPixels((w-n)/2,(h-n)/2,n,n,GL_RGBA,GL_UNSIGNED_BYTE,result.rgba.data());glPixelStorei(GL_PACK_ALIGNMENT,alignment);glReadBuffer(buffer);
-    if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("视口缩略图读取失败");request->result.set_value(std::move(result));
+    glReadPixels((w-result.width)/2,(h-result.height)/2,result.width,result.height,GL_RGBA,GL_UNSIGNED_BYTE,result.rgba.data());glPixelStorei(GL_PACK_ALIGNMENT,alignment);glReadBuffer(buffer);
+    if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("视口图像读取失败");request->result.set_value(std::move(result));
   }catch(...){request->result.set_exception(std::current_exception());}
 }
 void Renderer::camera_view(const std::array<float,6> &v) {window_->camera.target={v[0],v[1],v[2]};window_->camera.distance=v[3];window_->camera.yaw=v[4];window_->camera.pitch=v[5];window_->publish();}
-void Renderer::keyboard(int key,bool pressed) {SetFocus(window_->hwnd);PostMessageW(window_->hwnd,pressed?WM_KEYDOWN:WM_KEYUP,WPARAM(key),0);}
+void Renderer::keyboard(int key,bool pressed) {if(!window_->automated_pointer)SetFocus(window_->hwnd);PostMessageW(window_->hwnd,pressed?WM_KEYDOWN:WM_KEYUP,WPARAM(key),0);}
 void Renderer::orbit(float x,float y) {window_->camera.orbit(x,y);window_->publish();}
 void Renderer::run(std::stop_token stop) {
   using namespace ccl;
@@ -106,6 +126,7 @@ void Renderer::run(std::stop_token stop) {
   nlohmann::json sampling_report;
   std::atomic<size_t> gpu_device_bytes{0},gpu_host_bytes{0};
   std::ofstream progress_log(output_/"cycles-progress.log");std::string last_progress;
+  RagdollMarkerProjection pin_projection;RagdollMarkerDraw pin_draw;
   HoverOverlay overlay;runtime::PickingScene picking;std::vector<runtime::JointRegions> regions;std::vector<uint8_t> pickable;bool geometry_dirty=true;uint64_t clicks=0,pick_revision=0;
   std::vector<std::vector<uint32_t>> head_indices;
   std::vector<bool> pick_selectable;std::map<std::string,NodeProperties> pick_nodes;
@@ -129,6 +150,7 @@ void Renderer::run(std::stop_token stop) {
   bool physics_display_wait=false;uint64_t physics_display_camera=0,physics_display_ticket=0;
   auto retire_physics=[&](std::shared_ptr<PreparedPhysics> value){if(value)physics_retired.push_back(std::async(std::launch::async,[this,value=std::move(value)]()mutable{release_physics_present(std::move(value),*window_);}));};
   auto cleanup=[&] {
+    pin_projection.clear();{std::lock_guard lock(marker_mutex_);displayed_markers_.reset();}
     physics_display_wait=false;
     ++physics_ticket;physics_service.cancel();physics_service.retire(std::move(physics_pending));
     if(physics_commit.valid())try{physics_commit.get();}catch(...){}
@@ -142,11 +164,11 @@ void Renderer::run(std::stop_token stop) {
         {"adaptive_threshold",integrator.get_adaptive_threshold()},{"min_bounces",integrator.get_min_bounce()},{"transparent_min_bounces",integrator.get_transparent_min_bounce()},
         {"sampling_pattern",sampling_.blue_noise?"blue_noise_first":"tabulated_sobol"},{"background_mis",background.use_mis},{"background_map_resolution",{background.map_res_x,background.map_res_y}}};
       try {
-        GLContext::Binding binding(window_->present_context);overlay.release();if(display) display->release_present_resources();
+        GLContext::Binding binding(window_->present_context);pin_draw.release();overlay.release();if(display) display->release_present_resources();
       } catch(const std::exception &e) {
         telemetry_.graphics("cleanup_failure",e.what());
         // 无法访问的 GL 对象留给旧共享组销毁，CPU 侧不能沿用旧编号。
-        overlay=HoverOverlay{};
+        overlay=HoverOverlay{};pin_draw=RagdollMarkerDraw{};
       }
       sampling_report["update_interval_seconds"]=sampling_.update_interval_seconds;sampling_report["prune_hidden"]=sampling_.prune_hidden;sampling_report["texture_limit"]=sampling_.texture_limit;
       sampling_report["subsurface"]=sampling_.subsurface;sampling_report["bump_and_normal"]=sampling_.bump_and_normal;
@@ -242,7 +264,7 @@ void Renderer::run(std::stop_token stop) {
       buffers.width=buffers.full_width=width;buffers.height=buffers.full_height=height;applied_percent=quality.percent;
     };
     Snapshot desired;InstanceGrounds applied_instance_ground;bool edit_affects_render=false;
-    RenderEditQueue queued;bool clay_wait=false;uint64_t gpu_revision=0;
+    RenderEditQueue queued;bool clay_wait=false,ragdoll_resume_pending=false,ragdoll_return_frame=false;uint64_t gpu_revision=0;
     std::vector<ir::SubdivisionSettings> queued_subdivision_before;
     auto reset_render_state=[&] {
       finish_prepare();
@@ -252,12 +274,13 @@ void Renderer::run(std::stop_token stop) {
       current.reset();picking={};regions.clear();head_indices.clear();pickable.clear();instance_groups.reset();geometry_dirty=true;
       previous_positions.clear();displacements.clear();powerpose_reference.clear();
       pose_drag.active=powerpose_drag.active=gizmo_drag.active=false;pose_recovery={};pose_paused=false;gizmo_valid=false;
-      queued.clear();clay_wait=false;gpu_revision=0;
+      queued.clear();clay_wait=ragdoll_resume_pending=ragdoll_return_frame=false;gpu_revision=0;
       queued_subdivision_before.clear();
       ++window_->pose_selection;pose_serial=window_->pose_pointer().serial;gizmo_selection=gizmo_revision=UINT64_MAX;
       state={};state.clicks=clicks;telemetry_.displayed_epoch=0;telemetry_.displayed_samples=0;
     };
     while(!stop.stop_requested()) {
+      RagdollView ragdoll_view;
       std::shared_ptr<const Document> document;std::string selected_group;
       std::vector<Selection> selections;int width,height,selected_target,selected_joint;uint64_t selection_generation,retry;
       bool editing,ik_allowed;double preview_until,resize_until,cloud_edit_until;
@@ -265,7 +288,8 @@ void Renderer::run(std::stop_token stop) {
       runtime::PowerPoseInput powerpose;
       GizmoSettings gizmo_settings;
       uint64_t material_hover_generation;std::vector<std::pair<size_t,size_t>> material_hover;
-      {std::lock_guard lock(mutex_);material_hover_generation=material_hover_generation_;material_hover=material_hover_;}
+      {std::lock_guard lock(mutex_);material_hover_generation=material_hover_generation_;material_hover=material_hover_;ragdoll_view=ragdoll_view_;}
+      const bool ragdoll_clay=ragdoll_view.clay;
       {std::lock_guard lock(mutex_);document=document_;if(document&&(desired.generation!=snapshot_.generation||desired.revision!=snapshot_.revision)){desired=snapshot_;source_lights=desired.lights;}selected_group=selected_group_;width=requested_width_;height=requested_height_;selected_target=selected_target_;selected_joint=selected_joint_;selections=selections_;selection_generation=selection_generation_;retry=retry_resources_;editing=edit_active_&&snapshot_.revision>=interaction_revision_;preview_until=edit_preview_until_;resize_until=resize_preview_until_;pose_pins=pose_pins_;ik_allowed=ik_allowed_;}
       {std::lock_guard lock(mutex_);powerpose=powerpose_input_;gizmo_settings=gizmo_settings_;quality=quality_;}
       {std::lock_guard lock(mutex_);cloud_edit_until=cloud_edit_until_;}
@@ -284,7 +308,7 @@ void Renderer::run(std::stop_token stop) {
       for(auto it=physics_retired.begin();it!=physics_retired.end();)if(physics_ready(*it)){try{it->get();}catch(...){}it=physics_retired.erase(it);}else ++it;
       // 场景切换期间提交线程仍拥有旧会话；保持相机反馈，直到可以安全回收。
       if(physics_commit.valid()&&!physics_ready(physics_commit)&&current!=document){
-        ++physics_ticket;physics_service.cancel();GLContext::Binding b(window_->present_context);auto c=window_->mailbox.latest();overlay.draw_pose(c,window_->width,window_->height,{},{},{},{});window_->swap();state.camera=c;publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;
+        ++physics_ticket;physics_service.cancel();GLContext::Binding b(window_->present_context);auto c=window_->mailbox.latest();overlay.draw_pose(c,window_->width,window_->height,{},{},{},{});swap_viewport();state.camera=c;publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;
       }
       if(current!=document&&physics_document){
         ++physics_ticket;physics_service.cancel();physics_service.retire(std::move(physics_pending));
@@ -318,6 +342,14 @@ void Renderer::run(std::stop_token stop) {
         graphics_stable_since=0;last_progress.clear();
       }
       window_->check_graphics();
+      if(session&&ragdoll_clay!=state.ragdoll_clay){
+        ragdoll_resume_pending=!ragdoll_clay&&queued.pending;
+        ragdoll_return_frame=!ragdoll_clay;
+        if(ragdoll_resume_pending)clay_wait=true;
+        session->set_pause(ragdoll_clay||ragdoll_resume_pending||pose_paused||state.ragdoll_render_paused);
+        state.ragdoll_clay=ragdoll_clay;state.ragdoll_clay_revision=state.ragdoll_refined_revision=0;
+        telemetry_.event(ragdoll_clay?"ragdoll_clay_begin":"ragdoll_clay_end");
+      }
       RenderQuality render_quality;{std::lock_guard lock(mutex_);render_quality=requested_render_quality_;}
       if(render_quality!=static_cast<const RenderQuality &>(sampling_)) {
         // 先停止旧 GPU 会话并销毁 ImageManager/设备，再创建新纹理。
@@ -336,7 +368,8 @@ void Renderer::run(std::stop_token stop) {
         diagnostics::EventProfile profile(sampling_.rebuild_probe,[&](const char *name,double ms){telemetry_.event(name,{},ms);});
         auto preparing=[&]{
           if(!pending_prepare.valid()||pending_prepare.wait_for(std::chrono::seconds(0))==std::future_status::ready)return false;
-          if(display){GLContext::Binding binding(window_->present_context);glViewport(0,0,window_->width,window_->height);glClear(GL_COLOR_BUFFER_BIT);display->draw({});window_->swap();}
+          if(display){GLContext::Binding binding(window_->present_context);glViewport(0,0,window_->width,window_->height);glClear(GL_COLOR_BUFFER_BIT);
+            if(ragdoll_clay)overlay.draw_pose(window_->mailbox.latest(),window_->width,window_->height,{},{},{},{});else display->draw({});swap_viewport();}
           publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));return true;
         };
         if(preparing())continue;
@@ -378,6 +411,7 @@ void Renderer::run(std::stop_token stop) {
         water_lod.cancel();water_ticket=0;water_revision=desired.revision;
         camera_epoch=camera.epoch;camera_width=window_->width;camera_height=window_->height;
         set_quality(camera.navigating||now()<camera.preview_until);
+        const bool defer_scene_sync=session&&ragdoll_clay;
         if(!session) {
         SceneParams scene_params;scene_params.background=false;scene_params.bvh_type=BVH_TYPE_DYNAMIC;
         scene_params.use_texture_cache=false;scene_params.auto_texture_cache=false;
@@ -404,8 +438,8 @@ void Renderer::run(std::stop_token stop) {
           const auto begin=now();adapter=std::make_unique<CyclesAdapter>(*session->scene,false,sampling_.prune_hidden,sampling_);adapter->load(*pending_scene);timing("adapter_load",begin);
           auto driver=std::make_unique<Display>(*window_,telemetry_,session->dfv_render_epoch,session->dfv_render_samples,false);
           display=driver.get();display->set_options(desired.options);session->set_display_driver(std::move(driver));
-          session->dfv_requested_epoch=++epoch;session->reset(params,buffers);session->start();
-        } else {
+          session->set_pause(ragdoll_clay);session->dfv_requested_epoch=++epoch;session->reset(params,buffers);session->start();
+        } else if(!defer_scene_sync) {
           const auto begin=now();thread_scoped_lock lock(session->scene->mutex);
           const bool changed=adapter->synchronize(*pending_scene);timing("scene_incremental_sync",begin,desired.revision);display->set_options(desired.options);
           if(changed) {session->dfv_requested_epoch=++epoch;session->reset(params,buffers);}
@@ -426,10 +460,12 @@ void Renderer::run(std::stop_token stop) {
         }
         geometry_dirty=true;edit_affects_render=false;previous_positions.clear();displayed_liquids.clear();
         applied_revision=attempted_revision=desired.revision;
-        gpu_revision=applied_revision;queued.clear();clay_wait=false;pose_recovery={};
+        gpu_revision=defer_scene_sync?0:applied_revision;queued.clear();if(defer_scene_sync)queued.merge({},true);
+        clay_wait=defer_scene_sync;ragdoll_resume_pending=false;pose_recovery={};
         queued_subdivision_before.clear();
-        {Frame f;f.epoch=epoch;f.id=applied_revision;f.width=buffers.width;f.height=buffers.height;telemetry_.event("edit_reset",f);}
+        if(!defer_scene_sync){Frame f;f.epoch=epoch;f.id=applied_revision;f.width=buffers.width;f.height=buffers.height;telemetry_.event("edit_reset",f);}
         state={};state.city=city_runtime.stats;state.clicks=clicks;state.generation=current->generation;state.applied_revision=applied_revision;measured_evaluation=measured_skinning=measured_transform=UINT64_MAX;
+        state.ragdoll_clay=ragdoll_clay;session->set_pause(ragdoll_clay);
       }
       auto &render_scene=*render_scene_ptr;
       if(physics_document!=current||!same_physics_input(physics_input,desired)||physics_options!=wanted_physics){
@@ -548,7 +584,7 @@ void Renderer::run(std::stop_token stop) {
           overlay.draw_pose(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.proxy,gizmo_drag.world,{},gizmo_drag.pivot(),proxy_excluded(gizmo_drag.target));
           const auto shape=gizmo_shape(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.pivot(),gizmo_drag.orientation(),gizmo_settings,gizmo_dpi,gizmo_drag.enabled);
           overlay.draw_gizmo(shape,window_->width,window_->height,gizmo_drag.handle,gizmo_dpi);state.gizmo_shape=shape;state.gizmo_pointer=pointer;
-          window_->swap();binding.release();window_->check_graphics();state.pose_dragging=true;
+          swap_viewport();binding.release();window_->check_graphics();state.pose_dragging=true;
           if(updated) {state.pose_latency_ms=(now()-pointer.input_seconds)*1000;telemetry_.event("gizmo_proxy_present",{},state.pose_latency_ms);}
           publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;
         }
@@ -596,7 +632,7 @@ void Renderer::run(std::stop_token stop) {
           GLContext::Binding binding(window_->present_context);glViewport(0,0,window_->width,window_->height);
           const auto goal=powerpose_drag.bones.empty()?powerpose_drag.world.point({}):powerpose_drag.bones.front().second;
           overlay.draw_pose(powerpose_drag.camera,window_->width,window_->height,powerpose_drag.proxy,powerpose_drag.world,powerpose_drag.bones,goal,proxy_excluded(powerpose_drag.press.target));
-          window_->swap();binding.release();window_->check_graphics();state.pose_dragging=true;state.pose_powerpose=true;state.pose_skin=powerpose.skin;
+          swap_viewport();binding.release();window_->check_graphics();state.pose_dragging=true;state.pose_powerpose=true;state.pose_skin=powerpose.skin;
           if(updated) {state.pose_latency_ms=(now()-powerpose.input_seconds)*1000;telemetry_.event("powerpose_proxy_present",{},state.pose_latency_ms);}
           publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;
         }
@@ -643,12 +679,12 @@ void Renderer::run(std::stop_token stop) {
           if(!pose_paused) {session->set_pause(true);pose_paused=true;telemetry_.event("ik_preview_begin");}
           GLContext::Binding binding(window_->present_context);glViewport(0,0,window_->width,window_->height);
           overlay.draw_pose(pose_drag.camera(),window_->width,window_->height,pose_drag.proxy,pose_drag.world(),pose_drag.bones,pose_drag.world().point(pose_drag.goal.position),proxy_excluded(pose_drag.target));
-          window_->swap();binding.release();window_->check_graphics();state.pose_dragging=true;state.pose_joint=pose_drag.joint;state.pose_skin=pose_drag.skin;
+          swap_viewport();binding.release();window_->check_graphics();state.pose_dragging=true;state.pose_joint=pose_drag.joint;state.pose_skin=pose_drag.skin;
           if(updated) {state.pose_latency_ms=(now()-pointer.input_seconds)*1000;telemetry_.event("ik_proxy_present",{},state.pose_latency_ms);}
           publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;
         }
       }
-      if(pose_paused) {session->set_pause(false);pose_paused=false;telemetry_.event("ik_preview_end");}
+      if(pose_paused) {session->set_pause(ragdoll_clay||ragdoll_resume_pending||state.ragdoll_render_paused);pose_paused=false;telemetry_.event("ik_preview_end");}
       if(session->progress.get_error()) throw std::runtime_error(session->progress.get_error_message());
       std::string progress,detail;session->progress.get_status(progress,detail);
       progress+=" | "+detail;
@@ -662,7 +698,7 @@ void Renderer::run(std::stop_token stop) {
         (edit_pending&&!state.pending_payloads&&state.resource_error.empty())));
       if(clay_wait)wanted_preview=false;
       const bool resolution_changed=quality.percent!=applied_percent;
-      const bool quality_changed=wanted_preview!=preview||resolution_changed;
+      const bool quality_changed=!ragdoll_clay&&(wanted_preview!=preview||resolution_changed);
       ir::Delta delta;bool new_render_edit=false,subdivision_edit=false,material_layout_edit=false,refinement_finished=false;
       const bool city_pending=!current->cities.empty()&&!navigation_preview&&city_camera_epoch!=camera.epoch;
       const auto current_waters=water::effective(*current,desired);
@@ -672,7 +708,7 @@ void Renderer::run(std::stop_token stop) {
       std::vector<ir::SubdivisionSettings> previous_subdivision;
       // 进入预览时允许取消尚未出图的完整渲染；预览之间仍等待出图，防止连续输入饿死渲染。
       if((quality_changed || size_changed || camera.epoch!=camera_epoch || edit_pending || city_pending || water_pending) &&
-         (edit_pending||clay_wait||resolution_changed||(wanted_preview&&!preview)||((telemetry_.displayed_epoch.load()>=epoch||
+         (ragdoll_clay||edit_pending||clay_wait||resolution_changed||(wanted_preview&&!preview)||((telemetry_.displayed_epoch.load()>=epoch||
            (pose_recovery.active&&display->drawn_frame().epoch>=epoch))&&session->ready_to_reset()))) {
         if(desired.generation==current->generation && desired.revision!=attempted_revision && now()>=cloud_edit_until) {
           try {
@@ -737,7 +773,7 @@ void Renderer::run(std::stop_token stop) {
         if(!camera_only_update&&(refine_pending||!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.grafts.empty()||!delta.masks.empty()))clay_wait=true;
         if(clay_wait)wanted_preview=false;
         if(subdivision_edit&&queued_subdivision_before.empty())queued_subdivision_before=previous_subdivision;
-        if(wanted_preview!=preview||resolution_changed||new_render_edit||delta.camera)queued.merge(delta,subdivision_edit||material_layout_edit);
+        if((!ragdoll_clay&&(wanted_preview!=preview||resolution_changed))||new_render_edit||delta.camera)queued.merge(delta,subdivision_edit||material_layout_edit);
         state.applied_revision=applied_revision;
       }
       if(auto result=water_lod.take();result&&result->ticket==water_ticket&&water_revision==desired.revision&&(!automatic_water||water_camera_epoch==camera.epoch)){
@@ -790,7 +826,7 @@ void Renderer::run(std::stop_token stop) {
       }
       // 拖动期间只更新白模；松手后尝试提交，锁繁忙时保留最新 Delta，下一轮继续处理输入。
       auto submit_geometry=[&]{
-        if(refine_pending||physics_commit.valid()||!queued.pending||(clay_wait&&editing))return;
+        if(ragdoll_clay||refine_pending||physics_commit.valid()||!queued.pending||(clay_wait&&editing))return;
         {std::lock_guard lock(mutex_);if(document_!=group_source||snapshot_.generation!=desired.generation||snapshot_.revision!=applied_revision||now()<cloud_edit_until_)return;}
         thread_scoped_lock lock(session->scene->mutex,std::try_to_lock);
         if(lock.owns_lock()) {
@@ -811,6 +847,26 @@ void Renderer::run(std::stop_token stop) {
       if(!first_clay_pending)submit_geometry();
       RenderProbe probe;{std::lock_guard lock(mutex_);probe=probe_;}
       if(!refine_pending) {
+        std::deque<RagdollRequest> actors;
+        {std::lock_guard lock(mutex_);while(!ragdoll_requests_.empty()){
+          const auto &front=ragdoll_requests_.front();
+          if(front.generation==current->generation&&front.revision>applied_revision)break;
+          actors.push_back(std::move(ragdoll_requests_.front()));ragdoll_requests_.pop_front();
+        }}
+        for(auto &request:actors)try{
+          if(request.generation!=current->generation||request.revision!=applied_revision)throw std::runtime_error("布娃娃输入场景已改变");
+          runtime::RagdollInputs in;const auto s=current->formulas.graphs.at(request.target).skin;
+          in.skin=std::shared_ptr<const runtime::Skin>(current,&current->skeletons.skins.at(s));
+          in.input=runtime->input_poses().at(s);in.effective=runtime->effective_poses().at(s);
+          in.resolve_pose=runtime->actor_pose_resolver(request.target);
+          in.skin_source=runtime->skin_source(s);in.world=render_scene.instances.at(in.skin->instance).transform;
+          for(auto i:request.obstacles){const auto &obj=render_scene.instances.at(i);if(!obj.visible)continue;
+            const auto &mesh=render_scene.meshes.at(obj.mesh);runtime::RagdollCollider collider;collider.world=obj.transform;
+            collider.mesh.positions=mesh.positions;for(const auto &tri:mesh.triangles)if(mesh.draws(tri))collider.mesh.triangles.push_back(tri);
+            if(!collider.mesh.triangles.empty())in.colliders.push_back(std::move(collider));
+          }
+          request.result.set_value(std::move(in));
+        }catch(...){request.result.set_exception(std::current_exception());}
         std::deque<LiquidRequest> ready;
         {std::lock_guard lock(mutex_);while(!liquid_requests_.empty()){
           auto &front=liquid_requests_.front();
@@ -822,13 +878,29 @@ void Renderer::run(std::stop_token stop) {
           request.result.set_value(liquid::inputs(render_scene,request.system));
         }catch(...){request.result.set_exception(std::current_exception());}
       }
+      // 退出编辑时先呈现一张光追画面，再为仍在后台运行的批量解算暂停渲染。
+      const bool hold_ragdoll=ragdoll_hold_generation_.load()==current->generation&&!ragdoll_return_frame&&
+        !refine_pending&&(ragdoll_clay||!queued.pending)&&!physics_commit.valid()&&!pose_recovery.active&&desired.revision==applied_revision;
+      if(hold_ragdoll!=state.ragdoll_render_paused){
+        session->set_pause(ragdoll_clay||ragdoll_resume_pending||hold_ragdoll);state.ragdoll_render_paused=hold_ragdoll;
+        if(hold_ragdoll)++state.ragdoll_holds;
+        telemetry_.event(hold_ragdoll?"ragdoll_render_pause":"ragdoll_render_resume");
+      }
+      if(hold_ragdoll&&!ragdoll_clay){
+        publish_state();
+        std::unique_lock lock(mutex_);
+        while(!stop.stop_requested()&&ragdoll_requests_.empty()&&snapshot_.revision==desired.revision&&
+              snapshot_.generation==current->generation&&ragdoll_hold_generation_.load()==current->generation&&!ragdoll_view_.clay)
+          edit_wake_.wait_for(lock,std::chrono::milliseconds(50));
+        continue;
+      }
       std::unique_ptr<WaterRequest> water_request;
       {std::lock_guard lock(mutex_);if(water_request_&&(water_request_->generation!=current->generation||water_request_->revision<=applied_revision))water_request=std::move(water_request_);}
       if(water_request){try{
         if(water_request->generation!=current->generation||water_request->revision!=applied_revision)throw std::runtime_error("海岸线输入已改变，请重算");
         const auto begin=now();water_request->result.set_value(water::inputs(*current,render_scene,water_request->water));timing("water_inputs",begin,applied_revision);
       }catch(...){water_request->result.set_exception(std::current_exception());}}
-      if(!physics_commit.valid()&&probe.serial!=state.probe_serial&&session->ready_to_reset()) {
+      if(!ragdoll_clay&&!ragdoll_resume_pending&&!physics_commit.valid()&&probe.serial!=state.probe_serial&&session->ready_to_reset()) {
         freeze_water_lod=probe.freeze_water_lod;water_lod.cancel();water_ticket=0;water_camera_epoch=0;
         ir::Delta experiment;
         for(uint32_t i=0;i<render_scene.materials.size();++i) {
@@ -848,7 +920,7 @@ void Renderer::run(std::stop_token stop) {
           session->dfv_requested_epoch=++epoch;session->reset(params,buffers);}
         state.probe_serial=probe.serial;Frame f;f.id=probe.serial;f.epoch=epoch;telemetry_.event("render_probe",f);
       }
-      if(!physics_commit.valid()&&physics_prepared&&now()-physics_last_commit>=1.0/physics_options.refresh_hz&&display->drawn_frame().id!=physics_last_render_frame&&!queued.pending&&!editing&&!navigation_preview&&!pose_recovery.active&&!pose_drag.active&&!powerpose_drag.active&&!gizmo_drag.active&&!clay_wait&&desired.revision==applied_revision){
+      if(!ragdoll_clay&&!physics_commit.valid()&&physics_prepared&&now()-physics_last_commit>=1.0/physics_options.refresh_hz&&display->drawn_frame().id!=physics_last_render_frame&&!queued.pending&&!editing&&!navigation_preview&&!pose_recovery.active&&!pose_drag.active&&!powerpose_drag.active&&!gizmo_drag.active&&!clay_wait&&desired.revision==applied_revision){
         physics_last_commit=now();physics_last_render_frame=display->drawn_frame().id;
         physics_installing=std::move(physics_prepared);physics_commit_ticket=physics_ticket;const auto ticket=physics_commit_ticket;const auto requested=++epoch;
         auto *engine=session.get();auto *bridge=adapter.get();auto result=physics_installing->result;auto settings=params;auto dimensions=buffers;
@@ -891,18 +963,24 @@ void Renderer::run(std::stop_token stop) {
         }
       }
       glViewport(0,0,window_->width,window_->height);glClearColor(.035f,.04f,.05f,1);glClear(GL_COLOR_BUFFER_BIT);
-      if(!physics_commit.valid()&&!(clay_wait&&queued.pending&&!physics_display_wait))session->draw();
-      else display->draw({}); // 只访问三缓冲显示邮箱，不等待 Cycles 的场景锁。
+      if(!ragdoll_clay){
+        if(!physics_commit.valid()&&!(clay_wait&&queued.pending&&!physics_display_wait))session->draw();
+        else display->draw({}); // 只访问三缓冲显示邮箱，不等待 Cycles 的场景锁。
+      }
       const auto beauty=display->drawn_frame();
-      if(beauty.id&&beauty.epoch>=epoch&&camera.epoch==camera_epoch&&!queued.pending&&!editing&&!preview&&!pose_recovery.active&&!clay_wait&&applied_revision==desired.revision)
+      if(!ragdoll_clay&&beauty.id&&beauty.epoch>=epoch&&camera.epoch==camera_epoch&&!queued.pending&&!editing&&!preview&&!pose_recovery.active&&!clay_wait&&applied_revision==desired.revision)
         capture_frame(current->generation,applied_revision,camera);
       if(pose_recovery.active&&desired.revision>pose_recovery.revision&&applied_revision==desired.revision)pose_recovery.active=false;
       if(!physics_commit.valid()&&clay_wait&&!editing&&!pose_recovery.active&&!queued.pending&&gpu_revision==desired.revision&&beauty.epoch>=epoch){std::lock_guard lock(mutex_);if(snapshot_.revision==desired.revision&&snapshot_.generation==desired.generation&&!edit_active_)clay_wait=false;}
-      state.pose_restoring=pose_recovery.active||clay_wait;
+      state.pose_restoring=pose_recovery.active||(!ragdoll_clay&&clay_wait);
       if(!clay_wait||camera.epoch!=physics_display_camera||physics_ticket.load()!=physics_display_ticket||editing)physics_display_wait=false;
       // 仅物理更新时保留上一张完整画面，避免持续模拟造成白模闪烁；操作相机立即使用交互预览。
       bool first_clay_drawn=false;
-      if(clay_wait&&!pose_recovery.active&&!(physics_display_wait&&beauty.id)){overlay.draw_pose(camera,window_->width,window_->height,{}, {},{},{});++state.clay_presentations;first_clay_drawn=clay_revision!=applied_revision;Frame f;f.id=applied_revision;telemetry_.event("edit_clay_present",f);}
+      if(!pose_recovery.active&&(ragdoll_clay||(clay_wait&&!(physics_display_wait&&beauty.id)))){
+        overlay.draw_pose(camera,window_->width,window_->height,{}, {},{},{});++state.clay_presentations;first_clay_drawn=clay_revision!=applied_revision;
+        if(!ragdoll_clay||first_clay_drawn){Frame f;f.id=applied_revision;telemetry_.event("edit_clay_present",f);}
+        if(ragdoll_clay&&!refine_pending&&camera.epoch==camera_epoch&&applied_revision==desired.revision)capture_frame(current->generation,applied_revision,camera);
+      }
       // 松手后的等待使用本次手势的白模和输入版本，不能借用另一种工具的旧状态。
       if(pose_recovery.active) {
         if(pose_recovery.gizmo) {
@@ -914,7 +992,7 @@ void Renderer::run(std::stop_token stop) {
         } else overlay.draw_pose(pose_drag.camera(),window_->width,window_->height,pose_drag.proxy,pose_drag.world(),pose_drag.bones,pose_drag.world().point(pose_drag.goal.position),proxy_excluded(pose_drag.target));
       }
       state.camera=camera;state.pointer_x=window_->pointer_x;state.pointer_y=window_->pointer_y;
-      auto hover=preview&&!clay_wait?runtime::PickHit{}:picking.screen(camera,state.pointer_x,state.pointer_y,window_->width,window_->height);
+      auto hover=preview&&!clay_wait&&!ragdoll_clay?runtime::PickHit{}:picking.screen(camera,state.pointer_x,state.pointer_y,window_->width,window_->height);
       bool editable=hover.instance>=0&&render_scene.instances.at(size_t(hover.instance)).prototype>=0;for(const auto &target:current->catalog.targets) if(int(target.instance)==hover.instance) editable=true;
       if(!editable) hover={};
       state.hovered_detail_joint=hover.instance>=0&&hover.triangle>=0&&size_t(hover.triangle)<regions[size_t(hover.instance)].detail.size()?regions[size_t(hover.instance)].detail[size_t(hover.triangle)]:-1;
@@ -966,9 +1044,9 @@ void Renderer::run(std::stop_token stop) {
       state.hovered=region.instance;state.hovered_joint=region.joint;state.hovered_triangles=overlay.triangle_count(region.instance,region.joint);
       const auto *members=region.instance>=0&&region.joint<0?&instance_groups->members[size_t(region.instance)]:nullptr;
       if(members) {state.hovered_triangles=0;for(auto i:*members) state.hovered_triangles+=overlay.triangle_count(int(i));}
-      const bool presented=(clay_wait||telemetry_.displayed_epoch.load()>=epoch)&&camera.epoch==camera_epoch;
+      const bool presented=(ragdoll_clay||clay_wait||telemetry_.displayed_epoch.load()>=epoch)&&camera.epoch==camera_epoch;
       if(material_hover_generation!=current->generation)material_hover.clear();state.material_hover_primitives=0;for(auto [i,slot]:material_hover)state.material_hover_primitives+=overlay.surface_count(i,slot);
-      if(presented&&!preview&&!pose_recovery.active) overlay.draw(camera,window_->width,window_->height,region.instance,region.joint,members,material_hover.empty()?nullptr:&material_hover);
+      if(presented&&(ragdoll_clay||!preview)&&!pose_recovery.active) overlay.draw(camera,window_->width,window_->height,region.instance,region.joint,members,material_hover.empty()?nullptr:&material_hover);
       state.gizmo_shape={};
       if(presented&&selected_instance>=0&&size_t(selected_instance)<render_scene.instances.size()){
         const auto &instance=render_scene.instances[selected_instance];
@@ -988,12 +1066,35 @@ void Renderer::run(std::stop_token stop) {
       }
       state.width=window_->width;state.height=window_->height;
       state.visible.clear();for(const auto &instance:render_scene.instances) state.visible.push_back(instance.visible);
+      std::shared_ptr<const RagdollMarkerFrame> markers;
+      if(ragdoll_view.pin_target==selected_target&&ragdoll_view.pin_generation==current->generation&&!pose_recovery.active&&selection_generation==current->generation&&
+         selections.size()==1&&selected_joint<0&&selected_instance>=0&&state.visible[selected_instance]&&
+         selected_target>=0&&size_t(selected_target)<desired.values.size()&&desired.values[selected_target].ragdoll.enabled){
+        const int s=current->formulas.graphs[selected_target].skin;
+        if(s>=0){
+          const auto &skin=current->skeletons.skins.at(s);
+          markers=pin_projection.project(std::shared_ptr<const runtime::Skin>(current,&skin),current->generation,selected_target,applied_revision,
+            desired.values[selected_target].ragdoll,runtime->effective_poses().at(s),render_scene.instances.at(skin.instance).transform,
+            camera,state.width,state.height,gizmo_dpi);
+          pin_draw.draw(window_->dc,*markers);
+          capture_frame(current->generation,applied_revision,camera,CaptureLayer::ragdoll_pins);
+        }
+      }
+      if(!markers)pin_projection.clear();
       if(const auto code=glGetError();code!=GL_NO_ERROR) throw GraphicsError("OpenGL 呈现失败; gl="+std::to_string(code));
-      window_->swap();
+      swap_viewport(std::move(markers));
+      // 白模已经呈现当前骨骼姿势；下一动画帧可立即推进，穿戴物的精细形变在后台合并。
+      if(ragdoll_clay&&!pose_recovery.active&&camera.epoch==camera_epoch){
+        state.ragdoll_clay_revision=applied_revision;
+        if(!refine_pending)state.ragdoll_refined_revision=applied_revision;
+      }
       if(first_clay_drawn){clay_revision=applied_revision;Frame f;f.id=applied_revision;telemetry_.event("first_edit_clay_swap",f);}
       if(first_clay_drawn&&refine_waiting_for_clay){refiner.clay_presented(refine_ticket);refine_waiting_for_clay=false;}
-      if(!pose_recovery.active&&!clay_wait) display->after_swap();binding.release();window_->check_graphics();
+      if(!ragdoll_clay&&!pose_recovery.active&&!clay_wait) display->after_swap();binding.release();window_->check_graphics();
       if(first_clay_drawn&&first_clay_pending)submit_geometry();
+      if(ragdoll_resume_pending&&!queued.pending&&!refine_pending){
+        ragdoll_resume_pending=false;session->set_pause(pose_paused||state.ragdoll_render_paused);
+      }
       const auto shown=display->drawn_frame();
       if(shown.id&&shown.epoch>=epoch) {
         if(graphics_recovering) {
@@ -1008,7 +1109,10 @@ void Renderer::run(std::stop_token stop) {
       state.present_time=telemetry_.last_present_time;state.sessions=sessions;
       state.preview=preview;state.quality=quality;state.render_width=shown.width;state.render_height=shown.height;
       if(shown.id&&shown.width==std::max(1,window_->width.load()/4)&&shown.height==std::max(1,window_->height.load()/4)) state.last_preview_frame=shown.id;
-      if(!queued.pending&&!clay_wait&&telemetry_.displayed_epoch.load()>=epoch) state.presented_revision=applied_revision;
+      if(!ragdoll_clay&&!queued.pending&&!clay_wait&&telemetry_.displayed_epoch.load()>=epoch){
+        state.presented_revision=applied_revision;
+        if(shown.id&&shown.epoch>=epoch)ragdoll_return_frame=false;
+      }
       state.requested_epoch=epoch;state.presented_epoch=telemetry_.displayed_epoch.load();
       state.gpu_device_bytes=gpu_device_bytes;state.gpu_host_bytes=gpu_host_bytes;
       state.sampling=sampling_;
@@ -1077,7 +1181,7 @@ void Renderer::run(std::stop_token stop) {
         publish_state();
       }
       std::unique_lock lock(mutex_);
-      edit_wake_.wait_for(lock,std::chrono::milliseconds(8),[&]{return snapshot_.revision!=desired.revision||snapshot_.generation!=desired.generation;});
+      edit_wake_.wait_for(lock,std::chrono::milliseconds(8),[&]{return snapshot_.revision!=desired.revision||snapshot_.generation!=desired.generation||ragdoll_view_!=ragdoll_view;});
     }
     cleanup();
   } catch(const std::exception &e) {
@@ -1085,6 +1189,7 @@ void Renderer::run(std::stop_token stop) {
     state.error=e.what();try {cleanup();} catch(...) {}
     graphics_recovering=false;publish_state();
     std::lock_guard lock(mutex_);for(auto &request:liquid_requests_)request.result.set_exception(std::make_exception_ptr(std::runtime_error(state.error)));liquid_requests_.clear();
+    for(auto &request:ragdoll_requests_)request.result.set_exception(std::make_exception_ptr(std::runtime_error(state.error)));ragdoll_requests_.clear();
   }
   nlohmann::json report={{"generation",state.generation},{"applied_revision",state.applied_revision},{"presented_revision",state.presented_revision},
     {"mesh_creations",state.adapter.meshes},{"instances",state.adapter.instances},{"unique_triangles",state.adapter.unique_triangles},{"instanced_triangles",state.adapter.triangles},{"curves",state.adapter.curves},{"geometry_updates",state.adapter.geometry_updates},{"instance_updates",state.adapter.instance_updates},

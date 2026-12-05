@@ -59,6 +59,9 @@ ir::Vec3 euler_angles(const ir::Transform &rotation,const std::string &order,ir:
   }return best;
 }
 }
+bool viewport_project(const CameraState &camera,int width,int height,ir::Vec3 point,ir::Vec2 &pixel){
+  return project(camera,width,height,point,pixel);
+}
 GizmoShape liquid_emitters(const liquid::System &system,const ir::Transform &world,const CameraState &camera,int w,int h) {
   GizmoShape shape;
   for(const auto &s:system.sources)if(s.emitter()&&s.enabled){

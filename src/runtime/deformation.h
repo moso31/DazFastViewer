@@ -2,6 +2,7 @@
 #include "runtime/formula.h"
 #include "runtime/morph.h"
 #include "runtime/skeleton.h"
+#include "runtime/pose_edit.h"
 #include "runtime/conform.h"
 #include "runtime/visibility.h"
 #include <memory>
@@ -89,6 +90,8 @@ public:
   bool reframe(const std::vector<ir::Transform> &frames);
   // 仅求公式与骨架，供 IK 提交校准；不载入差值、不蒙皮、不执行碰撞。
   std::vector<std::vector<JointPose>> resolve_poses(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses);
+  // 单独复制角色的 ERC 求值缓存，可在后台使用。调用方持有源文档的骨架与公式图。
+  JointPoseResolver actor_pose_resolver(size_t target) const;
   const auto &morph_stats() const {return morph_.stats();}
   const auto &skin_stats() const {return skin_.stats();}
   FormulaStats formula_stats() const;

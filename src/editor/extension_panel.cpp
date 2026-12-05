@@ -145,7 +145,7 @@ void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection,const
   const bool male=target&&runtime::growth_male(*target);
   const bool baby_available=!male||runtime::growth_baby_morph(*target);
   const bool reset=selection||v.kind!=value_.kind;value_=v;
-  if(reset){has_result_=false;measurement_pending_=true;measured_={};inspect_->setEnabled(false);summary_->setText(QStringLiteral("等待测量…"));summary_->setToolTip({});status_->clear();status_->hide();parts_->clear();details_->setChecked(false);}
+  if(reset){has_result_=false;measurement_pending_=true;measured_={};inspect_->setEnabled(false);summary_->setText(QStringLiteral("等待测量…"));summary_->setToolTip({});status_->clear();status_->hide();parts_->clear();}
   setVisible(v.kind!=runtime::ExtensionKind::none);if(v.kind==runtime::ExtensionKind::none)return;
   const bool character=v.kind==runtime::ExtensionKind::growth;header_->setText(character?QStringLiteral("生长与体重"):QStringLiteral("密度与重量"));growth_->setVisible(character);density_row_->setVisible(!character);details_->setVisible(character);
   {QSignalBlocker block(growth_disabled_);growth_disabled_->setChecked(v.growth_disabled);}

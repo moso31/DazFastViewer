@@ -7,6 +7,7 @@
 
 namespace dfv::editor {
 bool physics_eligible(const Document &document,size_t target);
+int physics_host(const Document &document,size_t target);
 runtime::PhysicsKind physics_kind(const Document &document,size_t target);
 // 只比较会影响几何的输入；收藏、材质等编辑不触发重算。
 bool same_physics_input(const Snapshot &a,const Snapshot &b);

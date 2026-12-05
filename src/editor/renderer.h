@@ -1,9 +1,11 @@
 #pragma once
 #include "editor/document.h"
 #include "editor/physics_service.h"
+#include "runtime/ragdoll.h"
 #include "editor/selection.h"
 #include "runtime/powerpose.h"
 #include "editor/gizmo.h"
+#include "editor/ragdoll_markers.h"
 #include "cycles/adapter.h"
 #include "viewport/window.h"
 #include "viewport/quality.h"
@@ -18,7 +20,8 @@
 #include <condition_variable>
 
 namespace dfv::editor {
-struct ViewportCapture {int size=0;std::vector<unsigned char> rgba;std::array<float,6> view{};};
+enum class CaptureLayer {scene_thumbnail,ragdoll_pins};
+struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std::array<float,6> view{};};
 // 采样参数和可重建的视口画质；诊断可覆盖，降噪始终关闭。
 struct SamplingSettings : RenderQuality {
   int samples=4096,min_bounces=0,transparent_min_bounces=0;
@@ -39,6 +42,8 @@ struct RenderProbe {
   std::vector<std::string> hidden;
 };
 struct RenderStatus {
+  bool ragdoll_render_paused=false,ragdoll_clay=false;
+  uint64_t ragdoll_holds=0,ragdoll_clay_revision=0,ragdoll_refined_revision=0;
   uint64_t clay_presentations=0;
   city::Stats city;
   bool physics_busy=false,physics_committing=false,physics_prepared=false;
@@ -126,14 +131,16 @@ class Renderer {
   std::unique_ptr<Window> window_;
   std::mutex mutex_;
   std::condition_variable edit_wake_;
-  struct CaptureRequest {uint64_t generation,revision,camera_epoch;std::promise<ViewportCapture> result;};
+  struct CaptureRequest {uint64_t generation,revision,camera_epoch;CaptureLayer layer;std::promise<ViewportCapture> result;};
   std::unique_ptr<CaptureRequest> capture_;
   struct WaterRequest {uint64_t generation,revision;water::Water water;std::promise<water::Inputs> result;};
   std::unique_ptr<WaterRequest> water_request_;
   struct LiquidRequest {uint64_t generation,revision;liquid::System system;std::promise<liquid::Inputs> result;};
   std::deque<LiquidRequest> liquid_requests_;
+  struct RagdollRequest {uint64_t generation,revision;size_t target;std::vector<uint32_t> obstacles;std::promise<runtime::RagdollInputs> result;};
+  std::deque<RagdollRequest> ragdoll_requests_;
   std::map<std::string,std::shared_ptr<const ir::Mesh>> liquid_frames_;
-  void capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera);
+  void capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera,CaptureLayer layer=CaptureLayer::scene_thumbnail);
   RenderQuality requested_render_quality_;
   runtime::PhysicsOptions physics_options_;
   std::shared_ptr<const Document> document_;
@@ -146,6 +153,11 @@ class Renderer {
   std::vector<std::pair<size_t,size_t>> material_hover_;
   uint64_t retry_resources_=0;
   std::atomic<uint64_t> render_restarts_{0};
+  std::atomic<uint64_t> ragdoll_hold_generation_{0};
+  RagdollView ragdoll_view_;
+  std::mutex marker_mutex_;
+  std::shared_ptr<const RagdollMarkerFrame> displayed_markers_;
+  void swap_viewport(std::shared_ptr<const RagdollMarkerFrame> markers={});
   bool edit_active_=false;
   std::vector<runtime::PosePin> pose_pins_;
   runtime::PowerPoseInput powerpose_input_;
@@ -182,15 +194,23 @@ public:
   void save_requests(std::function<void()> callback) {window_->save_requested=std::move(callback);}
   void cancel_edit() {window_->cancel_edit();std::lock_guard lock(mutex_);powerpose_input_.cancelled=true;edit_active_=false;}
   void restart_render() {++render_restarts_;}
+  void ragdoll_hold(uint64_t generation) {if(ragdoll_hold_generation_.exchange(generation)!=generation)edit_wake_.notify_one();}
+  void ragdoll_view(RagdollView view) {
+    std::lock_guard lock(mutex_);if(ragdoll_view_==view)return;
+    ragdoll_view_=view;edit_wake_.notify_one();
+  }
+  std::shared_ptr<const RagdollMarkerFrame> displayed_markers() {std::lock_guard lock(marker_mutex_);return displayed_markers_;}
+  void overlay_input(std::function<bool(HWND,UINT,WPARAM,LPARAM)> handler){window_->overlay_input=std::move(handler);}
 #ifdef DFV_GL_RECOVERY_TEST
   void inject_graphics_failure(bool upload,GLContext::Fault fault) {(upload?window_->render_context:window_->present_context).inject(fault);}
 #endif
   RenderStatus status();
   CameraState input_camera();
-  std::future<ViewportCapture> capture(uint64_t generation,uint64_t revision);
+  std::future<ViewportCapture> capture(uint64_t generation,uint64_t revision,CaptureLayer layer=CaptureLayer::scene_thumbnail);
   void cancel_capture();
   std::future<water::Inputs> water_inputs(uint64_t generation,uint64_t revision,const water::Water &);
   std::future<liquid::Inputs> liquid_inputs(uint64_t generation,uint64_t revision,const liquid::System &);
+  std::future<runtime::RagdollInputs> ragdoll_inputs(uint64_t generation,uint64_t revision,size_t target,std::vector<uint32_t> obstacles);
   void liquid_frame(uint64_t generation,const std::string &id,std::shared_ptr<const ir::Mesh> mesh);
   void orbit(float x,float y);
   void keyboard(int key,bool pressed);

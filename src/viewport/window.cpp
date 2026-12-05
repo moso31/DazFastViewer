@@ -174,6 +174,9 @@ bool Window::side_combo(WPARAM buttons) const {
   for(int key=VK_BACK;key<256;++key) if(GetKeyState(key)&0x8000) return true;
   return false;
 }
+void Window::capture_pointer(HWND owner) {
+  if(!automated_pointer){SetFocus(owner);SetCapture(owner);}
+}
 void Window::release_navigation_capture() {
   update_navigation();
   if(!dragging_&&!middle_dragging_&&!back_pressed_&&GetCapture()==hwnd) ReleaseCapture();
@@ -190,9 +193,17 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));
   }
   if(!self) return DefWindowProcW(hwnd,msg,w,l);
+  if(hwnd==self->hwnd&&self->overlay_input&&
+     ((msg>=WM_MOUSEFIRST&&msg<=WM_MOUSELAST)||msg==WM_MOUSEHOVER||msg==WM_MOUSELEAVE||
+      msg==WM_CAPTURECHANGED||msg==WM_CANCELMODE||msg==WM_KILLFOCUS)){
+    if(self->overlay_input(hwnd,msg,w,l)){
+      if(msg==WM_LBUTTONDOWN)self->capture_pointer(hwnd);
+      return 0;
+    }
+  }
   switch(msg) {
     case WM_LBUTTONDOWN: {
-      self->back_click_=false;if(!self->automated_pointer) {SetFocus(hwnd);SetCapture(hwnd);}
+      self->back_click_=false;self->capture_pointer(hwnd);
       std::lock_guard lock(self->pose_mutex_);auto &p=self->pose_pointer_;++p.serial;++p.revision;p.selection=self->pose_selection;
       p.start_x=p.x=GET_X_LPARAM(l);p.start_y=p.y=GET_Y_LPARAM(l);p.held=true;p.moved=p.cancelled=false;
       p.depth_steps=0;
@@ -250,7 +261,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
       self->update_navigation();return 0;
     case WM_TIMER: {
       const auto now=GetTickCount64();const float seconds=std::min(float(now-self->moved_)*.001f,.1f);self->moved_=now;
-      if(GetFocus()==hwnd&&!self->pointer_toggle&&!(GetKeyState(VK_CONTROL)&0x8000)&&std::any_of(std::begin(self->keys_),std::end(self->keys_),[](bool k){return k;})) {
+      if((self->automated_pointer||GetFocus()==hwnd)&&!self->pointer_toggle&&!(GetKeyState(VK_CONTROL)&0x8000)&&std::any_of(std::begin(self->keys_),std::end(self->keys_),[](bool k){return k;})) {
         self->camera.move(float(self->keys_[0])-self->keys_[2],float(self->keys_[3])-self->keys_[1],float(self->keys_[5])-self->keys_[4],seconds,(GetKeyState(VK_SHIFT)&0x8000)!=0);self->publish();
       }return 0;
     }
@@ -259,17 +270,17 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
       self->cancel_pose();
       self->back_click_=false;
       if(!self->inside(GET_X_LPARAM(l),GET_Y_LPARAM(l))) return 0;
-      SetFocus(hwnd);if(msg==WM_RBUTTONDOWN) self->dragging_=true;else self->middle_dragging_=true;
-      self->update_navigation();self->last_x_=GET_X_LPARAM(l);self->last_y_=GET_Y_LPARAM(l);SetCapture(hwnd);return 0;
+      self->capture_pointer(hwnd);if(msg==WM_RBUTTONDOWN) self->dragging_=true;else self->middle_dragging_=true;
+      self->update_navigation();self->last_x_=GET_X_LPARAM(l);self->last_y_=GET_Y_LPARAM(l);return 0;
     case WM_RBUTTONUP:self->dragging_=false;self->release_navigation_capture();return 0;
     case WM_MBUTTONUP:self->middle_dragging_=false;self->release_navigation_capture();return 0;
     case WM_XBUTTONDOWN:
       if(GET_XBUTTON_WPARAM(w)!=XBUTTON1) {self->back_click_=false;return TRUE;}
       if(!self->inside(GET_X_LPARAM(l),GET_Y_LPARAM(l))) return TRUE;
-      SetFocus(hwnd);self->back_pressed_=true;self->back_dragging_=false;self->back_click_=!self->side_combo(w);
+      self->capture_pointer(hwnd);self->back_pressed_=true;self->back_dragging_=false;self->back_click_=!self->side_combo(w);
       if(self->telemetry_) self->telemetry_->event(self->back_click_?"side_press_candidate":"side_press_combination");
       self->back_x_=self->last_x_=GET_X_LPARAM(l);self->back_y_=self->last_y_=GET_Y_LPARAM(l);
-      SetCapture(hwnd);return TRUE;
+      return TRUE;
     case WM_XBUTTONUP: {
       if(GET_XBUTTON_WPARAM(w)!=XBUTTON1) return TRUE;
       const int x=GET_X_LPARAM(l),y=GET_Y_LPARAM(l);

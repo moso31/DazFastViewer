@@ -25,6 +25,7 @@ struct GizmoShape {
   int hit(float x,float y,float tolerance=8) const;
 };
 // 绘制与命中共用投影几何，坐标为视口物理像素；DAZ 的 Y 轴对应 IR 的 Z 轴。
+bool viewport_project(const CameraState &camera,int width,int height,ir::Vec3 point,ir::Vec2 &pixel);
 GizmoShape gizmo_shape(const CameraState &camera,int width,int height,ir::Vec3 pivot,
   const ir::Transform &orientation,GizmoSettings settings,float dpi=1,std::array<bool,3> enabled={true,true,true});
 GizmoShape liquid_emitters(const liquid::System &,const ir::Transform &,const CameraState &,int width,int height);

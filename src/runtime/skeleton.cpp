@@ -83,6 +83,21 @@ static std::vector<Palette> build_palettes(const Skin &skin,const std::vector<Jo
   }
   return palettes;
 }
+std::vector<ComputeSkinJoint> compute_skin_palette(const Skin &skin,const std::vector<JointPose> &pose) {
+  std::vector<ComputeSkinJoint> result;
+  result.reserve(pose.size());
+  for(const auto &p:build_palettes(skin,pose)){
+    auto &out=result.emplace_back();
+    const bool linear=skin.method==SkinMethod::linear;
+    const auto &matrix=linear?p.matrix:p.scale;
+    const auto &t=linear?p.translation:p.stretch_translation;
+    const double offset[]={t.x,t.y,t.z};
+    for(int i=0;i<3;++i)out.rows[i]={float(matrix.a[i][0]),float(matrix.a[i][1]),float(matrix.a[i][2]),float(offset[i])};
+    out.real={float(p.real.x),float(p.real.y),float(p.real.z),float(p.real.w)};
+    out.dual={float(p.dual.x),float(p.dual.y),float(p.dual.z),float(p.dual.w)};
+  }
+  return result;
+}
 std::vector<ir::Transform> joint_transforms(const Skin &skin,const std::vector<JointPose> &pose,std::vector<ir::Transform> *rotations) {
   std::vector<ir::Transform> result;
   if(rotations) rotations->clear();

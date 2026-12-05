@@ -15,6 +15,9 @@
 #include "editor/viewport_settings.h"
 #include "editor/extension_panel.h"
 #include "editor/physics_panel.h"
+#include "editor/ragdoll_panel.h"
+#include "editor/ragdoll_viewport.h"
+#include <QScrollBar>
 #include "editor/ground_panel.h"
 #include "editor/geograft_panel.h"
 #include "editor/geograft_material_ui.h"
@@ -96,6 +99,7 @@
 #include <QSettings>
 #include <QCloseEvent>
 #include <QMouseEvent>
+#include <QWindow>
 #include <QKeyEvent>
 #include <QFocusEvent>
 #include <QTreeWidgetItemIterator>
@@ -113,6 +117,8 @@ static QString text(const std::string &s) {return QString::fromUtf8(s.data(),qsi
 class Editor final:public EditorWindow {
   #include "editor/history_ui.inl"
   #include "editor/physics_ui.inl"
+  #include "editor/ragdoll_ui.inl"
+  #include "editor/ragdoll_test.inl"
   #include "editor/group_ui.inl"
   #include "editor/history_test.inl"
   #include "editor/preset_test.inl"
@@ -441,14 +447,14 @@ class Editor final:public EditorWindow {
   QDockWidget *dock(const QString &title,QWidget *widget,Qt::DockWidgetArea area) {
     auto *d=new QDockWidget(title,this);d->setObjectName(title);d->setWidget(widget);addDockWidget(area,d);return d;
   }
-  Snapshot submitted_snapshot() const {
+  Snapshot submitted_snapshot(bool previews=true) const {
     auto submitted=snapshot_;
     if(document_&&!pending_parameters_.empty()) for(size_t t=0;t<document_->catalog.targets.size();++t) {
       const auto &target=document_->catalog.targets[t];for(size_t m=0;m<target.morphs.size();++m)
         if(auto p=pending_parameters_.find({target.id,target.morphs[m].id});p!=pending_parameters_.end()) {submitted.values[t].morphs[m]=p->second.value;if(!p->second.unlimited) submitted.values[t].unlimited_morphs.erase(target.morphs[m].id);}
       runtime::sync_aliases(target,submitted.values[t]);
     }
-    return submitted;
+    if(previews)overlay_ragdolls(submitted);return submitted;
   }
   void send() {if(powerpose_) powerpose_->cancel();if(document_){sync_geograft_visibility(hierarchy_,*document_,snapshot_);if(selected_>=0)sync_object_transform(*document_,snapshot_,size_t(selected_));}snapshot_.revision=next_revision();renderer_->edit(submitted_snapshot());bind_global_age();}
   GroundSelection ground_objects() const {
@@ -552,7 +558,7 @@ class Editor final:public EditorWindow {
     auto identify=[](QTreeWidgetItem *item,int target,int joint=-1,int light=-1) {item->setData(0,Qt::UserRole,target);item->setData(0,Qt::UserRole+1,joint);item->setData(0,Qt::UserRole+2,light);};
     if(!document_)return;
     if(physics_only_&&physics_only_->isChecked()){
-      for(size_t i=0;i<document_->catalog.targets.size();++i)if(snapshot_.values[i].physics.enabled&&physics_eligible(*document_,i)){
+      for(size_t i=0;i<document_->catalog.targets.size();++i)if((snapshot_.values[i].physics.enabled&&physics_eligible(*document_,i))||(snapshot_.values[i].ragdoll.enabled&&growth_character(*document_,i))){
         const auto &target=document_->catalog.targets[i];auto *item=new QTreeWidgetItem(hierarchy_,{text(target.label)});identify(item,int(i));item->setData(0,Qt::UserRole+3,text(target.id));item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(0,snapshot_.values[i].visible?Qt::Checked:Qt::Unchecked);
       }sync_geograft_visibility(hierarchy_,*document_,snapshot_);return;
     }
@@ -1128,13 +1134,13 @@ class Editor final:public EditorWindow {
     selected_=index;selected_joint_=joint;selected_light_=light;light_power_row_->setVisible(light>=0);
     std::string settings_owner;
     if(document_){if(light>=0)settings_owner=snapshot_.lights.at(size_t(light)).id;else if(index>=0)settings_owner=document_->catalog.targets.at(size_t(index)).id;else if(index==-2)settings_owner="@environment";else if(index==-3)settings_owner="@tonemapper";else if(auto *item=active_selection(hierarchy_))settings_owner=item->data(0,Qt::UserRole+3).toString().toStdString();}
-    for(auto *p:std::initializer_list<QWidget *>{parameters_,cloud_panel_,water_panel_,liquid_panel_,ground_panel_,physics_panel_,extension_panel_,light_power_row_})bind_widget_settings(p,settings_owner);
+    for(auto *p:std::initializer_list<QWidget *>{parameters_,cloud_panel_,water_panel_,liquid_panel_,ground_panel_,physics_panel_,ragdoll_panel_,extension_panel_,light_power_row_})bind_widget_settings(p,settings_owner);
     bind_water();bind_cloud();bind_liquid();
     const bool show_morphs=!selected_water()&&!selected_cloud()&&!selected_liquid();
     parameters_->setVisible(show_morphs);
     for(auto *control:std::initializer_list<QWidget *>{refresh_parameters_,retry_parameters_,manual_morph_,apply_parameters_})if(control)control->setVisible(show_morphs);
     if(materials_){auto *item=active_selection(hierarchy_);const auto selection=tree_deletion_selection(hierarchy_);materials_->bind(document_,&snapshot_,index,index==-4&&item?item->data(0,Qt::UserRole+3).toString().toStdString():std::string{},selection.targets,selection.nodes);}
-    bind_extension();bind_physics();bind_geograft();
+    bind_extension();bind_physics();bind_ragdoll();bind_geograft();
     if(garment_panel_) {
       std::vector<runtime::DeformationRegion> regions;
       if(document_&&index>=0&&light<0&&joint<0) {
@@ -1244,6 +1250,7 @@ class Editor final:public EditorWindow {
       {"formula_evaluations",status.formulas.expressions},{"formula_channels",status.formulas.channels},
       {"qt_version",QT_VERSION_STR},{"monitor",screen()->name().toStdString()},{"window",{x(),y(),width(),height()}},
       {"scope","selected-object-morph-transform-reset-camera-no-morph-evaluation"}};
+    if(ragdoll_ui_test_) {report["scope"]="G8-ragdoll-parts-step-preview-reset-adopt";report["ragdoll"]=ragdoll_test_report_;}
     if(workflow_test_) {report["scope"]="raycast-body-part-tree-head-morph-hover-resize-layout";report["viewport"]={status.width,status.height};report["hovered_instance"]=status.hovered;report["hovered_joint"]=status.hovered_joint;report["hovered_triangles"]=status.hovered_triangles;report["selected_joint"]=selected_joint_;report["hover_checks"]=hover_checks_;}
     if(head_selection_test_) report["scope"]="figure-head-detail-and-bound-clothing-picking";
     if(navigation_test_) {report["scope"]="navigation-preview-and-refinement";report["checks"]=navigation_checks_;}
@@ -1711,6 +1718,7 @@ class Editor final:public EditorWindow {
     if(resize_at_&&QDateTime::currentMSecsSinceEpoch()>=resize_at_) {resize_at_=0;renderer_->resize(size.width(),size.height());}
     const auto state=renderer_->status();
     accept_pose_commit(state);
+    ragdoll_tick(state);
     if(state.ground_requests!=ground_requests_) {ground_requests_=state.ground_requests;request_ground();}
     apply_ground(state);
     refresh_powerpose(state);
@@ -1850,6 +1858,7 @@ class Editor final:public EditorWindow {
     else if(!loading_) statusBar()->showMessage(QStringLiteral("OptiX · %1 samples · 网格 %2 · 顶点更新 %3 · 蒙皮求值 %4 · 发丝 %5").arg(state.samples).arg(state.adapter.meshes).arg(state.adapter.geometry_updates).arg(state.skinning.evaluations).arg(state.adapter.curves));
     if(frame_pending_&&document_&&state.generation==document_->generation&&state.applied_revision==snapshot_.revision&&selected_>=0&&size_t(selected_)<state.bounds.size()) {renderer_->frame(state.bounds[size_t(selected_)]);frame_pending_=false;return;}
     if(!self_test_) return;
+    if(ragdoll_ui_test_){ragdoll_ui_tick(state);return;}
     if(physics_ui_test_){physics_ui_tick(state);return;}
     if(empty_test_){empty_tick(state);return;}
     if(dufex_test_){dufex_tick(state);return;}
@@ -2195,9 +2204,10 @@ public:
   Editor(const std::filesystem::path &output,ProjectSettings project,bool self_test,std::filesystem::path reload_file,std::filesystem::path pose_file={},bool pose_test=false,bool formula_test=false,SamplingSettings sampling={}):project_(std::move(project)),output_(output),reload_file_(std::move(reload_file)),pose_file_(std::move(pose_file)),pose_test_(pose_test),formula_test_(formula_test),self_test_(self_test||pose_test||formula_test) {
     setWindowTitle(QStringLiteral("DazFastViewer · 场景与形态编辑器"));setAttribute(Qt::WA_ShowWithoutActivating);
     setDockOptions(AnimatedDocks|AllowNestedDocks|AllowTabbedDocks);
-    auto *central=new QWidget;auto *layout=new QVBoxLayout(central);layout->setContentsMargins(4,4,4,4);
+    auto *central=new QWidget;central->setAttribute(Qt::WA_DontCreateNativeAncestors);central->setAttribute(Qt::WA_NativeWindow);
+    auto *layout=new QGridLayout(central);layout->setContentsMargins(4,4,4,4);
     host_=new QWidget;host_->setAttribute(Qt::WA_NativeWindow);host_->setAttribute(Qt::WA_DontCreateNativeAncestors);host_->setMinimumSize(160,120);host_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
-    layout->addWidget(host_,1);auto *viewport_dock=dock(QStringLiteral("视口"),central,Qt::RightDockWidgetArea);viewport_dock->setObjectName("Viewport");
+    layout->addWidget(host_,0,0);auto *viewport_dock=dock(QStringLiteral("视口"),central,Qt::RightDockWidgetArea);viewport_dock->setObjectName("Viewport");
     browser_=new ContentBrowser;browser_->open_asset=[this](const QString &file){open_asset(file_path(file),QApplication::keyboardModifiers().testFlag(Qt::ControlModifier));};browser_->apply_pose=[this](const QString &file,bool partial){open_asset(file_path(file),partial);};update_libraries();
     browser_->open_assets=[this](const QStringList &entries){open_assets(entries);};
     auto *explorer_dock=dock(QStringLiteral("内容浏览器"),browser_,Qt::LeftDockWidgetArea);
@@ -2233,6 +2243,22 @@ public:
     extension_panel_->has_active_genitalia=[this]{const int t=extension_target();return t>=0&&has_active_growth_genitalia(*document_,snapshot_,size_t(t));};
     physics_panel_=new PhysicsPanel;properties->addWidget(physics_panel_);physics_panel_->changed=[this](runtime::PhysicsObjectSettings value){change_physics(std::move(value));};
     physics_panel_->simulate=[this](bool reset){simulate_physics(reset);};physics_panel_->hovered=[this](int slot){std::vector<MaterialSurface> surfaces;if(document_&&selected_>=0&&slot>=0)surfaces.push_back({document_->catalog.targets[size_t(selected_)].instance,size_t(slot)});if(renderer_)renderer_->hover_materials(document_?document_->generation:0,surfaces);};
+    ragdoll_panel_=new RagdollPanel;properties->addWidget(ragdoll_panel_);ragdoll_panel_->changed=[this](const auto &v){change_ragdoll(v);};
+    ragdoll_panel_->action=[this](RagdollAction cmd){ragdoll_action(cmd);};
+    ragdoll_nodes_=new RagdollViewport(host_,layout);
+    ragdoll_nodes_->presented=[this]{return editable_ragdoll_markers();};
+    ragdoll_nodes_->closed=[this]{set_ragdoll_pin_edit(false);};
+    ragdoll_panel_->viewport_edit=[this](bool on){set_ragdoll_pin_edit(on);};
+    ragdoll_nodes_->edited=[this](int joint,std::optional<runtime::RagdollLock> choice){
+      const int s=selected_skin();
+      if(s<0||!editable_ragdoll_markers())return;
+      auto settings=snapshot_.values.at(selected_).ragdoll;
+      const auto &skin=document_->skeletons.skins[s];const auto &rig=ragdoll_panel_->rig();
+      const auto old=runtime::ragdoll_node_mode(skin,rig,settings.locks,joint);
+      const auto mode=choice.value_or(runtime::RagdollLock((int(old)+1)%5));
+      runtime::set_ragdoll_node_mode(skin,rig,settings.locks,joint,mode);
+      change_ragdoll(settings);
+    };
     ground_panel_=new GroundPanel;properties->addWidget(ground_panel_);ground_panel_->align=[this]{request_ground();};
     ground_panel_->changed=[this](double ratio,double offset,bool body_only){const int target=ground_target();if(target==-1||target==-4)return;auto edit=history_edit(QStringLiteral("修改地面对齐设置"));if(target>=0){auto &v=snapshot_.values[target];v.ground_alignment_ratio=ratio;v.ground_alignment_offset_cm=offset;v.ground_alignment_body_only=body_only;}else{auto &v=snapshot_.instance_ground[ground_id(target)];v.ratio=ratio;v.offset_cm=offset;v.body_only=body_only;}};
     geograft_panel_=new GeograftPanel;properties->addWidget(geograft_panel_);geograft_panel_->changed=[this](size_t target,bool enabled){
@@ -2410,6 +2436,7 @@ public:
     renderer_->quality(viewport_settings_->value());
     if(!self_test_){try{measurement_scale_=runtime::measurement_scale(QSettings().value("measurement/scale","1").toString().toStdString());}catch(...){measurement_scale_="1";}}
     extension_panel_->measurement_scale(measurement_scale_);
+    renderer_->overlay_input([this](HWND hwnd,UINT msg,WPARAM w,LPARAM l){return ragdoll_nodes_->input(hwnd,msg,w,l);});
     renderer_->history_requests([this](bool redo){history_move(redo);});
     renderer_->delete_requests([this]{QMetaObject::invokeMethod(this,[this]{if(!closing_&&!loading_)delete_->trigger();},Qt::QueuedConnection);});
     renderer_->save_requests([this,save]{QMetaObject::invokeMethod(this,[this,save]{if(!closing_&&!loading_&&!saving_extension_&&!QApplication::activeModalWidget())save->trigger();},Qt::QueuedConnection);});
@@ -2443,7 +2470,7 @@ public:
     QMainWindow::closeEvent(event);
   }
 
-  ~Editor() override {closing_=true;liquid_sessions_.clear();loader_.request_stop();if(loader_.joinable()) loader_.join();if(history_input_){delete history_input_;history_input_=nullptr;}if(history_)history_->finish_gesture();auto final_state=recovery_?std::optional<EditState>(capture_edit()):std::nullopt;renderer_.reset();if(recovery_&&final_state){recovery_->checkpoint(std::move(*final_state),roots_,true);recovery_->flush();}}
+  ~Editor() override {closing_=true;clear_ragdolls();retired_ragdolls_.clear();liquid_sessions_.clear();loader_.request_stop();if(loader_.joinable()) loader_.join();if(history_input_){delete history_input_;history_input_=nullptr;}if(history_)history_->finish_gesture();auto final_state=recovery_?std::optional<EditState>(capture_edit()):std::nullopt;renderer_.reset();if(recovery_&&final_state){recovery_->checkpoint(std::move(*final_state),roots_,true);recovery_->flush();}}
   void options_test() {options_test_=self_test_=true;}
   void navigation_test() {navigation_test_=self_test_=true;}
   void interaction_test() {interaction_test_=self_test_=true;for(auto *timer:findChildren<QTimer *>()) if(timer->interval()==50) timer->setInterval(16);}
@@ -2466,6 +2493,7 @@ public:
   void water_scene_test(){water_scene_test_=water_test_=self_test_=true;}
   void empty_scene(){clear_scene();if(history_){history_->clear();history_->mark_saved();}checkpoint();}
   void physics_ui_test(){physics_ui_test_=self_test_=true;}
+  void ragdoll_ui_test(){ragdoll_ui_test_=self_test_=true;renderer_->automated_pointer();}
   void empty_test(){empty_test_=self_test_=true;}
   void load(const std::filesystem::path &file,bool preserve=false,bool append=false,std::string attachment_target={},std::filesystem::path entry={}) {
     if(loading_) {statusBar()->showMessage(QStringLiteral("正在加载，请稍候…"));return;}
@@ -2657,6 +2685,7 @@ int main(int argc,char **argv) {
   parser.addOption({"collective-ground-test",QStringLiteral("验证指定 Group 和多选模型整体 Ctrl+D 与撤销重做"),"label"});
   parser.addOption({"ground-test",QStringLiteral("副屏验证普通对象与 Instance 的 Ctrl+D 地面对齐")});
   parser.addOption({"physics-ui-test",QStringLiteral("验证物理属性公共滚动、收起布局和模型筛选")});
+  parser.addOption({"ragdoll-ui-test",QStringLiteral("验证角色部位固定、布娃娃逐帧预览与姿势恢复")});
   parser.addOption({"liquid-acceptance",QStringLiteral("同时实测并渲染水球、直筒杯和指定 Genesis 8 角色的前臂"),"actor.duf"});
   parser.addOption({"liquid-ui-test",QStringLiteral("验证液体菜单、可变拓扑、材质编辑与连续模拟")});
   parser.addOption({"empty-test",QStringLiteral("验证默认空场景及移动缩放后的视口刷新")});
@@ -2674,7 +2703,7 @@ int main(int argc,char **argv) {
   try {
     SamplingSettings sampling;
     sampling.rebuild_probe=parser.isSet("rebuild-test");
-    sampling.interaction_probe=parser.isSet("interaction-test")||sampling.rebuild_probe||parser.isSet("subdivision-stress-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||parser.isSet("ground-test");
+    sampling.interaction_probe=parser.isSet("interaction-test")||parser.isSet("ragdoll-ui-test")||sampling.rebuild_probe||parser.isSet("subdivision-stress-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||parser.isSet("ground-test");
     if(parser.isSet("sampling-settings")) {sampling.quality_override=true;nlohmann::json j;std::ifstream(file_path(parser.value("sampling-settings")))>>j;
       sampling.samples=j.value("samples",sampling.samples);sampling.adaptive_threshold=j.value("adaptive_threshold",sampling.adaptive_threshold);sampling.blue_noise=j.value("blue_noise",sampling.blue_noise);
       sampling.min_bounces=j.value("min_bounces",sampling.min_bounces);sampling.transparent_min_bounces=j.value("transparent_min_bounces",sampling.transparent_min_bounces);
@@ -2704,7 +2733,7 @@ int main(int argc,char **argv) {
     auto project=ProjectSettings::load(project_file);
     project.content_roots=ProjectSettings::normalize(parser.values("content-root")+project.content_roots);
     if(parser.isSet("liquid-acceptance")){std::vector<std::filesystem::path> roots;for(const auto &r:project.content_roots)roots.push_back(file_path(r));return dfv::liquid::bench::render_batch(output,file_path(parser.value("liquid-acceptance")),roots);}
-    Editor editor(output,std::move(project),parser.isSet("self-test")||parser.isSet("liquid-ui-test")||parser.isSet("extension-test")||parser.isSet("weight-module-test")||parser.isSet("cloud-test")||parser.isSet("water-test")||parser.isSet("water-scene-test")||parser.isSet("city-test")||parser.isSet("physics-ui-test")||parser.isSet("render-profile")||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||parser.isSet("rebuild-test")||parser.isSet("wear-test")||parser.isSet("reload-test")||parser.isSet("lifecycle-test")||parser.isSet("scene-reopen-test")||parser.isSet("lazy-test")||parser.isSet("interaction-test"),parser.isSet("reload-test")?file_path(parser.value("reload-test")):std::filesystem::path{},
+    Editor editor(output,std::move(project),parser.isSet("self-test")||parser.isSet("liquid-ui-test")||parser.isSet("extension-test")||parser.isSet("weight-module-test")||parser.isSet("cloud-test")||parser.isSet("water-test")||parser.isSet("water-scene-test")||parser.isSet("city-test")||parser.isSet("ragdoll-ui-test")||parser.isSet("physics-ui-test")||parser.isSet("render-profile")||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||parser.isSet("rebuild-test")||parser.isSet("wear-test")||parser.isSet("reload-test")||parser.isSet("lifecycle-test")||parser.isSet("scene-reopen-test")||parser.isSet("lazy-test")||parser.isSet("interaction-test"),parser.isSet("reload-test")?file_path(parser.value("reload-test")):std::filesystem::path{},
       parser.isSet("pose-test")?file_path(parser.value("pose-test")):parser.isSet("pose")?file_path(parser.value("pose")):std::filesystem::path{},parser.isSet("pose-test"),parser.isSet("formula-test"),sampling);
     editor.test_parameters(parser.values("test-parameter"));
     if(parser.isSet("history-test"))editor.history_test();
@@ -2730,6 +2759,7 @@ int main(int argc,char **argv) {
     if(parser.isSet("dufex-test")) editor.dufex_test();
     if(parser.isSet("feedback-test")) editor.feedback_test();
     if(parser.isSet("physics-ui-test"))editor.physics_ui_test();
+    if(parser.isSet("ragdoll-ui-test"))editor.ragdoll_ui_test();
     if(parser.isSet("empty-test")) editor.empty_test();
     if(parser.isSet("joint-selection-test")) editor.joint_selection_test();
     if(parser.isSet("options-test")) editor.options_test();

@@ -5,6 +5,7 @@
 #include "runtime/growth.h"
 #include "runtime/favorites.h"
 #include "runtime/physics_settings.h"
+#include "runtime/ragdoll_settings.h"
 #include "runtime/garment_deformation.h"
 #include "runtime/mesh_push.h"
 #include "runtime/skeleton.h"
@@ -90,6 +91,7 @@ struct Properties {
   int follow_smoothing_iterations=96;
   int torso_correction_iterations=192;
   std::set<std::string> disabled_deformation_regions;
+  RagdollSettings ragdoll;
   bool operator==(const Properties &) const = default;
 };
 void validate_transform(const TransformValues &value);

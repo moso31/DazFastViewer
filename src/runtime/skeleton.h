@@ -45,6 +45,8 @@ struct Skin {
 struct SkinStats {uint64_t evaluations=0,vertices=0,joints=0;};
 // 姿势在 DAZ 厘米 / Y 向上坐标内求值；几何输入输出均使用 Render IR 坐标。
 void validate_pose(const Skin &skin,const std::vector<JointPose> &pose);
+struct ComputeSkinJoint {std::array<float,4> rows[3],real,dual;};
+std::vector<ComputeSkinJoint> compute_skin_palette(const Skin &skin,const std::vector<JointPose> &pose);
 std::vector<ir::Transform> joint_transforms(const Skin &skin,const std::vector<JointPose> &pose,std::vector<ir::Transform> *rotations=nullptr);
 std::vector<ir::Vec3> deform(const Skin &skin,const std::vector<JointPose> &pose,const std::vector<ir::Vec3> &source);
 std::vector<ir::Transform> vertex_transforms(const Skin &skin,const std::vector<JointPose> &pose);

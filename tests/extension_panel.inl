@@ -101,7 +101,9 @@ static void extension_panel(QApplication &app){
   require(!summary->text().contains(QStringLiteral("体积"))&&!panel.findChild<QLabel *>("WeightStatus")->isVisible(),"旧说明未移除");
   std::string scale="1";QTimer::singleShot(0,[&]{auto *dialog=qobject_cast<QDialog *>(app.activeModalWidget());if(!dialog)return;dialog->findChild<QLineEdit *>("MeasurementScale")->setText("1e2000");dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();});
   require(dfv::editor::edit_measurement_scale(&panel,scale)&&scale=="1e2000","测量倍率对话框未接收大数");panel.measurement_scale(scale);require(summary->text().contains("1.75e1997 km"),"大数倍率未显示");
-  panel.bind({},true);panel.bind(value);require(summary->text()==QStringLiteral("等待测量…")&&!details->isChecked()&&!inspect->isEnabled(),"新注册对象继承了上一对象的测量显示");
+  panel.bind({},true);panel.bind(value);
+  require(details->isChecked()&&parts->isVisible(),"切换对象后部位重量详情没有保持展开");
+  require(summary->text()==QStringLiteral("等待测量…")&&parts->text().isEmpty()&&!inspect->isEnabled(),"新注册对象继承了上一对象的测量显示");
   dfv::runtime::Target male;male.auto_fit_base="/Genesis 8/Male";
   const auto before_male=value;panel.bind(value,true,&male);app.processEvents();
   require(!baby_enabled->isEnabled()&&!baby_enabled->isChecked()&&!baby_details->isVisible()&&baby_enabled->toolTip().contains("G8M"),"缺少移植资产时未禁用并说明原因");

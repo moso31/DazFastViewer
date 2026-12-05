@@ -1,6 +1,8 @@
 #include "editor/physics_service.h"
 #include "runtime/physics_json.h"
 #include "editor/scene_extension.h"
+#include "runtime/ragdoll.h"
+#include "runtime/pose_edit.h"
 #include <chrono>
 #include <iostream>
 #include <thread>
@@ -113,4 +115,8 @@ static void independent_characters(){
   auto shared=std::make_shared<editor::Document>(*d);++shared->generation;shared->loaded.scene.instances.push_back(shared->loaded.scene.instances[1]);input.generation=shared->generation;input.values[1].physics.enabled=true;serial=service.request(shared,input,{});
   auto partial=wait([](const auto &r){return r.stats.objects==1&&!r.stats.warning.empty();});check(partial->group_steps.contains(2),"不支持的附件阻止了另一个角色模拟");
 }
-int main(){try{rigid();soft(PhysicsKind::cloth);soft(PhysicsKind::hair_cards);soft(PhysicsKind::hair_curves);body_collision();settings_and_service();manual_commands();continuous();surfaces();bounded_hair_collision();independent_characters();std::cout<<"PASS\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+#include "ragdoll_physics.inl"
+int main(int argc,char **argv){try{
+  if(argc>=4&&std::string_view(argv[1])=="--ragdoll-figure"){ragdoll_figure(argv[2],argv[3]);return 0;}
+  ragdoll_regression();rigid();soft(PhysicsKind::cloth);soft(PhysicsKind::hair_cards);soft(PhysicsKind::hair_curves);body_collision();settings_and_service();manual_commands();continuous();surfaces();bounded_hair_collision();independent_characters();std::cout<<"PASS\n";return 0;
+}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

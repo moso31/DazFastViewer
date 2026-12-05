@@ -63,7 +63,8 @@ try {
         Invoke-Checked $python @((Join-Path $PSScriptRoot 'stage_runtime.py'), '--build-dir', $BuildDir, '--configuration', $Configuration, '--output', $OutputDir)
     }
     if (-not $SkipTests) {
-        Invoke-Checked (Join-Path (Split-Path $cmake) 'ctest.exe') @('--test-dir', $BuildDir, '-C', $Configuration, '--output-on-failure')
+        $ctest = Join-Path (Split-Path $cmake) 'ctest.exe'
+        Invoke-Checked $python @((Join-Path $PSScriptRoot 'test_desktop.py'), $ctest, '--test-dir', $BuildDir, '-C', $Configuration, '--output-on-failure')
     }
     Write-Host "Build complete: $OutputDir\DazFastViewer.exe"
 } finally { $env:PATH = $previousPath }

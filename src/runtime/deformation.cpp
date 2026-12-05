@@ -228,6 +228,24 @@ std::vector<std::vector<JointPose>> DeformationRuntime::resolve_poses(const std:
   prepared_shape_.reset();
   std::vector<std::vector<float>> weights;std::vector<std::vector<JointPose>> result;feed(values,poses,weights,result);conform_.rigidity_pose(result);return result;
 }
+JointPoseResolver DeformationRuntime::actor_pose_resolver(size_t target) const {
+  const auto &graph=graphs_.at(target);
+  if(graph.skin<0||conform_.link(target))return {};
+  const auto &skin=skins_.at(size_t(graph.skin));
+  return [&graph,&skin,formulas=*formulas_.at(target)](const std::vector<JointPose> &input) mutable {
+    auto result=input;
+    for(uint32_t c=0;c<graph.channels.size();++c){
+      const auto &binding=graph.channels[c].binding;
+      if(binding.property!=Property::morph)formulas.set(c,bone_input(binding,skin,input));
+    }
+    formulas.evaluate();
+    for(size_t c=0;c<graph.channels.size();++c){
+      const auto &binding=graph.channels[c].binding;
+      if(binding.property!=Property::morph)bone_output(binding,skin,result,formulas.values()[c]);
+    }
+    return result;
+  };
+}
 PayloadProgress DeformationRuntime::prepare(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,bool retry) {
   if(same_shape(values,poses)&&geometry_dependencies_.required(scene_,targets_,values)==required_instances_){prepared_shape_.reset();return {};}
   if(!prepared_shape_||!prepared_shape_->matches(values,poses)){

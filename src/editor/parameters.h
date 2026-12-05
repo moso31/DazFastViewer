@@ -59,6 +59,7 @@ class ParameterPanel final:public QWidget {
   std::vector<ParameterControl> controls_,extra_;
   std::vector<int> morph_rows_;
   std::vector<QTreeWidgetItem *> items_;
+  std::map<QString,bool> group_expansion_;
   std::map<int,QWidget *> mounted_;
   std::set<std::string> favorites_;
   std::map<std::string,bool> favorite_overrides_;

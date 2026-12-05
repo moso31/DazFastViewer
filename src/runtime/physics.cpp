@@ -12,6 +12,7 @@
 #include <Jolt/Physics/SoftBody/SoftBodyCreationSettings.h>
 #include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
 #include "runtime/physics.h"
+#include "runtime/physics_world.h"
 #include <algorithm>
 #include <chrono>
 #include <map>
@@ -29,13 +30,6 @@ Vec3 jv(ir::Vec3 p){return {p.x,p.y,p.z};}
 ir::Vec3 iv(Vec3 p){return {p.GetX(),p.GetY(),p.GetZ()};}
 double elapsed(Clock::time_point t){return std::chrono::duration<double,std::milli>(Clock::now()-t).count();}
 void cancelled(const std::function<bool()> &f){if(f&&f())throw std::runtime_error("物理任务已取消");}
-struct Broad final:BroadPhaseLayerInterface {uint GetNumBroadPhaseLayers()const override{return 2;}BroadPhaseLayer GetBroadPhaseLayer(ObjectLayer l)const override{return BroadPhaseLayer(uint8(l));}};
-struct Pairs final:ObjectLayerPairFilter {bool ShouldCollide(ObjectLayer a,ObjectLayer b)const override{return a||b;}};
-struct Filter final:ObjectVsBroadPhaseLayerFilter {bool ShouldCollide(ObjectLayer a,BroadPhaseLayer b)const override{return a||b==BroadPhaseLayer(1);}};
-struct World {
-  Broad broad;Pairs pairs;Filter filter;TempAllocatorImplWithMallocFallback temp{64*1024*1024};JobSystemSingleThreaded jobs{cMaxPhysicsJobs};PhysicsSystem system;
-  World(){system.Init(8192,0,16384,16384,broad,filter,pairs);}
-};
 struct Union {
   std::vector<uint32_t> parent;
   explicit Union(size_t n):parent(n){std::iota(parent.begin(),parent.end(),0u);}
@@ -150,9 +144,27 @@ void join_components(Soft &s){
 }
 struct Rigid {PhysicsTarget target;BodyID id;Vec3 center;std::vector<uint32_t> original;bool instance_transform=false;};
 }
+PhysicsWorld::PhysicsWorld(const PhysicsOptions &options) {
+  system.Init(8192,0,16384,16384,broad_,filter_,pairs_);
+  system.SetGravity({0,0,-options.gravity});
+  auto ps=system.GetPhysicsSettings();ps.mPenetrationSlop=.001f;ps.mSpeculativeContactDistance=.002f;system.SetPhysicsSettings(ps);
+  if(options.ground)system.GetBodyInterface().CreateAndAddBody(BodyCreationSettings(new PlaneShape(Plane(Vec3::sAxisZ(),-options.ground_height)),RVec3::sZero(),Quat::sIdentity(),EMotionType::Static,0),EActivation::DontActivate);
+}
+void PhysicsWorld::add_static_mesh(const ir::Mesh &mesh,const ir::Transform &transform,const std::function<bool()> &cancel) {
+  TriangleList triangles;triangles.reserve(mesh.triangles.size());
+  for(size_t i=0;i<mesh.triangles.size();++i){
+    if((i&4095)==0)cancelled(cancel);
+    const auto &f=mesh.triangles[i];if(!mesh.draws(f))continue;
+    auto a=jv(transform.point(mesh.positions[f.vertices[0]])),b=jv(transform.point(mesh.positions[f.vertices[1]])),c=jv(transform.point(mesh.positions[f.vertices[2]]));
+    if((b-a).Cross(c-a).LengthSq()>1e-14f)triangles.emplace_back(a,b,c);
+  }
+  if(triangles.empty())return;
+  auto shape=MeshShapeSettings(triangles).Create();
+  if(!shape.HasError())system.GetBodyInterface().CreateAndAddBody(BodyCreationSettings(shape.Get(),RVec3::sZero(),Quat::sIdentity(),EMotionType::Static,0),EActivation::DontActivate);
+}
 struct PhysicsSimulation::Impl {
   std::shared_ptr<const ir::Scene> scene;
-  std::unique_ptr<World> world;
+  std::unique_ptr<PhysicsWorld> world;
   PhysicsOptions options;
   PhysicsStats stats;
   std::vector<Rigid> rigids;
@@ -164,15 +176,11 @@ struct PhysicsSimulation::Impl {
   void build(const std::function<bool()> &cancel);
 };
 void PhysicsSimulation::Impl::build(const std::function<bool()> &cancel){
-  validate_physics(options);const auto begin=Clock::now();world=std::make_unique<World>();
-  auto &system=world->system;auto &bodies=system.GetBodyInterface();system.SetGravity({0,0,-options.gravity});
-  auto ps=system.GetPhysicsSettings();ps.mPenetrationSlop=.001f;ps.mSpeculativeContactDistance=.002f;system.SetPhysicsSettings(ps);
-  if(options.ground)bodies.CreateAndAddBody(BodyCreationSettings(new PlaneShape(Plane(Vec3::sAxisZ(),-options.ground_height)),RVec3::sZero(),Quat::sIdentity(),EMotionType::Static,0),EActivation::DontActivate);
+  validate_physics(options);const auto begin=Clock::now();world=std::make_unique<PhysicsWorld>(options);
+  auto &bodies=world->system.GetBodyInterface();
   std::set<uint32_t> simulated;for(const auto &t:targets)simulated.insert(t.instance);
   for(auto i:colliders){cancelled(cancel);const auto &instance=scene->instances.at(i);if(simulated.contains(i)||!instance.visible)continue;
-    const auto &mesh=scene->meshes[instance.mesh];TriangleList triangles;triangles.reserve(mesh.triangles.size());
-    for(const auto &f:mesh.triangles)if(mesh.draws(f)){auto a=jv(instance.transform.point(mesh.positions[f.vertices[0]])),b=jv(instance.transform.point(mesh.positions[f.vertices[1]])),c=jv(instance.transform.point(mesh.positions[f.vertices[2]]));if((b-a).Cross(c-a).LengthSq()>1e-14f)triangles.emplace_back(a,b,c);}
-    if(triangles.empty())continue;auto shape=MeshShapeSettings(triangles).Create();if(shape.HasError())continue;bodies.CreateAndAddBody(BodyCreationSettings(shape.Get(),RVec3::sZero(),Quat::sIdentity(),EMotionType::Static,0),EActivation::DontActivate);
+    world->add_static_mesh(scene->meshes.at(instance.mesh),instance.transform,cancel);
   }
   // 预算按对象固定；增加穿戴物不会改动现有对象的代理粒子身份。
   const size_t each_budget=options.quality==0?384:options.quality==1?768:1536;
