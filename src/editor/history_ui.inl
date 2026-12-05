@@ -50,7 +50,7 @@
   }
   void restore_edit(const EditState &state) {
     if(!state.document)return;
-    clear_ragdolls();
+    hd_previews_.clear();clear_ragdolls();
     const auto current=document_.get()==history_runtime_document_?history_document_:document_;
     const bool structure=current!=state.document;
     auto next=structure?std::make_shared<Document>(*state.document):document_;

@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime/hd_nipple_settings.h"
 #include "render_ir/scene.h"
 #include "runtime/morph_data.h"
 #include "runtime/rigid_follow.h"
@@ -92,6 +93,7 @@ struct Properties {
   int torso_correction_iterations=192;
   std::set<std::string> disabled_deformation_regions;
   RagdollSettings ragdoll;
+  HdNippleSettings hd_nipples;
   bool operator==(const Properties &) const = default;
 };
 void validate_transform(const TransformValues &value);

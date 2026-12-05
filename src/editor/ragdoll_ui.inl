@@ -41,7 +41,8 @@
     if(ragdoll_nodes_)ragdoll_nodes_->editing(editing);
     if(!renderer_)return;
     RagdollView view;
-    view.clay=editing||std::any_of(ragdolls_.begin(),ragdolls_.end(),[](const auto &e){return e.second.playing&&!e.second.play_in_render;});
+    const auto needs_clay=[](const auto &e){return e.second.playing&&!e.second.play_in_render;};
+    view.clay=editing||std::any_of(ragdolls_.begin(),ragdolls_.end(),needs_clay)||std::any_of(hd_previews_.begin(),hd_previews_.end(),needs_clay);
     if(editing&&ragdoll_panel_->editing_nodes()){view.pin_generation=snapshot_.generation;view.pin_target=selected_;}
     renderer_->ragdoll_view(view);
   }
@@ -52,6 +53,7 @@
     }else if(ragdoll_pin_edit_){
       ragdoll_pin_edit_.reset();
       for(auto &[_,live]:ragdolls_)if(live.playing)live.play_in_render=true;
+      for(auto &[_,live]:hd_previews_)if(live.playing)live.play_in_render=true;
     }
     bind_ragdoll();
   }

@@ -134,6 +134,11 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
     if(v.follow_smoothing_iterations<0||v.torso_correction_iterations<0)throw std::runtime_error("服装跟随次数不能为负数");
     j["objects"][target.id]={{"transform",transform(v.transform)},{"visible",v.visible},{"selectable",v.selectable},{"graft_enabled",v.graft_enabled},{"local_shadow",v.local_shadow},{"forefoot_uniformity",v.forefoot_uniformity},{"disabled_deformation_regions",v.disabled_deformation_regions},{"morphs",m},{"unlimited",v.unlimited_morphs},{"ground_ratio",v.ground_alignment_ratio},{"ground_offset_cm",v.ground_alignment_offset_cm},{"ground_body_only",v.ground_alignment_body_only},{"extension",extension(v.extension)},{"favorites",favorites(v.favorites)},{"physics",runtime::physics_json(v.physics)}};
     if(v.ragdoll!=runtime::RagdollSettings{})j["objects"][target.id]["ragdoll"]=runtime::ragdoll_json(v.ragdoll);
+    const auto &hd=v.hd_nipples;
+    if(hd!=runtime::HdNippleSettings{}){
+      runtime::validate_hd_nipples(hd);
+      j["objects"][target.id]["hd_nipples"]={{"frames",hd.frames},{"frequency_hz",hd.frequency_hz},{"damping_ratio",hd.damping_ratio},{"play_frames",hd.play_frames}};
+    }
     if(runtime::growth_male(target))j["objects"][target.id]["extension"]["male_baby_version"]=1;
     j["objects"][target.id]["follow_smoothing_iterations"]=v.follow_smoothing_iterations;j["objects"][target.id]["torso_correction_iterations"]=v.torso_correction_iterations;
   }
@@ -179,6 +184,15 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
     v.selectable=o.value("selectable",true);
     v.physics=runtime::physics_object_from_json(o.value("physics",J{}));
     v.ragdoll=runtime::ragdoll_from_json(o.value("ragdoll",J{}));
+    v.hd_nipples={};
+    if(o.contains("hd_nipples")){
+      const auto &saved=o.at("hd_nipples");auto &hd=v.hd_nipples;
+      const double frames=saved.value("frames",double(hd.frames));
+      if(frames<1||frames>std::numeric_limits<int>::max()||frames!=std::floor(frames))throw std::runtime_error("HD nipples 物理帧数无效");
+      hd.frames=int(frames);hd.frequency_hz=saved.value("frequency_hz",hd.frequency_hz);
+      hd.damping_ratio=saved.value("damping_ratio",hd.damping_ratio);hd.play_frames=saved.value("play_frames",hd.play_frames);
+      runtime::validate_hd_nipples(hd);
+    }
     v.favorites=read_favorites(o.value("favorites",J{}));v.unlimited_morphs=o.at("unlimited").get<std::set<std::string>>();
     const bool male=runtime::growth_male(target);
     // 旧版男性可能保存了从未参与求值的 Baby 开关。

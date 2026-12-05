@@ -2,6 +2,7 @@
 #include "runtime/physics_json.h"
 #include "editor/scene_extension.h"
 #include "runtime/ragdoll.h"
+#include "runtime/hd_nipple_physics.h"
 #include "runtime/pose_edit.h"
 #include <chrono>
 #include <iostream>
@@ -116,7 +117,39 @@ static void independent_characters(){
   auto partial=wait([](const auto &r){return r.stats.objects==1&&!r.stats.warning.empty();});check(partial->group_steps.contains(2),"不支持的附件阻止了另一个角色模拟");
 }
 #include "ragdoll_physics.inl"
+static void hd_nipple_regression(){
+  Skin skin;
+  for(const bool left:{true,false}){
+    const float x=left?-10.f:10.f;
+    Joint root;root.name=left?"lPectoral":"rPectoral";root.center_cm={x,100,0};root.end_cm={x,100,10};skin.joints.push_back(root);
+    for(int n=1;n<=3;++n){
+      Joint j;j.name=(left?std::string("Left Breast "):std::string("Right Breast "))+std::to_string(n);
+      j.parent=int(skin.joints.size())-1;j.center_cm=skin.joints.back().end_cm;j.end_cm={x,100,j.center_cm.z+3};
+      for(int c=3;c<6;++c){auto &v=j.channels[c];v.present=v.clamped=true;v.minimum=-10;v.maximum=10;}
+      skin.joints.push_back(j);
+    }
+  }
+  skin.initial.resize(skin.joints.size());const auto rig=hd_nipple_rig(skin).value();
+  skin.joints[rig[0]].channels[4].locked=true;auto pose=skin.initial;
+  HdNippleMotion batch,steps,zero;
+  HdNippleSprings(skin,rig,pose,pose,{},0,{}).advance(zero,100);
+  check(zero.angle==HdNippleMotion{}.angle,"零重力下附件出现漂移");
+  HdNippleSprings springs(skin,rig,pose,pose,{},9.81,{});
+  springs.advance(batch,20);for(int n=0;n<20;++n)springs.advance(steps,1);
+  check(steps.angle==batch.angle&&steps.velocity==batch.velocity,"附件批量与单帧不一致");
+  batch.apply(skin,rig,pose);
+  for(int i=0;i<6;++i)check(pose[rig[i]]!=skin.initial[rig[i]],"重力未传递到左右各节骨骼");
+  check(pose[0]==skin.initial[0]&&pose[4]==skin.initial[4]&&pose[rig[0]].rotation_degrees.y==0,"附件改变了锚点或锁定通道");
+  auto inverse=ir::Transform{};inverse.value[5]=inverse.value[10]=-1;HdNippleMotion flipped;
+  HdNippleSprings(skin,rig,skin.initial,skin.initial,inverse,9.81,{}).advance(flipped,20);
+  check(flipped.angle[0]*batch.angle[0]<0,"翻转角色后重力没有反向");
+  auto soft=HdNippleSettings{};soft.frequency_hz=.2;HdNippleMotion limited;
+  HdNippleSprings(skin,rig,skin.initial,skin.initial,{},9.81,soft).advance(limited,1000);
+  auto saturated=skin.initial;limited.apply(skin,rig,saturated);
+  check(std::abs(std::abs(saturated[rig[0]].rotation_degrees.x)-10)<1e-5,"附件忽略了资产的角度边界");
+  skin.joints[rig[1]].parent=0;check(!hd_nipple_rig(skin),"错误的附件父链被当作专用骨架");
+}
 int main(int argc,char **argv){try{
   if(argc>=4&&std::string_view(argv[1])=="--ragdoll-figure"){ragdoll_figure(argv[2],argv[3]);return 0;}
-  ragdoll_regression();rigid();soft(PhysicsKind::cloth);soft(PhysicsKind::hair_cards);soft(PhysicsKind::hair_curves);body_collision();settings_and_service();manual_commands();continuous();surfaces();bounded_hair_collision();independent_characters();std::cout<<"PASS\n";return 0;
+  hd_nipple_regression();ragdoll_regression();rigid();soft(PhysicsKind::cloth);soft(PhysicsKind::hair_cards);soft(PhysicsKind::hair_curves);body_collision();settings_and_service();manual_commands();continuous();surfaces();bounded_hair_collision();independent_characters();std::cout<<"PASS\n";return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
