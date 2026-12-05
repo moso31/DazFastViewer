@@ -32,6 +32,14 @@ static void growth_male_checks(){
   auto get=[](const auto &values,const char *name){for(const auto &v:values)if(v.label==name)return v.value;throw std::runtime_error("缺少男性生长测试通道");};
   for(double age:{0.,3.,8.,10.5,12.5,18.,50.}){
     const auto mid=growth_values(male,age,.5,.5),frame=growth_values(male,age,1,.5),fat=growth_values(male,age,.5,1);
+    for(double strength:{-.25,0.,.25,.499}){
+      for(const auto *target:{&male,&female}){
+        const auto lean=growth_values(*target,age,strength,.5),neutral=growth_values(*target,age,.5,.5);
+        for(const auto *label:{"Hand Propagating Scale","Foot Propagating Scale","Foot Length"})
+          near(get(lean,label),get(neutral,label),0,"低体格缩小了同龄角色的手脚");
+        if(target==&female)near(get(lean,"All Toes Length"),get(neutral,"All Toes Length"),0,"低体格缩短了脚趾");
+      }
+    }
     for(size_t i=0;i<mid.size();++i){
       const auto &v=mid[i];require(v.label!="Breasts Size"&&v.label!="Voluptuous"&&v.label!="BGM Big Girl Pear Shape"&&v.label!="GHD Width"&&v.label!="All Toes Length","男性仍依赖女性专属形变");
       require(frame[i].value==v.value||fat[i].value==v.value,"男性体格和肥胖串联同一输入");
@@ -46,7 +54,7 @@ static void growth_male_checks(){
   near(get(strong,"Bodybuilder"),.5,1e-12,"壮实体格未达到 test7 肌肉参照");
   near(get(weak,"Weight"),-.25,1e-12,"偏瘦体格未达到 test7 胖瘦参照");
   near(get(strong,"Hand Propagating Scale"),.1,1e-12,"壮实体格手部比例错误");
-  near(get(weak,"Hand Propagating Scale"),-.1,1e-12,"纤细体格手部比例错误");
+  near(get(weak,"Hand Propagating Scale"),0,0,"成年男性纤细体格缩小了手部");
   near(get(growth_values(male,3,1,.5),"Bodybuilder"),0,0,"幼年应用了成年健美形变");
   for(const char *name:{"Youth Head Proportion","Youth Shape Narrow","Youth Shape Adjust"}){
     const auto child=get(growth_values(male,3,.5,.5),name),teen=get(growth_values(male,10,.5,.5),name);

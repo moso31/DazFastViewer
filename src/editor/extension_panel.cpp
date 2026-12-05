@@ -67,7 +67,6 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   age_=spin("GrowthAge",0,unlimited,1);step_=spin("GrowthAgeStep",-unlimited,unlimited,.25);sense_=spin("GrowthSensitivity",-unlimited,unlimited,2.5);strength_=spin("GrowthStrength",-unlimited,unlimited,.125);density_=spin("ObjectDensity",0,100000,100);
   fatness_=spin("GrowthFatness",-unlimited,unlimited,.125);
   for(auto *s:{age_,step_,sense_,strength_,fatness_})s->setProperty("fixedParameterSettings",true);
-  strength_->setToolTip(QStringLiteral("控制骨架宽度与手脚比例；0.5 为原生长表中档，变化仍遵循年龄曲线。"));
   fatness_->setToolTip(QStringLiteral("控制身体、腰腹与臀腿的丰满度；0.5 为中性，减小偏瘦、增大偏胖。与体格独立，建议先比较 0、0.5 和 1。"));
   auto *age_row=new QHBoxLayout;age_row->setSpacing(4);age_row->addWidget(new QLabel(QStringLiteral("年龄")));age_row->addWidget(age_,1);age_row->addSpacing(6);age_row->addWidget(new QLabel(QStringLiteral("步长")));age_row->addWidget(step_,1);controls->addLayout(age_row);
   auto *shape_row=new QHBoxLayout;shape_row->setSpacing(4);shape_row->addWidget(new QLabel(QStringLiteral("体格")));shape_row->addWidget(strength_,1);shape_row->addSpacing(6);shape_row->addWidget(new QLabel(QStringLiteral("每年增长")));shape_row->addWidget(sense_,1);
@@ -79,10 +78,19 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   auto *round=new RoundButton;round_=round;multiplier_row->addWidget(round_);auto *times=new QPushButton(QStringLiteral("×"));auto *divide=new QPushButton(QStringLiteral("÷"));times->setObjectName("GrowthMultiply");divide->setObjectName("GrowthDivide");for(auto *b:{times,divide}){b->setFixedWidth(24);multiplier_row->addWidget(b);}controls->addLayout(multiplier_row);
   auto notify=[this](bool shape,double scale=0){if(changed)changed(value_,shape,scale);};
   connect(growth_disabled_,&QCheckBox::clicked,this,[this,notify,round](bool on){value_.growth_disabled=on;growth_controls_->setEnabled(!on);if(on)round->cancel();notify(false);});
-  auto *curve_row=new QHBoxLayout;curve_enabled_=parameter_widgets::checkbox(QStringLiteral("使用生长曲线"),"GrowthCurveEnabled");curve_row->addWidget(curve_enabled_);
+  auto *curve_row=new QHBoxLayout;curve_row->setSpacing(1);
+  curve_enabled_=parameter_widgets::checkbox(QStringLiteral("使用生长曲线"),"GrowthCurveEnabled");curve_row->addWidget(curve_enabled_);
   curve_enabled_->setToolTip(QStringLiteral("按当前年龄直接应用曲线 Scale，成年边界以后保持成年值。手工 Scale 或倍率仍可使用；下次调整年龄时重新应用曲线。"));
-  auto *curve_edit=new QPushButton(QStringLiteral("编辑生长曲线…"));curve_edit->setObjectName("GrowthCurveEdit");curve_row->addWidget(curve_edit);controls->addLayout(curve_row);
+  keep_shape_=parameter_widgets::checkbox(QStringLiteral("不变更体型"),"GrowthKeepShape");curve_row->addWidget(keep_shape_);
+  keep_shape_->setToolTip(QStringLiteral("调整年龄时保留当前 Morph 和局部比例，只按生长曲线或每年增长调整角色的整体缩放。"));
+  baby_enabled_=parameter_widgets::checkbox(QStringLiteral("启用婴儿期衰减"),"GrowthBabyEnabled");curve_row->addWidget(baby_enabled_);
+  for(auto *box:{curve_enabled_,keep_shape_,baby_enabled_})box->setStyleSheet(QStringLiteral("QCheckBox { spacing: 2px; }"));
+  auto *curve_edit=new QPushButton(QStringLiteral("编辑生长曲线"));curve_edit->setObjectName("GrowthCurveEdit");curve_row->addWidget(curve_edit);controls->addLayout(curve_row);
   connect(curve_enabled_,&QCheckBox::clicked,this,[this,notify](bool on){value_.curve.enabled=on;notify(false);});
+  connect(keep_shape_,&QCheckBox::clicked,this,[this,notify](bool on){
+    if(on)value_.fixed_shape_age=value_.age;else value_.fixed_shape_age.reset();
+    notify(false);
+  });
   connect(curve_edit,&QPushButton::clicked,this,[this,notify]{
     auto draft=value_;GrowthCurveSettings settings;auto *binding=parameter_widgets::context(this);
     const auto preview=prepare_curve_preview?prepare_curve_preview():GrowthCurveSource{};
@@ -91,8 +99,6 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
       value_.curve=draft.curve;if(curve_edited)curve_edited(value_,settings);else{for(const auto &[key,s]:settings)binding->commit(key,s,[]{});notify(false);}
     }
   });
-  baby_enabled_=parameter_widgets::checkbox(QStringLiteral("启用婴儿期衰减"),"GrowthBabyEnabled");controls->addWidget(baby_enabled_);
-  baby_enabled_->setToolTip(QStringLiteral("启用后按年龄应用 Baby 并显示衰减参数；关闭后恢复原生长形变，保留衰减设置。"));
   baby_details_=new QWidget;baby_details_->setObjectName("GrowthBabyDetails");controls->addWidget(baby_details_);auto *baby_layout=new QVBoxLayout(baby_details_);baby_layout->setContentsMargins(0,0,0,0);baby_layout->setSpacing(4);baby_details_->hide();
   baby_begin_=parameter_widgets::number("GrowthBabyBegin");baby_end_=parameter_widgets::number("GrowthBabyEnd");baby_strength_=parameter_widgets::number("GrowthBabyStrength");
   for(auto *s:{baby_begin_,baby_end_}){s->setRange(0,20);s->setMinimumWidth(48);s->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);}
@@ -145,14 +151,13 @@ void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection,const
   {QSignalBlocker block(growth_disabled_);growth_disabled_->setChecked(v.growth_disabled);}
   growth_controls_->setEnabled(!v.growth_disabled);
   for(const auto &[s,x]:std::vector<std::pair<QDoubleSpinBox *,double>>{{age_,v.age},{step_,v.age_step},{sense_,v.sensitivity},{strength_,v.strength},{fatness_,v.fatness},{density_,v.density},{multiplier_,v.scale_multiplier},{baby_begin_,v.baby_begin},{baby_end_,v.baby_end},{baby_strength_,v.baby_strength}}){QSignalBlocker block(s);s->setValue(x);}
-  strength_->setToolTip(male?QStringLiteral("G8M：用 Stocky、Lithe 控制全身体架，Bodybuilder 补充肌肉，并调整肩胸和手脚比例。0.5 为中性，0 偏纤细，1 偏壮；肌肉随年龄逐步加入。"):
-    QStringLiteral("控制骨架宽度与手脚比例；0.5 为原生长表中档，变化仍遵循年龄曲线。"));
+  strength_->setToolTip(male?QStringLiteral("用 Stocky、Lithe 调整体架，Bodybuilder 随年龄补充肌肉。体格低于 0.5 时，手脚沿用同年龄 0.5 的比例。"):
+    QStringLiteral("控制骨架宽度。体格低于 0.5 时，手脚沿用同年龄 0.5 的比例。"));
   baby_enabled_->setEnabled(baby_available);baby_enabled_->setChecked(baby_available&&v.baby_enabled);baby_details_->setVisible(baby_available&&v.baby_enabled);baby_blend_->setChecked(v.baby_blend);
-  baby_enabled_->setText(baby_available?QStringLiteral("启用婴儿期衰减"):QStringLiteral("婴儿期衰减（缺少可用的 G8M 婴儿形态）"));
-  baby_enabled_->setToolTip(!baby_available?QStringLiteral("请检查内容库中的 Sixus1 Genesis 8 Baby、Genesis 8 男女基础资产及其 Clone 和表情通道。"):
+  baby_enabled_->setToolTip(!baby_available?QStringLiteral("缺少可用的 G8M 婴儿形态。请检查内容库中的 Sixus1 Genesis 8 Baby、Genesis 8 男女基础资产及其 Clone 和表情通道。"):
     male?QStringLiteral("使用从本机 Sixus1 Baby 转换到男性骨架的形体和姿势修正，按年龄衰减。"):
     QStringLiteral("启用后按年龄应用 Baby 并显示衰减参数；关闭后恢复原生长形变，保留衰减设置。"));
-  curve_enabled_->setChecked(v.curve.enabled);sense_->setEnabled(!v.curve.enabled);
+  curve_enabled_->setChecked(v.curve.enabled);keep_shape_->setChecked(v.fixed_shape_age.has_value());sense_->setEnabled(!v.curve.enabled);
   findChild<QPushButton *>("GrowthScaleDown")->setEnabled(!v.curve.enabled);findChild<QPushButton *>("GrowthScaleUp")->setEnabled(!v.curve.enabled);
   round_->setChecked(v.scale_round);auto *round=static_cast<RoundButton *>(round_);if(reset||v.growth_disabled||round->digits!=v.scale_round_exponent)round->cancel();round->digits=v.scale_round_exponent;
   age_->setSingleStep(std::abs(v.age_step));

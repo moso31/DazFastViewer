@@ -75,7 +75,7 @@ Stocky 的安装资产默认范围为 0～1，test7 的负值来自场景解除�
 | 全身体架 | Stocky、Lithe | 成年体格 1 对应 Stocky 0.5；体格 0 对应 Lithe 1；体格 0.5 时两者归零 |
 | 肩胸骨架 | Shoulders Width、Chest Width | 承接 GHD Width 的年龄和体格变化，降低权重后作为局部修正 |
 | 肌肉量 | Bodybuilder | 体格大于 0.5 时逐步增加，体格 1 的成年值为 0.5；8～16 岁渐入，8 岁及以下不加入成年肌肉 |
-| 手脚和头部比例 | 原生 Propagating Scale、Foot Length、Fingers Length、Fingers Width、Palm Scale | 成年手脚 Scale 随体格从 -0.1 到 0.1；手指长度为原表的四分之一，脚长为原表的 5/12 |
+| 手脚和头部比例 | 原生 Propagating Scale、Foot Length、Fingers Length、Fingers Width、Palm Scale | 体格低于 0.5 时，手脚沿用同年龄 0.5 的比例。成年手脚 Scale 从体格 0.5 时的 0 增至体格 1 时的 0.1。手指长度为原表的四分之一，脚长为原表的 5/12 |
 | 全身胖瘦 | Weight、Body Size | Weight 负值由资产 ERC 驱动 Thin，正值驱动 Heavy；清零 Heavy／Thin 的直接输入，避免叠加 |
 | 局部丰满度 | Glutes Size、Portly | Portly 承接 BGM 的年龄与肥胖权重，以男性腰腹体积补充缺失的软组织表现 |
 | 女性专属形变 | 不写入 Breasts Size、Voluptuous、BGM Big Girl Pear Shape | 不作为男性运行时的缺失错误报告 |

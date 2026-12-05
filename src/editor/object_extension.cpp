@@ -116,13 +116,24 @@ void normalize_object_extensions(const Document &d,Snapshot &s){
     if(water::find(d.waters,d.catalog.targets[t].id))v.selectable=false;
   }
 }
+bool updates_growth_morphs(const runtime::ObjectExtension &old,const runtime::ObjectExtension &next,bool apply_shape){
+  if(next.fixed_shape_age){
+    // 调龄和曲线预览保留实际 Morph，手动编辑体格、肥胖或婴儿参数仍然生效。
+    return apply_shape&&(next.strength!=old.strength||next.fatness!=old.fatness||
+      next.baby_enabled!=old.baby_enabled||next.baby_blend!=old.baby_blend||
+      next.baby_strength!=old.baby_strength||next.baby_begin!=old.baby_begin||next.baby_end!=old.baby_end);
+  }
+  return apply_shape||(next.curve.enabled&&next.curve.planned_age!=old.curve.planned_age&&
+    std::min(next.age,next.curve.planned_age)!=std::min(old.age,old.curve.planned_age));
+}
 std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t t,runtime::ObjectExtension next,bool apply_shape,double scale_step){
   runtime::validate_extension(next);if(!growth_character(d,t))throw std::runtime_error("请选择角色本体或其骨骼");
   const auto &old=snapshot.values.at(t);
   next.baby_scale_isolated=old.extension.baby_scale_isolated||next.baby_scale_isolated;
-  next.male_scale_isolated=old.extension.male_scale_isolated||next.male_scale_isolated||(!next.growth_disabled&&runtime::growth_male(d.catalog.targets.at(t))&&next.curve.enabled);
+  next.male_scale_isolated=old.extension.male_scale_isolated||next.male_scale_isolated||(!next.growth_disabled&&!next.fixed_shape_age&&next.curve.enabled&&runtime::growth_male(d.catalog.targets.at(t)));
   const bool curve_scale_changed=next.curve.enabled&&!runtime::same_growth_scale(next.curve,old.extension.curve);
-  const bool active_edit=apply_shape||curve_scale_changed||scale_step!=0||next.age!=old.extension.age;
+  const bool update_morphs=updates_growth_morphs(old.extension,next,apply_shape);
+  const bool active_edit=update_morphs||curve_scale_changed||scale_step!=0||next.age!=old.extension.age;
   if(next.growth_disabled){
     if(active_edit)throw std::runtime_error("当前角色已禁用生长功能");
     snapshot.values[t].extension=std::move(next);return {};
@@ -130,9 +141,7 @@ std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t
   auto value=old;value.extension=next;std::vector<std::string> missing;
   // 关闭曲线或编辑未启用的曲线只保存参数，避免把现有 Scale 再做一遍浮点换算。
   if(!active_edit&&next.male_scale_isolated==old.extension.male_scale_isolated){snapshot.values[t].extension=std::move(next);return missing;}
-  const bool boundary_shape=next.curve.enabled&&next.curve.planned_age!=old.extension.curve.planned_age&&
-    std::min(next.age,next.curve.planned_age)!=std::min(old.extension.age,old.extension.curve.planned_age);
-  if(apply_shape||boundary_shape)missing=runtime::apply_growth(d.catalog.targets.at(t),value);
+  if(update_morphs)missing=runtime::apply_growth(d.catalog.targets.at(t),value);
   runtime::FormulaRuntime formula(d.formulas.graphs.at(t));
   const double base_before=root_scale(formula,d,snapshot,t,old),base_after=root_scale(formula,d,snapshot,t,value,true);
   const double before=runtime::decimal_derived_double(base_before*old.transform.general_scale*100);
@@ -141,8 +150,10 @@ std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t
     runtime::decimal_derived_double(before+next.sensitivity*(next.age-old.extension.age+scale_step));
   if(before<=0||after<=0||base_after<=0||!std::isfinite(before)||!std::isfinite(after)||!std::isfinite(base_after))throw std::runtime_error("本次生长会使缩放小于或等于零或超出有效范围，已保留原值");
   value.transform.general_scale=after/(base_after*100);
-  double origin_y=0;for(const auto &o:d.loaded.objects)if(o.instance==d.catalog.targets[t].instance){origin_y=o.translation_cm.y;break;}
-  if(!next.curve.enabled)value.transform.translation_cm.y=float((origin_y+old.transform.translation_cm.y)*after/before-origin_y);
+  if(!next.curve.enabled&&!next.fixed_shape_age){
+    double origin_y=0;for(const auto &o:d.loaded.objects)if(o.instance==d.catalog.targets[t].instance){origin_y=o.translation_cm.y;break;}
+    value.transform.translation_cm.y=float((origin_y+old.transform.translation_cm.y)*after/before-origin_y);
+  }
   runtime::validate_transform(value.transform);snapshot.values[t]=std::move(value);return missing;
 }
 void multiply_growth_scale(const Document &d,Snapshot &snapshot,size_t t,bool divide){

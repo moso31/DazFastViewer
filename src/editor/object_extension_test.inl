@@ -111,8 +111,21 @@
     if(!state.error.empty()||!state.edit_error.empty()||!state.resource_error.empty()){finish_test(false,state.error+state.edit_error+state.resource_error);return;}
     if(loading_||!document_||state.generation!=document_->generation||state.applied_revision!=snapshot_.revision||state.presented_revision!=snapshot_.revision||state.samples<4)return;
     auto check=[this](bool ok,const char *message){if(!ok)finish_test(false,message);return ok;};
-    auto scale_control=[this]()->QDoubleSpinBox *{for(auto *spin:parameters_->findChildren<QDoubleSpinBox *>())if(spin->property("parameterId").toString()=="transform/general_scale")return spin;return nullptr;};
-    auto favorite_button=[this](const std::string &id)->QToolButton *{auto *tree=parameters_->findChild<QTreeWidget *>("parameterRows");for(int i=0;i<tree->topLevelItemCount();++i)if(auto *row=tree->itemWidget(tree->topLevelItem(i),0))if(auto *spin=row->findChild<QDoubleSpinBox *>("valueSpin");spin&&spin->property("parameterId").toString().toStdString()==id)return row->findChild<QToolButton *>("favoriteButton");return nullptr;};
+    auto parameter_row=[this](const std::string &id)->QWidget *{
+      auto *tree=parameters_->findChild<QTreeWidget *>("parameterRows");
+      auto *scroll=findChild<QScrollArea *>("ObjectPropertiesScroll");
+      for(int i=0;i<tree->topLevelItemCount();++i){
+        auto *item=tree->topLevelItem(i);
+        if(item->isHidden()||item->data(0,Qt::UserRole+1).toString()!=text(id))continue;
+        tree->doItemsLayout();
+        const auto point=tree->viewport()->mapTo(scroll->widget(),tree->visualItemRect(item).center());
+        scroll->ensureVisible(point.x(),point.y(),0,50);
+        return tree->itemWidget(item,0);
+      }
+      return nullptr;
+    };
+    auto scale_control=[&](){auto *row=parameter_row("transform/general_scale");return row?row->findChild<QDoubleSpinBox *>("valueSpin"):nullptr;};
+    auto favorite_button=[&](const std::string &id){auto *row=parameter_row(id);return row?row->findChild<QToolButton *>("favoriteButton"):nullptr;};
     auto measured=[this](){
       if(measurement_displayed_!=measurement_serial_||!measurement_serial_||!measurements_.result().error.empty())return false;
       const auto now=QDateTime::currentMSecsSinceEpoch();if(extension_measured_serial_!=measurement_serial_){extension_measured_serial_=measurement_serial_;extension_measured_at_=now;return false;}
@@ -172,12 +185,26 @@
       extension_panel_->findChild<QDoubleSpinBox *>("GrowthAgeStep")->setValue(.25);extension_panel_->findChild<QDoubleSpinBox *>("GrowthStrength")->setValue(.375);extension_panel_->findChild<QDoubleSpinBox *>("GrowthSensitivity")->setValue(8);++test_stage_;return;
     }
     if(test_stage_==1){if(!measured())return;const auto r=measurements_.result().weight;if(!check(r.kg>0&&r.height_cm>0&&r.parts.size()==13,"角色测量未返回身高和部位重量"))return;
-      extension_checks_.push_back({{"check","registration-and-background-measurement"},{"height_cm",r.height_cm},{"kg",r.kg},{"missing",r.missing_morphs}});extension_before_=snapshot_.values[extension_figure_];if(!check(scale_control()!=nullptr,"缺少 Scale 控件"))return;extension_scale_before_=scale_control()->value();screen_save("growth-initial.png");extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge")->stepUp();++test_stage_;return;
+      extension_checks_.push_back({{"check","registration-and-background-measurement"},{"height_cm",r.height_cm},{"kg",r.kg},{"missing",r.missing_morphs}});
+      screen_save("growth-initial.png");
+      if(!check(parameters_->edit_control("transform/general_scale",90)&&scale_control(),"无法设置用于验证每年增长的 90% 初始 Scale"))return;
+      extension_before_=snapshot_.values[extension_figure_];extension_scale_before_=scale_control()->value();
+      extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge")->stepUp();++test_stage_;return;
     }
     if(test_stage_==2){if(!check(snapshot_.values[extension_figure_].extension.age==extension_before_.extension.age+.25,"年龄步长未生效"))return;
       if(!check(scale_control()&&extension_scale_before_==90&&scale_control()->value()==92&&scale_control()->text()=="92","Scale 未精确显示 90 → 92"))return;
       extension_checks_.push_back({{"check","scale-decimal-increment"},{"before",extension_scale_before_},{"after",scale_control()->value()},{"text",scale_control()->text().toStdString()}});
-      extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge")->stepDown();++test_stage_;return;}
+      auto *age=extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge");
+      auto *keep=extension_panel_->findChild<QCheckBox *>("GrowthKeepShape");
+      const auto before=snapshot_.values[extension_figure_];
+      if(!check(keep&&!keep->isChecked(),"不变更体型未默认关闭"))return;
+      keep->click();age->stepUp();
+      const auto &held=snapshot_.values[extension_figure_];
+      if(!check(held.extension.fixed_shape_age==before.extension.age&&held.morphs==before.morphs&&held.transform.translation_cm==before.transform.translation_cm&&
+                std::abs(held.transform.general_scale-before.transform.general_scale*94/92)<1e-6,"固定体型时每年增长未仅调整整体缩放"))return;
+      extension_checks_.push_back({{"check","keep-shape-annual-growth"},{"before",92},{"after",94}});
+      age->stepDown();keep->click();
+      age->stepDown();++test_stage_;return;}
     if(test_stage_==3){if(!measured())return;const auto &v=snapshot_.values[extension_figure_];if(!check(v.morphs==extension_before_.morphs&&std::abs(v.transform.general_scale-extension_before_.transform.general_scale)<1e-6&&std::abs(v.transform.translation_cm.y-extension_before_.transform.translation_cm.y)<1e-4,"真实角色年龄往返未恢复"))return;
       auto *fold=extension_panel_->findChild<QToolButton *>("ExtensionCollapse");fold->click();if(!check(!extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge")->isVisible(),"扩展组未折叠"))return;fold->click();auto *morph=findChild<QToolButton *>("MorphCollapse");morph->click();if(!check(!parameters_->isVisible(),"Morph 未折叠"))return;morph->click();
       const auto revision=snapshot_.revision;auto *star=favorite_button("transform/general_scale");if(!check(star!=nullptr,"缺少缩放收藏按钮"))return;
@@ -186,7 +213,16 @@
       const auto &morphs=document_->catalog.targets[extension_figure_].morphs;const auto found=std::find_if(morphs.begin(),morphs.end(),[](const auto &m){return m.label=="Body Size"&&m.alias_morph<0;});if(!check(found!=morphs.end(),"缺少测试 Morph"))return;
       extension_favorite_morph_=found->source+"#"+found->id;parameters_->query(QStringLiteral("Body Size"));parameters_->select_parameter(size_t(found-morphs.begin()));star=favorite_button(extension_favorite_morph_);if(!check(star!=nullptr,"缺少 Morph 收藏按钮"))return;
       extension_favorite_added_=star->text()!=QStringLiteral("★");star->click();parameters_->query({});if(!check(snapshot_.revision==revision,"收藏修改触发几何重算"))return;
-      extension_checks_.push_back({{"check","fractional-age-roundtrip-and-collapse"},{"passed",true}});choose(extension_other_);chrome->weight_action()->trigger();extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge")->setValue(5);
+      extension_checks_.push_back({{"check","fractional-age-roundtrip-and-collapse"},{"passed",true}});choose(extension_other_);chrome->weight_action()->trigger();
+      const auto other=snapshot_.values[extension_other_];
+      extension_panel_->findChild<QCheckBox *>("GrowthKeepShape")->click();
+      extension_panel_->findChild<QCheckBox *>("GrowthCurveEnabled")->click();
+      const auto &held=snapshot_.values[extension_other_];const auto &curve=held.extension.curve;
+      const double expected=held.transform.general_scale*runtime::growth_curve_scale(curve,5)/runtime::growth_curve_scale(curve,other.extension.age);
+      extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge")->setValue(5);
+      if(!check(curve.enabled&&held.extension.fixed_shape_age==other.extension.age&&held.morphs==other.morphs&&held.transform.translation_cm==other.transform.translation_cm&&
+                std::abs(held.transform.general_scale-expected)<1e-6,"固定体型时生长曲线未仅调整整体缩放"))return;
+      extension_checks_.push_back({{"check","keep-shape-growth-curve"},{"age",held.extension.age},{"shape_age",*held.extension.fixed_shape_age}});
       if(!check(snapshot_.values[extension_figure_].extension.age==extension_before_.extension.age&&snapshot_.values[extension_other_].extension.age==5,"不同角色生长参数串值"))return;
       extension_instances_=document_->loaded.scene.instances.size();extension_meshes_=document_->loaded.scene.meshes.size();
       extension_file_=output_/"review.dufex";save_extension();extension_expected_=snapshot_json(*document_,snapshot_);++test_stage_;load(extension_file_);return;

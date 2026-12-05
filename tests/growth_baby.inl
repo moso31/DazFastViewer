@@ -19,6 +19,37 @@ static void baby_growth(){
   require(manual.values[0].morphs[baby]==.2f&&!manual.values[0].extension.baby_scale_isolated,"默认禁用状态改写了手工 Baby");
   s.values[0].extension.baby_enabled=true;
   editor::edit_growth(d,s,0,s.values[0].extension);const auto original=s.values[0];
+  {
+    auto probe=s;
+    auto &v=probe.values[0];v.transform.translation_cm={12,23,34};
+    v.morphs[0]=.321f;v.morphs[baby]=.42f;
+    const auto before=v;
+    auto next=v.extension;next.fixed_shape_age=next.age;
+    editor::edit_growth(d,probe,0,next,false);
+    require(v.morphs==before.morphs&&v.transform==before.transform,"单独勾选不变更体型改写了角色");
+    auto actual_scale=[&]{
+      const auto root_pose=runtime.resolve_poses(probe.values,probe.poses)[0][0];
+      return decimal_derived_float(root_pose.general_scale*d.skeletons.skins[0].root_general_scale)*probe.values[0].transform.general_scale*100;
+    };
+    const double initial_scale=actual_scale();next.age+=2.5;
+    editor::edit_growth(d,probe,0,next);
+    near(actual_scale(),initial_scale+2.5*next.sensitivity,2e-5,"固定体型时每年增长未按实际缩放累加");
+    require(v.morphs==before.morphs&&v.unlimited_morphs==before.unlimited_morphs&&v.transform.translation_cm==before.transform.translation_cm,"每年增长覆盖了手工 Morph、限位或位置");
+    next.curve.enabled=true;editor::edit_growth(d,probe,0,next,false);
+    const auto global=editor::edit_global_age(d,probe,-1);
+    require(global.edited==std::vector<size_t>{0}&&global.missing.empty(),"固定体型的角色没有参与全局调龄");
+    near(actual_scale(),growth_curve_scale(next.curve,next.age-1),2e-5,"固定体型的全局调龄未使用生长曲线");
+    const auto &current=probe.values[0];
+    next=current.extension;resize_growth_curve(next.curve,4);editor::edit_growth(d,probe,0,next,false);
+    require(current.morphs==before.morphs&&current.unlimited_morphs==before.unlimited_morphs&&current.transform.translation_cm==before.transform.translation_cm,"全局调龄或修改曲线边界覆盖了现有形体");
+    auto restored=editor::initial_snapshot(d);editor::apply_snapshot_json(d,restored,editor::snapshot_json(d,probe));
+    require(restored.values==probe.values,"固定体型及其 Morph 没有随场景恢复");
+    next.strength=1;editor::edit_growth(d,probe,0,next);
+    near(current.morphs[baby],growth_baby_weight(before.extension),1e-6,"手动编辑体格未沿用固定的形体年龄");
+    next.fixed_shape_age.reset();editor::edit_growth(d,probe,0,next,false);
+    next.age=2;editor::edit_growth(d,probe,0,next);
+    near(current.morphs[baby],growth_baby_weight(next),1e-6,"取消不变更体型后婴儿期未恢复随龄衰减");
+  }
   for(double end:{3.,5.,7.}){
     for(double age:{0.,.25,1.,2.,3.,5.,7.,20.,0.,3.}){
       auto next=s.values[0].extension;next.baby_end=end;next.age=age;

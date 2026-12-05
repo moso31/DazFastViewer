@@ -11,6 +11,7 @@ namespace dfv::runtime {
 void validate_extension(const ObjectExtension &v) {
   if(v.kind!=ExtensionKind::none&&v.kind!=ExtensionKind::growth&&v.kind!=ExtensionKind::density) throw std::runtime_error("未知对象扩展类型");
   if(!std::isfinite(v.age)||v.age<0||!std::isfinite(v.age_step)||
+     (v.fixed_shape_age&&(!std::isfinite(*v.fixed_shape_age)||*v.fixed_shape_age<0))||
      !std::isfinite(v.baby_begin)||!std::isfinite(v.baby_end)||v.baby_begin<0||v.baby_end>20||v.baby_begin>=v.baby_end||
      !std::isfinite(v.baby_strength)||v.baby_strength<0||v.baby_strength>1||
      !std::isfinite(v.sensitivity)||!std::isfinite(v.strength)||!std::isfinite(v.fatness)||
@@ -42,7 +43,8 @@ std::vector<GrowthValue> growth_values(double age,double strength,double fatness
   const auto skeleton=growth_values(age,strength),soft=growth_values(age,fatness);
   for(size_t i=0;i<result.size();++i) {
     const std::string_view name=result[i].label;
-    if(name=="GHD Width"||name=="Foot Propagating Scale"||name=="Hand Propagating Scale"||name=="Foot Length"||name=="All Toes Length")result[i].value=skeleton[i].value;
+    const bool extremity=name=="Foot Propagating Scale"||name=="Hand Propagating Scale"||name=="Foot Length"||name=="All Toes Length";
+    if(name=="GHD Width"||(extremity&&strength>.5))result[i].value=skeleton[i].value;
     else if(name=="Body Size"||name=="Voluptuous"||name=="Glutes Size"||name=="BGM Big Girl Pear Shape")result[i].value=soft[i].value;
     // 原年龄基线叠加胖瘦偏移；Weight 的 ERC 正向驱动 Heavy、负向驱动 Thin。
     // 中性值不做加减，避免快速浮点优化改变旧表的精确值。
@@ -73,7 +75,7 @@ std::optional<GenitaliaJoints> growth_genitalia_joints(const Target &host,const 
 std::optional<std::array<float,9>> growth_genitalia_scales(const ObjectExtension &host,bool graft_enabled){
   const auto &c=host.curve;
   if(!graft_enabled||host.kind!=ExtensionKind::growth||!c.enabled)return std::nullopt;
-  const double progress=growth_puberty_progress(c,host.age);
+  const double progress=growth_puberty_progress(c,host.shape_age());
   std::array<float,9> scales;
   for(size_t i=0;i<scales.size();++i){
     const double adult=genitalia_bones[i]=="Gen3"?c.genitalia_adult_scale*GrowthCurve::genitalia_adult_gen3_ratio:c.genitalia_adult_scale;
@@ -93,7 +95,7 @@ std::vector<GrowthValue> growth_values(const Target &target,double age,double st
     if(v.label=="GHD Width")width=v.value-.25*mature;
     else if(v.label=="BGM Big Girl Pear Shape")portly=v.value;
     else if(v.label=="Hand Propagating Scale"||v.label=="Foot Propagating Scale")
-      v.value=std::lerp(v.value,.2*(strength-.5),mature);
+      v.value=std::lerp(v.value,.2*std::max(0.0,strength-.5),mature);
     // 幼年减少缩头修正，保留男性 Growing Up 自身的头身比例变化。
     else if(v.label=="Head Propagating Scale")v.value=std::lerp(v.value*.3,v.value+.1*(strength-1),mature);
     else if(v.label=="Fingers Length")v.value*=.25;
@@ -124,8 +126,7 @@ std::vector<GrowthValue> growth_values(const Target &target,double age,double st
 double growth_baby_weight(const ObjectExtension &v) {
   validate_extension(v);
   if(!v.baby_enabled)return 0;
-  const double age=v.curve.enabled?std::min(v.age,v.curve.planned_age):v.age;
-  return v.baby_strength*(1-std::clamp((age-v.baby_begin)/(v.baby_end-v.baby_begin),0.0,1.0));
+  return v.baby_strength*(1-std::clamp((v.shape_age()-v.baby_begin)/(v.baby_end-v.baby_begin),0.0,1.0));
 }
 std::vector<uint32_t> growth_baby_scale_formulas(const Target &target,const FormulaGraph &graph) {
   std::vector<uint32_t> result;
@@ -185,8 +186,8 @@ std::vector<std::string> apply_growth(const Target &target,Properties &values) {
     if(found->clamped) value=std::clamp(value,double(found->minimum),double(found->maximum));
     set_parameter(target,values,size_t(found-target.morphs.data()),float(value));
   };
-  const double age=values.extension.curve.enabled?std::min(values.extension.age,values.extension.curve.planned_age):values.extension.age;
-  for(const auto &v:growth_values(target,age,values.extension.strength,values.extension.fatness)) {
+  const auto &ext=values.extension;
+  for(const auto &v:growth_values(target,ext.shape_age(),ext.strength,ext.fatness)) {
     const auto *found=growth_channel(target,v.label);
     if(!usable(found)){missing.push_back(v.label);continue;}
     write(found,v.value*(baby&&values.extension.baby_blend?1-weight:1));

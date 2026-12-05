@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/growth_curve.h"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -14,6 +15,8 @@ struct ObjectExtension {
   ExtensionKind kind=ExtensionKind::none;
   bool growth_disabled=false;
   double age=3,age_step=1,sensitivity=5,strength=.5,fatness=.5,density=1000;
+  // 勾选“不变更体型”时记录当前年龄，供手动体格编辑和局部骨骼比例使用。
+  std::optional<double> fixed_shape_age;
   double scale_multiplier=1;
   double baby_begin=0,baby_end=7,baby_strength=.6;
   bool baby_enabled=false,baby_blend=true;
@@ -24,6 +27,10 @@ struct ObjectExtension {
   bool scale_round=false;
   int scale_round_exponent=1;
   GrowthCurve curve;
+  double shape_age() const {
+    const double reference=fixed_shape_age.value_or(age);
+    return curve.enabled?std::min(reference,curve.planned_age):reference;
+  }
   bool operator==(const ObjectExtension &) const = default;
 };
 void validate_extension(const ObjectExtension &value);

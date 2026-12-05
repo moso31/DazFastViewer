@@ -126,22 +126,27 @@ public:
         {
             const double adult=value.curve.planned_age;auto &cache=*source.calibration;
             {std::lock_guard guard(cache.mutex);if(cache.planned_age!=adult){cache.samples.clear();cache.complete.reset();cache.planned_age=adult;}}
-            std::vector<double> ages{0,adult};const double limit=std::min(adult,20.);
-            for(double age=.25;age<limit;age+=.25)ages.push_back(age);ages.push_back(limit);
-            for(double age:{value.baby_begin,value.baby_end})if(age>0&&age<adult)ages.push_back(age);
-            std::sort(ages.begin(),ages.end());ages.erase(std::unique(ages.begin(),ages.end()),ages.end());
+            std::vector<double> ages{0};
+            if(!value.fixed_shape_age){
+              const double limit=std::min(adult,20.);
+              ages.push_back(adult);ages.push_back(limit);
+              for(double age=.25;age<limit;age+=.25)ages.push_back(age);
+              for(double age:{value.baby_begin,value.baby_end})if(age>0&&age<adult)ages.push_back(age);
+              std::sort(ages.begin(),ages.end());ages.erase(std::unique(ages.begin(),ages.end()),ages.end());
+            }
             auto reference=value;reference.curve.birth_scale=100;reference.curve.minimum_growth=0;for(auto &p:reference.curve.shape.points)p.rate=0;
             auto heights=std::make_shared<std::vector<runtime::CurveKnot>>();
             for(double age:ages){
               if(canceled())break;
               {std::lock_guard guard(cache.mutex);auto i=cache.samples.find(age);
                 if(cache.planned_age==adult&&i!=cache.samples.end()){heights->push_back({age,i->second});continue;}}
-              reference.age=age;const double h=source.measure(reference,true).height_cm;
+              reference.age=age;const double h=source.measure(reference,!value.fixed_shape_age).height_cm;
               if(!std::isfinite(h)||h<=0)throw std::runtime_error("参考身高无效");
               heights->push_back({age,h});
               std::lock_guard guard(cache.mutex);if(cache.planned_age==adult)cache.samples[age]=h;
             }
             if(!canceled()){
+              if(value.fixed_shape_age)heights->push_back({adult,heights->front().value});
               result.heights=heights;std::lock_guard guard(cache.mutex);if(cache.planned_age==adult)cache.complete=std::move(heights);
             }
         }

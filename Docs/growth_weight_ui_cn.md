@@ -1,5 +1,7 @@
 # 生长面板、测量单位与默认空场景
 
+“使用生长曲线”右侧的“不变更体型”默认关闭，可为每个角色单独勾选并随场景保存。勾选后，从面板或顶部按钮增减年龄会保留当前 Morph、婴儿期权重和局部比例。启用曲线时，整体缩放取对应年龄的曲线值。关闭曲线时，整体缩放按年龄差乘以“每年增长”调整。
+
 ## 2026-11-28 单趾形状和足内侧轮廓
 
 在「对象属性与 Morph → 特殊处理 → 脚部形状 → 单趾形状」里，先选「双脚同步」「左脚」或「右脚」，再选第一至第五趾。每趾可调长度、粗细、根部粗细、根部收细位置与范围、尖端收尖和横向偏移。正向横移朝拇趾侧，负向朝小趾侧。
@@ -50,7 +52,7 @@ Morph 参数目录新增“特殊处理 → 手部形状／脚部形状”。识
 
 | 控制项 | Morph 与计算 |
 | --- | --- |
-| 体格 `strength` | `GHD Width`、`Foot Propagating Scale`、`Hand Propagating Scale`、`Foot Length`、`All Toes Length` 使用 `T(age, strength)` |
+| 体格 `strength` | `GHD Width` 使用 `T(age, strength)`。手脚缩放、脚长和趾长使用 `T(age, max(0.5, strength))` |
 | 肥胖 `fatness` | `Body Size`、`Voluptuous`、`Glutes Size`、`BGM Big Girl Pear Shape` 使用 `T(age, fatness)` |
 | 胖瘦补充 | `Weight = T(age, 0.5).Weight + fatness - 0.5`；正向由原资产 ERC 驱动 Heavy，负向驱动 Thin |
 | 年龄成熟度 | 其余通道保持 `T(age, 0.5)`，包括头部、青春期和乳房发育参数 |

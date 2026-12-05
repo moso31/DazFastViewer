@@ -50,6 +50,25 @@ static void extension_panel(QApplication &app){
   QTest::mouseClick(fatness,Qt::LeftButton);panel.hide();panel.show();fat_wheel(fatness,120);require(value.fatness==-.125,"隐藏后肥胖保留旧滚轮选择");fatness->setValue(.5);
   auto *baby_end=panel.findChild<QDoubleSpinBox *>("GrowthBabyEnd");auto *baby_begin=panel.findChild<QDoubleSpinBox *>("GrowthBabyBegin");auto *baby_strength=panel.findChild<QDoubleSpinBox *>("GrowthBabyStrength");auto *blend=panel.findChild<QCheckBox *>("GrowthBabyBlend");
   auto *baby_enabled=panel.findChild<QCheckBox *>("GrowthBabyEnabled");auto *baby_details=panel.findChild<QWidget *>("GrowthBabyDetails");
+  auto *curve=panel.findChild<QCheckBox *>("GrowthCurveEnabled");auto *keep_shape=panel.findChild<QCheckBox *>("GrowthKeepShape");auto *edit_curve=panel.findChild<QPushButton *>("GrowthCurveEdit");
+  require(curve&&keep_shape&&baby_enabled&&edit_curve&&!keep_shape->isChecked()&&!value.fixed_shape_age,"不变更体型控件或默认值错误");
+  const int center_y=curve->mapTo(&panel,curve->rect().center()).y();
+  int right=-1;
+  for(auto *control:std::array<QWidget *,4>{curve,keep_shape,baby_enabled,edit_curve}){
+    const auto left=control->mapTo(&panel,QPoint{});
+    require(control->isVisible()&&left.x()>right&&std::abs(control->mapTo(&panel,control->rect().center()).y()-center_y)<=1,"生长开关和编辑按钮没有按顺序排在同一行");
+    if(auto *box=qobject_cast<QCheckBox *>(control)){
+      QStyleOptionButton option;option.initFrom(box);option.text=box->text();
+      const auto room=box->style()->subElementRect(QStyle::SE_CheckBoxContents,&option,box);
+      require(room.width()>=box->fontMetrics().horizontalAdvance(box->text()),"生长选项文字被裁切");
+    }
+    right=left.x()+control->width()-1;
+  }
+  shape_changed=true;QTest::mouseClick(keep_shape,Qt::LeftButton);
+  require(value.fixed_shape_age==value.age&&!shape_changed,"勾选不变更体型未记录年龄或触发了形变");
+  const auto held=value;panel.bind({},true);panel.bind(held,true);
+  require(keep_shape->isChecked(),"重新绑定角色丢失了不变更体型状态");
+  QTest::mouseClick(keep_shape,Qt::LeftButton);require(!value.fixed_shape_age&&!shape_changed,"取消不变更体型触发了形变或未恢复");
   require(baby_enabled&&baby_details&&baby_end&&baby_begin&&baby_strength&&blend&&baby_end->value()==7&&baby_begin->value()==0&&baby_strength->value()==.6&&blend->isChecked(),"婴儿期默认设置错误");
   require(!baby_enabled->isChecked()&&!baby_details->isVisible()&&!baby_end->isVisible()&&!baby_begin->isVisible()&&!baby_strength->isVisible()&&!blend->isVisible(),"默认禁用时未隐藏婴儿期详情");
   shape_changed=false;QTest::mouseClick(baby_enabled,Qt::LeftButton,Qt::NoModifier,QPoint(8,baby_enabled->height()/2));app.processEvents();require(value.baby_enabled&&shape_changed&&baby_details->isVisible()&&baby_end->isVisible()&&baby_begin->isVisible()&&baby_strength->isVisible()&&blend->isVisible(),"启用婴儿期未显示详情或应用形变");capture("-baby-enabled.png",&panel);
@@ -85,7 +104,7 @@ static void extension_panel(QApplication &app){
   panel.bind({},true);panel.bind(value);require(summary->text()==QStringLiteral("等待测量…")&&!details->isChecked()&&!inspect->isEnabled(),"新注册对象继承了上一对象的测量显示");
   dfv::runtime::Target male;male.auto_fit_base="/Genesis 8/Male";
   const auto before_male=value;panel.bind(value,true,&male);app.processEvents();
-  require(!baby_enabled->isEnabled()&&!baby_enabled->isChecked()&&!baby_details->isVisible()&&baby_enabled->text().contains("G8M"),"缺少移植资产时仍允许启用婴儿期衰减");
+  require(!baby_enabled->isEnabled()&&!baby_enabled->isChecked()&&!baby_details->isVisible()&&baby_enabled->toolTip().contains("G8M"),"缺少移植资产时未禁用并说明原因");
   QTest::mouseClick(baby_enabled,Qt::LeftButton);require(value==before_male,"绑定男性或点击禁用 Baby 改写了扩展");
   require(panel.findChild<QCheckBox *>("GrowthCurveEnabled")->isEnabled()&&strength->isEnabled()&&fatness->isEnabled(),"男性体格、肥胖或曲线被禁用");
   require(arrows(strength)==reference&&arrows(fatness)==reference,"男性面板改变了数值箭头样式");capture("-male.png",&panel);
@@ -101,7 +120,7 @@ static void extension_panel(QApplication &app){
   QTest::mouseClick(age,Qt::LeftButton);
   shape_changed=false;QTest::mouseClick(growth_disabled,Qt::LeftButton,Qt::NoModifier,QPoint(8,growth_disabled->height()/2));app.processEvents();
   require(value.growth_disabled&&!shape_changed&&growth_disabled->isEnabled(),"勾选禁用生长未提交或触发了外形改写");
-  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthSensitivity","GrowthScaleDown","GrowthScaleUp","GrowthFatness","GrowthMultiplier","GrowthRound","GrowthMultiply","GrowthDivide","GrowthCurveEnabled","GrowthCurveEdit","GrowthBabyEnabled","GrowthBabyStrength","GrowthBabyBegin","GrowthBabyEnd","GrowthBabyBlend"})
+  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthSensitivity","GrowthScaleDown","GrowthScaleUp","GrowthFatness","GrowthMultiplier","GrowthRound","GrowthMultiply","GrowthDivide","GrowthCurveEnabled","GrowthKeepShape","GrowthCurveEdit","GrowthBabyEnabled","GrowthBabyStrength","GrowthBabyBegin","GrowthBabyEnd","GrowthBabyBlend"})
     require(!panel.findChild<QWidget *>(name)->isEnabled(),(std::string("禁用生长后控件仍可用：")+name).c_str());
   require(summary->isVisible(),"禁用生长隐藏了体重汇总显示");
   capture("-disabled.png",&panel);

@@ -82,6 +82,9 @@ static void growth_curve_checks(){
   host.age=12;const auto middle=*growth_genitalia_scales(host,true);
   const double share=(growth_curve_scale(host.curve,12)-growth_curve_scale(host.curve,8))/(growth_curve_scale(host.curve,18)-growth_curve_scale(host.curve,8));
   near(middle[0],.8+.6*share*share*(3-2*share),1e-6,"局部缩放没有使用生长曲线的实际速率");
+  host.fixed_shape_age=host.age;host.age=18;
+  require(*growth_genitalia_scales(host,true)==middle,"固定体型时附件的局部比例仍随年龄变化");
+  host.fixed_shape_age.reset();
   for(double age:{18.,19.,90.}){host.age=age;const auto values=*growth_genitalia_scales(host,true);for(size_t i=0;i<values.size();++i)near(values[i],i==2?1.5:1.4,1e-6,"成年局部模板错误或继续增长");}
   host.curve.growth_factor=0;host.age=13;near(growth_puberty_progress(host.curve,13),.5,1e-10,"恒定身高的阶段过渡错误");
   host.curve.planned_age=4;near(growth_puberty_progress(host.curve,4),1,0,"缩短规划后未达到成年端点");

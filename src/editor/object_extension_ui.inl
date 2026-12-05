@@ -79,17 +79,29 @@
       return measure(preview,preview_world);
     },ref.calibration};
   }
+  void discard_pending_growth_morphs(size_t t){
+    if(pending_parameters_.empty())return;
+    const auto &target=document_->catalog.targets[t];
+    const auto &ext=snapshot_.values[t].extension;
+    const auto *baby=runtime::growth_baby_morph(target);
+    const auto recipe=runtime::growth_values(target,ext.shape_age(),ext.strength,ext.fatness);
+    std::erase_if(pending_parameters_,[&](const auto &pending){
+      const auto &[target_id,morph_id]=pending.first;
+      if(target_id!=target.id)return false;
+      if(baby&&morph_id==baby->id)return true;
+      const auto morph=std::find_if(target.morphs.begin(),target.morphs.end(),[&](const auto &m){return m.id==morph_id;});
+      return morph!=target.morphs.end()&&std::any_of(recipe.begin(),recipe.end(),[&](const auto &v){return v.label==morph->label;});
+    });
+  }
   void change_extension(runtime::ObjectExtension next,bool shape,double step,const GrowthCurveSettings &curve_settings={}) {
     auto edit=history_edit(QStringLiteral("修改生长与密度参数"));
     const int t=extension_target();if(t<0)return;
     try {
       runtime::validate_extension(next);std::vector<std::string> missing;
       if(next.kind==runtime::ExtensionKind::growth&&(shape||step!=0||(next.curve.enabled&&!runtime::same_growth_scale(next.curve,snapshot_.values[size_t(t)].extension.curve)))){
+        const bool update_morphs=updates_growth_morphs(snapshot_.values[t].extension,next,shape);
         missing=edit_growth(*document_,snapshot_,size_t(t),next,shape,step);
-        const auto &target=document_->catalog.targets[size_t(t)];
-        const auto *baby=runtime::growth_baby_morph(target);
-        const auto recipe=runtime::growth_values(target,next.age,next.strength,next.fatness);
-        std::erase_if(pending_parameters_,[&](const auto &p){if(p.first.first!=target.id)return false;if(baby&&p.first.second==baby->id)return true;for(const auto &v:recipe)for(const auto &m:target.morphs)if(m.label==v.label&&m.id==p.first.second)return true;return false;});
+        if(update_morphs)discard_pending_growth_morphs(t);
         apply_parameters_->setEnabled(!pending_parameters_.empty());
       }else snapshot_.values[t].extension=next;
       for(const auto &[key,value]:curve_settings)snapshot_.parameter_settings[document_->catalog.targets[size_t(t)].id][key]=value;
@@ -111,13 +123,7 @@
     try{
       const auto result=edit_global_age(*document_,snapshot_,delta);
       if(result.edited.empty()){bind_global_age();return;}
-      for(const size_t t:result.edited){
-        const auto &target=document_->catalog.targets[t];
-        const auto &ext=snapshot_.values[t].extension;
-        const auto *baby=runtime::growth_baby_morph(target);
-        const auto recipe=runtime::growth_values(target,ext.age,ext.strength,ext.fatness);
-        std::erase_if(pending_parameters_,[&](const auto &p){if(p.first.first!=target.id)return false;if(baby&&p.first.second==baby->id)return true;for(const auto &v:recipe)for(const auto &m:target.morphs)if(m.label==v.label&&m.id==p.first.second)return true;return false;});
-      }
+      for(const size_t t:result.edited)if(!snapshot_.values[t].extension.fixed_shape_age)discard_pending_growth_morphs(t);
       apply_parameters_->setEnabled(!pending_parameters_.empty());
       send();bind_extension();
       if(selected_>=0&&selected_light_<0&&std::find(result.edited.begin(),result.edited.end(),size_t(selected_))!=result.edited.end()){

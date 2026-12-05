@@ -14,7 +14,7 @@ class ExtensionPanel final:public QWidget {
   QWidget *body_,*growth_,*growth_controls_,*density_row_,*baby_details_;
   QDoubleSpinBox *age_,*step_,*sense_,*strength_,*fatness_,*density_,*multiplier_;
   QDoubleSpinBox *baby_begin_,*baby_end_,*baby_strength_;
-  QCheckBox *growth_disabled_,*baby_enabled_,*baby_blend_,*curve_enabled_;
+  QCheckBox *growth_disabled_,*baby_enabled_,*baby_blend_,*curve_enabled_,*keep_shape_;
   QLabel *summary_,*status_,*parts_;
   QWidget *parts_scroll_;
   runtime::ObjectExtension value_;
