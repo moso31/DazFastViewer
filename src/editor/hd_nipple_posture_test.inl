@@ -3,10 +3,13 @@
     char preset;
     float hip_pitch,actor_pitch;
     bool supported=false;
+    double frequency_hz=runtime::HdNippleSettings{}.frequency_hz;
+    int frames=120;
   };
   static constexpr HdPosture hd_postures_[]={
     {"supine",'C',0,0},{"prone",'A',0,0},{"side",'B',0,0},{"side",'B',0,180},
-    {"reclined",'C',45,0},{"flat_supine",0,0,-90},{"prone_supported",'A',0,0,true}
+    {"reclined",'C',45,0},{"flat_supine",0,0,-90},{"prone_supported",'A',0,0,true},
+    {"flat_supine_soft",0,0,-90,false,1.,420},{"supine_soft",'C',0,0,false,1.,420}
   };
   size_t hd_posture_=0;
   bool hd_posture_oriented_=false;
@@ -44,7 +47,7 @@
     }
     properties.transform.rotation_degrees.x+=trial.actor_pitch;
     project_.physics=hd_original_environment_;project_.physics.ground=false;
-    auto settings=runtime::HdNippleSettings{};settings.frames=120;
+    auto settings=runtime::HdNippleSettings{};settings.frames=trial.frames;settings.frequency_hz=trial.frequency_hz;
     snapshot_.values.at(hd_test_graft_).hd_nipples=settings;
     hd_posture_oriented_=false;
     choose(hd_test_host_);send();test_stage_=11;
@@ -56,7 +59,7 @@
     ir::Vec3 toward_floor{};
     if(name=="side")toward_floor=left*(trial.actor_pitch==0?-1:1);
     else if(name=="reclined")toward_floor=unit((front+up)*-1);
-    else if(name=="flat_supine")toward_floor=front*-1;
+    else if(name.starts_with("flat_supine"))toward_floor=front*-1;
     else return false;
     if(toward_floor.z<-.998)return false;
     // 预设 B 的胸椎实际有明显扭转。保留全部骨骼通道，只旋转角色对象来建立明确的左右侧卧与 45° 半躺对照。
@@ -89,11 +92,17 @@
     out={{"preset",trial.preset?std::string("Base Pose Laying ")+trial.preset:"scene"},{"hip_pitch_delta_deg",trial.hip_pitch},
       {"actor_pitch_delta_deg",trial.actor_pitch},{"gravity_in_chest_axes",{{"left",-left.z},{"front",-front.z},{"up",-up.z}}}};
     const auto rotation=snapshot_.values.at(hd_test_host_).transform.rotation_degrees;
+    const auto tissue=measure_hd_skin_motion(before,after,mesh,world,front,out);
+    out["frequency_hz"]=trial.frequency_hz;out["frames"]=trial.frames;
     out["actor_rotation_deg"]={rotation.x,rotation.y,rotation.z};
     auto require=[&](bool ok,const char *reason){if(!ok)throw std::runtime_error(key+" "+reason);};
-    if(key=="supine"||key=="flat_supine")require(front.z>.52,"胸口没有面朝上");
+    const bool flat=key.starts_with("flat_supine"),supine=flat||key.starts_with("supine");
+    if(supine){
+      require(front.z>.52,"胸口没有面朝上");
+      require(out["sternum_transition"]["max_inward_mm"].get<double>()<1.,"胸骨过渡区出现局部凹陷");
+    }
     if(key=="prone"||key=="prone_supported")require(front.z<-.52,"胸口没有面朝下");
-    if(key=="flat_supine")require(front.z>.98,"水平仰卧对照的胸口没有垂直向上");
+    if(flat)require(front.z>.98,"水平仰卧对照的胸口没有垂直向上");
     if(key.ends_with("_side"))require(std::abs(left.z)>.95,"躯干没有侧卧");
     if(key=="reclined")require(front.z>.62&&front.z<.79&&up.z>.62&&up.z<.79,"躯干没有以约 45° 半躺");
     auto hashes=state.mesh_hashes;hashes.at(mesh_id)=hd_posture_meshes_.at(mesh_id);
@@ -145,9 +154,10 @@
         }
         if(segment.size()==2)profile["segments"].push_back(std::move(segment));
       }
-      if(material!="Breast"||depth<.53)continue;
+      if(material!="Breast")continue;
       const int side=center.x>0?0:1;
-      const auto weight=length(cross(world.point(before[b])-world.point(before[a]),world.point(before[c])-world.point(before[a])));
+      const auto weight=length(cross(world.point(before[b])-world.point(before[a]),world.point(before[c])-world.point(before[a])))
+                        *(tissue[a]+tissue[b]+tissue[c])/3;
       const auto shift=vector(world,after[a]-before[a]+after[b]-before[b]+after[c]-before[c])*(1000./3);
       area[side]+=weight;down[side]-=weight*shift.z;anterior[side]+=weight*dot(shift,front);
       lateral[side]+=weight*dot(shift,left);cranial[side]+=weight*dot(shift,up);
@@ -167,8 +177,8 @@
       const bool contour_ok=record_hd_contour(s,before,after,world,out[s?"right":"left"]);
       if(!trial.supported)require(contour_ok,"悬空乳头的根部折返或中心凹入");
       require(dz>.8,"乳房主体没有沿世界重力移动");
-      if(key=="supine"||key=="flat_supine")require(forward<-.6,"仰卧时胸部没有向胸壁回落");
-      if(key=="flat_supine")require((s?-side:side)>.15,"水平仰卧时胸部主体没有向两侧展开");
+      if(supine)require(forward<-.6,"仰卧时胸部没有向胸壁回落");
+      if(flat)require((s?-side:side)>.15,"水平仰卧时胸部主体没有向两侧展开");
       if(key=="prone")require(forward>.6,"俯卧悬空时胸部没有向前悬垂");
       if(key.ends_with("_side"))require(side*(-left.z)>.5,"侧卧时胸部没有向低侧移动");
       if(key=="reclined")require(forward<-.35&&head<-.35,"半躺时胸部没有同时向胸壁及足端移动");
@@ -202,6 +212,6 @@
       hd_action(RagdollAction::batch);test_stage_=12;return;
     }
     const auto &p=hd_previews_.at(hd_test_graft_);if(p.busy())return;
-    if(p.frame!=120)throw std::runtime_error("躺卧测试没有完成 120 帧 "+p.error.toStdString());
+    if(p.frame!=trial.frames)throw std::runtime_error("躺卧测试未完成指定帧数 "+p.error.toStdString());
     measure_hd_posture(state);++hd_posture_;start_hd_posture();
   }

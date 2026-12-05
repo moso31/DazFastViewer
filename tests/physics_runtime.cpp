@@ -152,6 +152,43 @@ static void hd_nipple_regression(){
   for(size_t i=0;i<d.size();++i){adopted[i].x+=d[i].x;adopted[i].y+=d[i].y;adopted[i].z+=d[i].z;}
   HdGraftSimulation resume(topology,adopted,nullptr,{}, {},down,down,0,{});
   check(resume.advance()&&resume.shape()==down,"从已采用的形状启动时产生了重复位移");
+
+  Skin skin;
+  for(auto [name,parent]:std::array<std::pair<const char*,int>,6>{{
+        {"chestLower",-1},{"chestUpper",0},{"lPectoral",0},{"graftLeft",2},{"rPectoral",0},{"graftRight",4}}}){
+    Joint joint;joint.id=name;joint.parent=parent;skin.joints.push_back(joint);
+  }
+  std::vector<JointPose> pose(skin.joints.size());
+  auto response=[&](double weight){
+    skin.weights.assign(mesh.positions.size(),{});
+    for(size_t i=0;i<skin.weights.size();++i){
+      auto &weights=skin.weights[i];
+      if(weight<1)weights.push_back({1,2*(1-weight)});
+      if(weight>0)weights.push_back({mesh.positions[i].x<0?3u:5u,2*weight});
+    }
+    HdGraftSimulation sim(topology,mesh.positions,&skin,pose,{}, {},{},9.81,{});
+    for(int frame=0;frame<100&&!sim.advance();++frame){}
+    return sim.shape();
+  };
+  check(!response(0).offsets,"仅由胸壁控制的顶点发生物理位移");
+  const auto low=response(.1),middle=response(.5),full=response(1);
+  for(size_t v:{center-1,center+1}){
+    const float a=-low.offsets->at(v).z,b=-middle.offsets->at(v).z,c=-full.offsets->at(v).z;
+    check(a>0&&a<b*.5&&b<c&&c>.003,"胸肌子骨的非归一化权重没有形成连续的物理响应");
+  }
+  // 重建已有预览时，胸壁跟随新的蒙皮姿势，保留采用值，丢弃旧预览对胸壁的增量。
+  skin.weights[center]={{0,1}};
+  auto saved=std::make_shared<std::vector<ir::Vec3>>(mesh.positions.size());saved->at(center).y=.002f;
+  auto shown=std::make_shared<std::vector<ir::Vec3>>(*saved);shown->at(center).y+=.007f;
+  auto source=mesh.positions;source[center].y+=shown->at(center).y;
+  pose[0].rotation_degrees.x=72;pose[0].translation_cm={0,20,15};
+  auto posed=deform(skin,pose,source);
+  HdGraftSimulation rebuilt(topology,posed,&skin,pose,flipped,{saved},{shown},0,{});
+  for(int frame=0;frame<20&&!rebuilt.advance();++frame){}
+  const auto restored=rebuilt.shape();check(restored.offsets->at(center)==saved->at(center),"重建后偏移覆盖了已采用的胸壁形状");
+  for(size_t v=0;v<mesh.positions.size();++v)if(v!=center){
+    const auto p=restored.offsets->at(v);check(std::hypot(p.x,p.y,p.z)<1e-6,"胸壁上的旧预览拉动了周围组织");
+  }
 }
 int main(int argc,char **argv){try{
   if(argc>=4&&std::string_view(argv[1])=="--ragdoll-figure"){ragdoll_figure(argv[2],argv[3]);return 0;}

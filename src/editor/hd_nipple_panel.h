@@ -50,7 +50,7 @@ public:
     };
     one_=button("HdNippleStep",QStringLiteral("单帧"),RagdollAction::one);
     run_=button("HdNippleRun",QStringLiteral("仅运行附件"),RagdollAction::batch);
-    run_->setToolTip(QStringLiteral("按世界重力解算整个胸部附件，接缝贴合躯干。降低回弹频率可增加下垂。"));
+    run_->setToolTip(QStringLiteral("G8 胸壁跟随当前姿势。从胸壁到乳房，重力形变随胸肌蒙皮权重平滑增加。降低回弹频率可增加下垂。"));
     pause_=button("HdNipplePause",QStringLiteral("暂停"),RagdollAction::pause);
     reset_=button("HdNippleReset",QStringLiteral("重置"),RagdollAction::reset);
     adopt_=button("HdNippleAdopt",QStringLiteral("采用当前姿势"),RagdollAction::adopt);

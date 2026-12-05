@@ -36,6 +36,7 @@ class HdGraftSimulation {
   HdGraftShape base_;
   std::vector<ir::Vec3> rest_,position_,velocity_,previous_,gradient_;
   std::vector<ir::Transform> to_bind_;
+  std::vector<float> participation_;
   std::vector<double> inverse_mass_,frequency_squared_,travel_squared_;
   std::vector<VolumeState> volume_state_;
   std::vector<Link> links_;

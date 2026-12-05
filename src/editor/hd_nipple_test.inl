@@ -11,12 +11,64 @@
   runtime::PhysicsOptions hd_original_environment_;
   uint64_t hd_test_revision_=0,hd_test_frame_=0,hd_test_holds_=0;
   nlohmann::json hd_test_report_;
+  std::vector<double> measure_hd_skin_motion(const std::vector<ir::Vec3> &before,const std::vector<ir::Vec3> &after,
+                                             const ir::Mesh &mesh,const ir::Transform &world,ir::Vec3 front,nlohmann::json &out){
+    using namespace dfv::liquid;
+    const int s=document_->formulas.graphs.at(hd_test_graft_).skin;
+    const auto &skin=document_->skeletons.skins.at(s);
+    // 独立按测试资产的骨骼核对分区，焊缝不能掩盖胸壁内部的移动。
+    std::vector<bool> seam(before.size()),surface(before.size());
+    for(auto pair:mesh.graft_vertex_pairs)seam.at(pair[0])=true;
+    for(const auto &tri:mesh.triangles)if(mesh.material_slots.at(tri.material_slot)!="Inner")
+      for(auto v:tri.vertices)surface[v]=true;
+    std::vector<double> weights(before.size());
+    size_t visible_wall=0,sternum_samples=0;
+    double sternum_inward=0;
+    struct Region {size_t count=0,moved=0;double sum=0,maximum=0,inward=0;};
+    std::array<Region,4> regions{};
+    for(size_t i=0;i<before.size();++i){
+      double breast=0,total=0;
+      for(auto [j,w]:skin.weights.at(i)){
+        const auto &name=skin.joints.at(j).name;
+        if(name=="lPectoral"||name=="rPectoral"||name.starts_with("Left Breast ")||name.starts_with("Right Breast "))breast+=w;
+        total+=w;
+      }
+      const double weight=weights[i]=total>0?breast/total:0;
+      if(seam[i])continue;
+      auto &region=regions[weight==0?0:weight<.1?1:weight<.5?2:3];
+      const auto delta=vector(world,after[i]-before[i])*1000.;
+      const double mm=length(delta);
+      ++region.count;region.moved+=mm>.01;region.sum+=mm;region.maximum=std::max(region.maximum,mm);
+      region.inward=std::max(region.inward,-dot(delta,front));
+      if(surface[i]&&weight==0)++visible_wall;
+      // 单独检查胸骨两侧 3.5 cm 内可见的低权重皮肤，均值不足以发现局部深坑。
+      if(surface[i]&&weight>0&&weight<.1&&std::abs(mesh.positions[i].x)<.035){
+        ++sternum_samples;sternum_inward=std::max(sternum_inward,-dot(delta,front));
+      }
+    }
+    if(!visible_wall||!sternum_samples)throw std::runtime_error("测试附件缺少可见胸壁或胸骨过渡区");
+    out["visible_chest_wall_vertices"]=visible_wall;
+    out["sternum_transition"]={{"vertices",sternum_samples},{"max_inward_mm",sternum_inward}};
+    constexpr const char *names[]={"chest_wall","transition_under_0.1","transition_0.1_to_0.5","pectoral_0.5_up"};
+    for(size_t i=0;i<regions.size();++i){
+      const auto &r=regions[i];if(!r.count)throw std::runtime_error("测试附件缺少预期的胸部蒙皮权重");
+      out["skin_motion"][names[i]]={{"vertices",r.count},{"moved_over_0.01_mm",r.moved},{"mean_mm",r.sum/r.count},
+        {"max_mm",r.maximum},{"max_inward_mm",r.inward}};
+    }
+    if(regions[0].maximum>=.001)throw std::runtime_error("无胸肌权重的胸壁偏离了当前蒙皮姿势");
+    for(size_t i=1;i<regions.size();++i)
+      if(regions[i].sum/regions[i].count<=regions[i-1].sum/regions[i-1].count)
+        throw std::runtime_error("从胸壁到乳房的物理位移没有渐进增加");
+    if(regions[3].moved<.96*regions[3].count)throw std::runtime_error("大部分胸肌组织没有参与解算");
+    return weights;
+  }
   #include "editor/hd_nipple_profile_test.inl"
   #include "editor/hd_nipple_posture_test.inl"
   void measure_hd_surface(const RenderStatus &state){
     const auto &scene=document_->loaded.scene;const auto &instance=scene.instances[document_->catalog.targets[hd_test_graft_].instance];
     const auto &mesh=scene.meshes[instance.mesh];const auto &before=*hd_test_surface_,&after=*state.hd_graft_surfaces.at(hd_test_graft_);
     const auto &world=state.target_world.at(hd_test_graft_);
+    const auto tissue=measure_hd_skin_motion(before,after,mesh,world,dfv::liquid::unit(dfv::liquid::vector(world,{0,-1,0})),hd_test_report_);
     auto require=[](bool ok,const char *msg){if(!ok)throw std::runtime_error(msg);};
     std::vector<bool> pinned(before.size());for(auto pair:mesh.graft_vertex_pairs)pinned.at(pair[0])=true;
     std::vector<double> drop(before.size());size_t moved=0;double seam_motion=0;
@@ -25,10 +77,9 @@
       const double mm=1000.*std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);
       if(pinned[v])seam_motion=std::max(seam_motion,mm);else moved+=mm>.01;
     }
-    const auto free=before.size()-std::count(pinned.begin(),pinned.end(),true);
-    hd_test_report_["vertices"]=before.size();hd_test_report_["free_vertices"]=free;
+    hd_test_report_["vertices"]=before.size();
     hd_test_report_["moved_over_0.01_mm"]=moved;hd_test_report_["seam_motion_mm"]=seam_motion;
-    require(moved>.96*free&&seam_motion<.001,"整片附件未参与形变或接缝移动");
+    require(seam_motion<.001,"附件与宿主的焊缝发生移动");
     prepare_hd_sections(mesh);const auto &tips=hd_test_tip_vertices_;ir::Bounds bounds;
     for(auto point:mesh.positions)bounds.add(point);
     double front=std::numeric_limits<double>::infinity(),slice=0;
@@ -56,8 +107,11 @@
       if(material=="Inner"){inner[side].add(area,dz);continue;}
       volume_before+=volume_term(before[a],before[b],before[c],origin);volume_after+=volume_term(after[a],after[b],after[c],origin);
       const double depth=(bounds.maximum.y-(qa.y+qb.y+qc.y)/3)/(bounds.maximum.y-bounds.minimum.y);
-      if(material=="Breast"&&depth>.53){
-        breast[side].add(area,dz);if((qa.z+qb.z+qc.z)/3<mesh.positions[tips[side]].z)lower[side].add(area,dz);
+      if(material=="Breast"){
+        // Breast 材质也覆盖胸壁。用三角面的胸肌权重测量乳房主体与下缘的下坠。
+        const double tissue_area=area*(tissue[a]+tissue[b]+tissue[c])/3;
+        breast[side].add(tissue_area,dz);
+        if((qa.z+qb.z+qc.z)/3<mesh.positions[tips[side]].z)lower[side].add(tissue_area,dz);
       }
       if(side||depth<.42||forward_length<1e-6)continue;
       nlohmann::json segment=nlohmann::json::array();
@@ -91,7 +145,8 @@
       const double body=breast[s].weighted/breast[s].area,pole=lower[s].weighted/lower[s].area,inside=inner[s].weighted/inner[s].area;
       hd_test_report_[s?"right":"left"]={{"breast_drop_mm",body},{"lower_drop_mm",pole},{"inner_drop_mm",inside},{"tip_drop_mm",drop[tips[s]]}};
       require(record_hd_contour(s,before,after,world,hd_test_report_[s?"right":"left"]),"重力使乳头根部向回折或中心凹入");
-      require(body>2&&pole>2&&inside>1&&drop[tips[s]]>3,"实际乳房主体、下缘或内部组织没有随重力下坠");
+      require(std::abs(inside)<.001,"绑定到 Chest Lower 的内部支撑面发生移动");
+      require(body>2&&pole>2&&drop[tips[s]]>3,"实际乳房主体或下缘没有随重力下坠");
     }
     const double change=std::abs((volume_after-volume_before)/volume_before);
     hd_test_report_["enclosed_volume_change_percent"]=100*change;
