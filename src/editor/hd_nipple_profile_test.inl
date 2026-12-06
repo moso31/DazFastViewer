@@ -46,6 +46,39 @@
   }
 
   struct HdContour {double fold_mm=0,crown_mm=0;};
+  // 固定的解剖区域中，对应三角面的二面角变化直接反映解算新产生的棱线。
+  std::array<double,2> hd_transition_folds(const ir::Mesh &mesh,const std::vector<ir::Vec3> &before,
+      const std::vector<ir::Vec3> &after,const ir::Transform &world)const{
+    using namespace dfv::liquid;
+    const auto a=mesh.positions[hd_test_tip_vertices_[0]],b=mesh.positions[hd_test_tip_vertices_[1]];
+    const auto middle=(a+b)*.5;const double radius=.5*std::abs(a.x-b.x);
+    std::map<std::pair<uint32_t,uint32_t>,std::array<ir::Vec3,2>> adjacent;
+    std::array<std::vector<double>,2> folds;
+    for(const auto &face:mesh.triangles){
+      if(mesh.material_slots[face.material_slot]=="Inner")continue;
+      const auto [i,j,k]=face.vertices;
+      auto normal=[&](const auto &p){return unit(cross(vector(world,p[j]-p[i]),vector(world,p[k]-p[i])));};
+      const std::array normals{normal(before),normal(after)};
+      for(int e=0;e<3;++e){
+        const auto v=face.vertices[e],w=face.vertices[(e+1)%3];const auto p=(mesh.positions[v]+mesh.positions[w])*.5;
+        const double outer=std::abs(p.x-middle.x)/radius-1,height=(p.z-middle.z)/radius;
+        const bool upper=height>.25&&outer>-.66&&outer<.35;
+        const bool medial=outer<-.58&&height>-.49&&height<.65;
+        if(p.y>-.015||(!upper&&!medial))continue;
+        const auto [it,first]=adjacent.try_emplace(std::minmax(v,w),normals);if(first)continue;
+        auto angle=[&](size_t f){return std::acos(std::clamp(dot(it->second[f],normals[f]),-1.,1.));};
+        const double increase=std::max(0.,angle(1)-angle(0))*180/pi;
+        if(upper)folds[0].push_back(increase);
+        if(medial)folds[1].push_back(increase);
+      }
+    }
+    std::array<double,2> result{};
+    for(size_t i=0;i<folds.size();++i){
+      auto &edges=folds[i];if(edges.empty())throw std::runtime_error("测试附件缺少上缘或胸骨过渡区的共享边");
+      auto p=edges.begin()+size_t(.95*(edges.size()-1));std::nth_element(edges.begin(),p,edges.end());result[i]=*p;
+    }
+    return result;
+  }
   HdContour hd_contour(size_t side,const std::vector<ir::Vec3> &points,const ir::Transform &world)const{
     using namespace dfv::liquid;
     const auto &sections=hd_sections_[side];std::array<ir::Vec3,8> tangents;

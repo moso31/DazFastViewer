@@ -37,8 +37,8 @@ public:
     play_=parameter_widgets::checkbox(QStringLiteral("播放每帧动画"),"HdNipplePlay");frame_row->addWidget(play_);
     auto *material=row();frequency_=field(material,"HdNippleFrequency",QStringLiteral("回弹频率 (Hz)"),.000001,std::numeric_limits<float>::max(),.5,6);
     damping_=field(material,"HdNippleDamping",QStringLiteral("阻尼比"),0,std::numeric_limits<float>::max(),.05,6);
-    frequency_->setToolTip(QStringLiteral("频率越高，附件越硬，在相同重力下下垂越少。"));
-    damping_->setToolTip(QStringLiteral("小于 1 时允许回弹，等于 1 时达到临界阻尼。"));
+    frequency_->setToolTip(QStringLiteral("降低频率会增加重力下垂。低于 2 Hz 时，组织也更容易拉伸、向侧面摊开，胸壁根部仍有支撑。"));
+    damping_->setToolTip(QStringLiteral("控制晃动的衰减。调高可减少来回摆动，调低会让回弹更明显。"));
     connect(frames_,&QDoubleSpinBox::valueChanged,this,[this](double x){value_.frames=int(x);publish();});
     connect(frequency_,&QDoubleSpinBox::valueChanged,this,[this](double x){value_.frequency_hz=x;publish();});
     connect(damping_,&QDoubleSpinBox::valueChanged,this,[this](double x){value_.damping_ratio=x;publish();});

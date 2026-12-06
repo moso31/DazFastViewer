@@ -118,6 +118,11 @@ static void independent_characters(){
 }
 #include "ragdoll_physics.inl"
 static void hd_nipple_regression(){
+  // 相同的综合权重可以来自不同的蒙皮和几何系数。低权重的压缩按两者的乘积决定。
+  const auto mobility=[](double skin,double geometry){return geometry*hd_graft_participation(skin,geometry);};
+  check(std::abs(mobility(.5,.2)-.0578125)<1e-9&&std::abs(mobility(1,.1)-.0578125)<1e-9,"根部综合权重 0.1 的衰减不一致");
+  check(std::abs(mobility(.5,.4)-.15)<1e-9&&std::abs(mobility(1,.2)-.15)<1e-9,"根部综合权重 0.2 的衰减不一致");
+  check(mobility(0,1)==0&&mobility(1,0)==0&&mobility(.5,.8)==.4&&mobility(1,.75)==.75,"固定点或主体组织被根部衰减曲线改变");
   ir::Mesh mesh;constexpr int side=11;const size_t center=(side*side)/2;
   for(int layer=0;layer<2;++layer){
     const int first=int(mesh.positions.size());
@@ -176,17 +181,23 @@ static void hd_nipple_regression(){
     const float a=-low.offsets->at(v).z,b=-middle.offsets->at(v).z,c=-full.offsets->at(v).z;
     check(a>0&&a<b*.5&&b<c&&c>.003,"胸肌子骨的非归一化权重没有形成连续的物理响应");
   }
-  // 重建已有预览时，胸壁跟随新的蒙皮姿势，保留采用值，丢弃旧预览对胸壁的增量。
-  skin.weights[center]={{0,1}};
-  auto saved=std::make_shared<std::vector<ir::Vec3>>(mesh.positions.size());saved->at(center).y=.002f;
-  auto shown=std::make_shared<std::vector<ir::Vec3>>(*saved);shown->at(center).y+=.007f;
-  auto source=mesh.positions;source[center].y+=shown->at(center).y;
+  const size_t lower=center-4*side,outer=center+4;
+  for(auto v:{center,lower,outer})skin.weights[v]={{0,1}};
+  HdGraftSimulation sliding(topology,mesh.positions,&skin,pose,{}, {},{},9.81,{});
+  for(int frame=0;frame<120&&!sliding.advance();++frame){}
+  const auto motion=sliding.shape();
+  check(motion.offsets->at(center).z<-.0001,"中线的零胸肌权重表皮未随组织切向移动");
+  check(motion.offsets->at(lower)==ir::Vec3{}&&motion.offsets->at(outer)==ir::Vec3{},"扩散改变了下缘或外侧的固定点");
+  // 重建已有预览时，固定胸壁跟随新的蒙皮姿势，保留采用值，丢弃旧预览的增量。
+  auto saved=std::make_shared<std::vector<ir::Vec3>>(mesh.positions.size());saved->at(lower).y=.002f;
+  auto shown=std::make_shared<std::vector<ir::Vec3>>(*saved);shown->at(lower).y+=.007f;
+  auto source=mesh.positions;source[lower].y+=shown->at(lower).y;
   pose[0].rotation_degrees.x=72;pose[0].translation_cm={0,20,15};
   auto posed=deform(skin,pose,source);
   HdGraftSimulation rebuilt(topology,posed,&skin,pose,flipped,{saved},{shown},0,{});
   for(int frame=0;frame<20&&!rebuilt.advance();++frame){}
-  const auto restored=rebuilt.shape();check(restored.offsets->at(center)==saved->at(center),"重建后偏移覆盖了已采用的胸壁形状");
-  for(size_t v=0;v<mesh.positions.size();++v)if(v!=center){
+  const auto restored=rebuilt.shape();check(restored.offsets->at(lower)==saved->at(lower),"重建后偏移覆盖了已采用的胸壁形状");
+  for(size_t v=0;v<mesh.positions.size();++v)if(v!=lower){
     const auto p=restored.offsets->at(v);check(std::hypot(p.x,p.y,p.z)<1e-6,"胸壁上的旧预览拉动了周围组织");
   }
 }

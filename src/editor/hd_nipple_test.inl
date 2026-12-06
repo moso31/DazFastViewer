@@ -21,11 +21,15 @@
     for(auto pair:mesh.graft_vertex_pairs)seam.at(pair[0])=true;
     for(const auto &tri:mesh.triangles)if(mesh.material_slots.at(tri.material_slot)!="Inner")
       for(auto v:tri.vertices)surface[v]=true;
+    ir::Bounds bounds;for(auto p:mesh.positions)bounds.add(p);
+    const auto tip=(mesh.positions[hd_test_tip_vertices_[0]]-mesh.positions[hd_test_tip_vertices_[1]])*.5;
+    const double radius=std::abs(tip.x),height=(mesh.positions[hd_test_tip_vertices_[0]].z+mesh.positions[hd_test_tip_vertices_[1]].z)*.5;
     std::vector<double> weights(before.size());
     size_t visible_wall=0,sternum_samples=0;
     double sternum_inward=0;
     struct Region {size_t count=0,moved=0;double sum=0,maximum=0,inward=0;};
     std::array<Region,4> regions{};
+    Region bridge{};
     for(size_t i=0;i<before.size();++i){
       double breast=0,total=0;
       for(auto [j,w]:skin.weights.at(i)){
@@ -35,19 +39,23 @@
       }
       const double weight=weights[i]=total>0?breast/total:0;
       if(seam[i])continue;
-      auto &region=regions[weight==0?0:weight<.1?1:weight<.5?2:3];
+      const auto p=mesh.positions[i];
+      const bool anterior=p.y<bounds.maximum.y-.34*(bounds.maximum.y-bounds.minimum.y);
+      const bool may_slide=surface[i]&&anterior&&p.z>height-.65*radius&&(std::abs(p.x)<radius||p.z>height+.08*radius);
+      auto &region=weight==0&&may_slide?bridge:regions[weight==0?0:weight<.1?1:weight<.5?2:3];
       const auto delta=vector(world,after[i]-before[i])*1000.;
       const double mm=length(delta);
       ++region.count;region.moved+=mm>.01;region.sum+=mm;region.maximum=std::max(region.maximum,mm);
       region.inward=std::max(region.inward,-dot(delta,front));
-      if(surface[i]&&weight==0)++visible_wall;
+      if(surface[i]&&weight==0&&!may_slide)++visible_wall;
       // 单独检查胸骨两侧 3.5 cm 内可见的低权重皮肤，均值不足以发现局部深坑。
-      if(surface[i]&&weight>0&&weight<.1&&std::abs(mesh.positions[i].x)<.035){
+      if(surface[i]&&weight<.1&&std::abs(p.x)<.035){
         ++sternum_samples;sternum_inward=std::max(sternum_inward,-dot(delta,front));
       }
     }
     if(!visible_wall||!sternum_samples)throw std::runtime_error("测试附件缺少可见胸壁或胸骨过渡区");
     out["visible_chest_wall_vertices"]=visible_wall;
+    out["formerly_fixed_transition"]={{"vertices",bridge.count},{"moved_over_0.01_mm",bridge.moved},{"max_mm",bridge.maximum}};
     out["sternum_transition"]={{"vertices",sternum_samples},{"max_inward_mm",sternum_inward}};
     constexpr const char *names[]={"chest_wall","transition_under_0.1","transition_0.1_to_0.5","pectoral_0.5_up"};
     for(size_t i=0;i<regions.size();++i){
@@ -55,7 +63,8 @@
       out["skin_motion"][names[i]]={{"vertices",r.count},{"moved_over_0.01_mm",r.moved},{"mean_mm",r.sum/r.count},
         {"max_mm",r.maximum},{"max_inward_mm",r.inward}};
     }
-    if(regions[0].maximum>=.001)throw std::runtime_error("无胸肌权重的胸壁偏离了当前蒙皮姿势");
+    if(regions[0].maximum>=.001)throw std::runtime_error("扩散区域之外的零权重胸壁偏离了蒙皮姿势");
+    if(!bridge.moved)throw std::runtime_error("上缘和中线的原零权重表皮未能随组织滑动");
     for(size_t i=1;i<regions.size();++i)
       if(regions[i].sum/regions[i].count<=regions[i-1].sum/regions[i-1].count)
         throw std::runtime_error("从胸壁到乳房的物理位移没有渐进增加");
@@ -68,6 +77,7 @@
     const auto &scene=document_->loaded.scene;const auto &instance=scene.instances[document_->catalog.targets[hd_test_graft_].instance];
     const auto &mesh=scene.meshes[instance.mesh];const auto &before=*hd_test_surface_,&after=*state.hd_graft_surfaces.at(hd_test_graft_);
     const auto &world=state.target_world.at(hd_test_graft_);
+    prepare_hd_sections(mesh);
     const auto tissue=measure_hd_skin_motion(before,after,mesh,world,dfv::liquid::unit(dfv::liquid::vector(world,{0,-1,0})),hd_test_report_);
     auto require=[](bool ok,const char *msg){if(!ok)throw std::runtime_error(msg);};
     std::vector<bool> pinned(before.size());for(auto pair:mesh.graft_vertex_pairs)pinned.at(pair[0])=true;
@@ -80,7 +90,7 @@
     hd_test_report_["vertices"]=before.size();
     hd_test_report_["moved_over_0.01_mm"]=moved;hd_test_report_["seam_motion_mm"]=seam_motion;
     require(seam_motion<.001,"附件与宿主的焊缝发生移动");
-    prepare_hd_sections(mesh);const auto &tips=hd_test_tip_vertices_;ir::Bounds bounds;
+    const auto &tips=hd_test_tip_vertices_;ir::Bounds bounds;
     for(auto point:mesh.positions)bounds.add(point);
     double front=std::numeric_limits<double>::infinity(),slice=0;
     for(const auto &tri:mesh.triangles){

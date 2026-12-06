@@ -5,11 +5,15 @@
     bool supported=false;
     double frequency_hz=runtime::HdNippleSettings{}.frequency_hz;
     int frames=120;
+    double damping_ratio=runtime::HdNippleSettings{}.damping_ratio;
   };
   static constexpr HdPosture hd_postures_[]={
     {"supine",'C',0,0},{"prone",'A',0,0},{"side",'B',0,0},{"side",'B',0,180},
     {"reclined",'C',45,0},{"flat_supine",0,0,-90},{"prone_supported",'A',0,0,true},
-    {"flat_supine_soft",0,0,-90,false,1.,420},{"supine_soft",'C',0,0,false,1.,420}
+    {"flat_supine_soft",0,0,-90,false,1.,420},{"supine_soft",'C',0,0,false,1.,420},
+    {"flat_supine_low_frequency",0,0,-90,false,.0001,420},
+    {"supine_low_frequency",'C',0,0,false,.0001,420},{"supine_low_damping",'C',0,0,false,.0001,420,.30},
+    {"low_frequency_side",'B',0,180,false,.0001,420},{"low_frequency_side",'B',0,0,false,.0001,420}
   };
   size_t hd_posture_=0;
   bool hd_posture_oriented_=false;
@@ -47,7 +51,7 @@
     }
     properties.transform.rotation_degrees.x+=trial.actor_pitch;
     project_.physics=hd_original_environment_;project_.physics.ground=false;
-    auto settings=runtime::HdNippleSettings{};settings.frames=trial.frames;settings.frequency_hz=trial.frequency_hz;
+    auto settings=runtime::HdNippleSettings{};settings.frames=trial.frames;settings.frequency_hz=trial.frequency_hz;settings.damping_ratio=trial.damping_ratio;
     snapshot_.values.at(hd_test_graft_).hd_nipples=settings;
     hd_posture_oriented_=false;
     choose(hd_test_host_);send();test_stage_=11;
@@ -57,7 +61,7 @@
     const std::string_view name=trial.name;
     const auto left=vector(hd_chest_axes_,{1,0,0}),front=vector(hd_chest_axes_,{0,-1,0}),up=vector(hd_chest_axes_,{0,0,1});
     ir::Vec3 toward_floor{};
-    if(name=="side")toward_floor=left*(trial.actor_pitch==0?-1:1);
+    if(name.ends_with("side"))toward_floor=left*(trial.actor_pitch==0?-1:1);
     else if(name=="reclined")toward_floor=unit((front+up)*-1);
     else if(name.starts_with("flat_supine"))toward_floor=front*-1;
     else return false;
@@ -87,19 +91,22 @@
     const auto &before=*hd_test_surface_,&after=*state.hd_graft_surfaces.at(hd_test_graft_);
     const auto left=vector(hd_chest_axes_,{1,0,0}),front=vector(hd_chest_axes_,{0,-1,0}),up=vector(hd_chest_axes_,{0,0,1});
     std::string key=trial.name;
-    if(key=="side")key=left.z<0?"left_side":"right_side";
+    if(key.ends_with("side"))key.replace(key.size()-4,4,left.z<0?"left_side":"right_side");
     auto &out=hd_test_report_["postures"][key];
     out={{"preset",trial.preset?std::string("Base Pose Laying ")+trial.preset:"scene"},{"hip_pitch_delta_deg",trial.hip_pitch},
       {"actor_pitch_delta_deg",trial.actor_pitch},{"gravity_in_chest_axes",{{"left",-left.z},{"front",-front.z},{"up",-up.z}}}};
     const auto rotation=snapshot_.values.at(hd_test_host_).transform.rotation_degrees;
     const auto tissue=measure_hd_skin_motion(before,after,mesh,world,front,out);
-    out["frequency_hz"]=trial.frequency_hz;out["frames"]=trial.frames;
+    out["frequency_hz"]=trial.frequency_hz;out["damping_ratio"]=trial.damping_ratio;out["frames"]=trial.frames;
     out["actor_rotation_deg"]={rotation.x,rotation.y,rotation.z};
     auto require=[&](bool ok,const char *reason){if(!ok)throw std::runtime_error(key+" "+reason);};
     const bool flat=key.starts_with("flat_supine"),supine=flat||key.starts_with("supine");
     if(supine){
       require(front.z>.52,"胸口没有面朝上");
       require(out["sternum_transition"]["max_inward_mm"].get<double>()<1.,"胸骨过渡区出现局部凹陷");
+      const auto [upper,medial]=hd_transition_folds(mesh,before,after,world);
+      out["added_fold_p95_degrees"]={{"upper",upper},{"medial",medial}};
+      require(upper<18.&&medial<18.,"仰卧时上缘或胸前中线产生明显沟槽");
     }
     if(key=="prone"||key=="prone_supported")require(front.z<-.52,"胸口没有面朝下");
     if(flat)require(front.z>.98,"水平仰卧对照的胸口没有垂直向上");
@@ -119,6 +126,7 @@
     auto &profile=hd_posture_profiles_[key];
     profile={{"plane",transverse?"transverse":"sagittal"},{"gravity",{-horizontal.z,-vertical.z}},{"segments",nlohmann::json::array()}};
     double initial_volume=0,final_volume=0,seam_mm=0,penetration_mm=0;
+    double strain_squared=0,strain_area=0;
     double lowest_surface=std::numeric_limits<double>::infinity();
     std::vector<bool> touched(after.size());
     for(auto pair:mesh.graft_vertex_pairs)seam_mm=std::max(seam_mm,1000.*length(world.point(after[pair[0]])-world.point(before[pair[0]])));
@@ -154,15 +162,31 @@
         }
         if(segment.size()==2)profile["segments"].push_back(std::move(segment));
       }
+      const double face_area2=length(cross(vector(world,before[b]-before[a]),vector(world,before[c]-before[a])));
+      const double pectoral=(tissue[a]+tissue[b]+tissue[c])/3.;
+      // 高权重表面的边长变化去掉了整体平移和转动，面积加权避免密集的乳头拓扑主导测量。
+      if(pectoral>=.75)for(int k=0;k<3;++k){
+        const auto v=tri.vertices[k],w=tri.vertices[(k+1)%3];
+        const double start=length(vector(world,before[v]-before[w]));if(start<1e-6)continue;
+        const double strain=length(vector(world,after[v]-after[w]))/start-1.;
+        strain_squared+=face_area2*strain*strain;strain_area+=face_area2;
+      }
       if(material!="Breast")continue;
       const int side=center.x>0?0:1;
-      const auto weight=length(cross(world.point(before[b])-world.point(before[a]),world.point(before[c])-world.point(before[a])))
-                        *(tissue[a]+tissue[b]+tissue[c])/3;
+      const auto weight=face_area2*pectoral;
       const auto shift=vector(world,after[a]-before[a]+after[b]-before[b]+after[c]-before[c])*(1000./3);
       area[side]+=weight;down[side]-=weight*shift.z;anterior[side]+=weight*dot(shift,front);
       lateral[side]+=weight*dot(shift,left);cranial[side]+=weight*dot(shift,up);
     }
     const double change=100*std::abs((final_volume-initial_volume)/initial_volume);
+    require(strain_area>0,"缺少用于测量网格拉伸的胸肌区域");
+    const double strain_percent=100*std::sqrt(strain_squared/strain_area);
+    out["pectoral_rms_edge_strain_percent"]=strain_percent;
+    if(trial.frequency_hz<.001){
+      const auto reference=flat?"flat_supine":supine?"supine":left.z<0?"left_side":"right_side";
+      const double usual=hd_test_report_["postures"].at(reference).at("pectoral_rms_edge_strain_percent");
+      require(strain_percent>3.25*usual,"极低频率下胸部组织自身的形变不足");
+    }
     const auto weld=std::find_if(state.graft_seams.begin(),state.graft_seams.end(),[&](const auto &seam){return seam.follower==instance;});
     out["volume_change_percent"]=change;out["seam_motion_mm"]=seam_mm;
     out["lowest_surface_world_m"]=lowest_surface;

@@ -5,10 +5,19 @@
 #include <span>
 
 namespace dfv::runtime {
+// G8 单个顶点的组织参与度。再乘几何可动系数得到回弹与体积约束使用的综合权重。
+double hd_graft_participation(double pectoral_fraction,double geometric_mobility);
+
 // 所有控制顶点都对应一个粒子。拓扑和组织连接只在首次运行时建立。
 class HdGraftTopology {
   friend class HdGraftSimulation;
   struct Link {uint32_t a,b;float strength;};
+  struct SurfaceEdge {uint32_t vertex;float length;};
+  struct SurfacePoint {
+    std::vector<SurfaceEdge> edges;
+    float x=0,z=0,area=0,weld_distance=0,front=0;
+  };
+  struct SkinField {std::vector<float> authored,participation,bend;};
   struct TissueSample {uint32_t vertex;std::array<uint32_t,8> nodes;std::array<float,8> weights;};
   struct Volume {
     std::vector<std::array<uint32_t,3>> faces;
@@ -21,8 +30,10 @@ class HdGraftTopology {
   std::vector<Volume> volumes_;
   std::vector<float> mobility_;
   std::vector<uint32_t> surface_vertices_;
+  std::vector<SurfacePoint> surface_;
   std::vector<float> left_fraction_;
   std::array<double,2> reference_area_{};
+  SkinField skin_field(const Skin *skin) const;
 public:
   explicit HdGraftTopology(const ir::Mesh &mesh);
 };
@@ -32,6 +43,7 @@ class HdGraftSimulation {
   struct Neighbor {uint32_t vertex;float weight;};
   struct TissueNode {ir::Vec3 value;double inverse_mass=0;};
   struct VolumeState {double rest_volume=0;std::vector<TissueNode> nodes;};
+  struct ChestSupport {uint32_t vertex;ir::Vec3 front;float strength;};
   std::shared_ptr<const HdGraftTopology> topology_;
   HdGraftShape base_;
   std::vector<ir::Vec3> rest_,position_,velocity_,previous_,gradient_;
@@ -42,10 +54,11 @@ class HdGraftSimulation {
   std::vector<Link> links_;
   std::vector<size_t> ring_start_;
   std::vector<Neighbor> ring_;
-  double gravity_,damping_;
+  std::vector<ChestSupport> chest_support_;
+  double gravity_,damping_,shear_;
   std::optional<double> ground_;
   int quiet_frames_=0;
-  void build_bending_rings(double span);
+  void build_bending_rings(double span,std::span<const float> transition);
   void preserve_curvature();
   void project_tissue(size_t component);
 public:
