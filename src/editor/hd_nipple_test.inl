@@ -4,6 +4,8 @@
   std::vector<uint64_t> hd_test_adopted_meshes_;
   std::vector<std::vector<runtime::JointPose>> hd_test_raw_,hd_test_input_;
   runtime::HdGraftShape hd_test_adopted_;
+  runtime::HdGraftShape hd_test_follow_shape_;
+  double hd_test_follow_kg_=0;
   std::shared_ptr<const std::vector<ir::Vec3>> hd_test_surface_;
   std::array<size_t,2> hd_test_tip_vertices_{};
   ir::Transform hd_standing_world_;
@@ -196,7 +198,7 @@
       }
       const auto t=document_->catalog.targets[hd_test_graft_].instance;
       const auto mesh=document_->loaded.scene.instances[t].mesh;const auto it=hd_previews_.find(hd_test_graft_);
-      if(test_stage_>=11){if(displayed)hd_posture_tick(state);return;}
+      if(test_stage_==11||test_stage_==12){if(displayed)hd_posture_tick(state);return;}
       if(test_stage_==1){
         if(!displayed||it==hd_previews_.end()||it->second.busy())return;
         if(it->second.frame==420){
@@ -232,6 +234,9 @@
         scroll->ensureWidgetVisible(frequency);auto *line=frequency->findChild<QLineEdit *>();auto pos=line->rect().center();
         for(auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){QMouseEvent e(type,pos,line->mapToGlobal(pos),Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(line,&e);}
         wheel(120);require(frequency->value()>original,"点击附件参数后滚轮不能调节数值");
+        choose(hd_test_host_);
+        ragdoll_panel_->findChild<QDoubleSpinBox *>("RagdollMass")->setValue(280);
+        choose(hd_test_graft_);
         hd_panel_->findChild<QDoubleSpinBox *>("HdNippleFrames")->setValue(4);
         hd_panel_->findChild<QCheckBox *>("HdNipplePlay")->click();hd_test_revision_=snapshot_.revision;
         click("HdNippleRun");++test_stage_;return;
@@ -239,12 +244,16 @@
       if(test_stage_==3){
         require(it!=hd_previews_.end(),"播放期间局部预览消失");if(it->second.busy()||!displayed)return;
         require(it->second.frame==4&&snapshot_.revision==hd_test_revision_+4,"动画未逐帧发布四个姿势");
+        require(it->second.body_mass==280&&ragdolls_.empty(),"单独播放附件未采用宿主质量");
         hd_test_report_["playback_scene_updates"]=snapshot_.revision-hd_test_revision_;
+        choose(hd_test_host_);ragdoll_panel_->findChild<QDoubleSpinBox *>("RagdollMass")->setValue(1000000.25);
+        choose(hd_test_graft_);
         click("HdNippleStep");++test_stage_;return;
       }
       if(test_stage_==4){
         if(!displayed||it==hd_previews_.end()||it->second.busy())return;
-        require(it->second.frame==5,"单帧没有从播放结束处继续");hd_test_adopted_=it->second.shown;hd_test_adopted_meshes_=state.mesh_hashes;
+        require(it->second.frame==5&&it->second.body_mass==1000000.25,"修改全身质量后单帧未从当前预览继续");
+        hd_test_adopted_=it->second.shown;hd_test_adopted_meshes_=state.mesh_hashes;
         click("HdNippleAdopt");require(snapshot_.values[hd_test_graft_].hd_graft_shape==hd_test_adopted_&&hd_previews_.empty(),"采用的姿势与预览不同");
         history_->finish_gesture();history_->undo();require(!snapshot_.values[hd_test_graft_].hd_graft_shape.offsets&&snapshot_.poses==hd_test_raw_,"撤销采用附件形变失败");
         history_->redo();require(snapshot_.values[hd_test_graft_].hd_graft_shape==hd_test_adopted_,"重做采用附件形变失败");
@@ -265,9 +274,33 @@
         const auto &value=snapshot_.values.at(hd_test_graft_);
         require(value.hd_graft_shape==hd_test_adopted_&&value.hd_nipples.frames==4&&value.hd_nipples.play_frames&&snapshot_.poses==hd_test_raw_&&state.mesh_hashes==hd_test_adopted_meshes_,"重新打开 DUFEX 后实际网格、已采用形变或设置不一致");
         hd_test_report_["adopt_undo_redo_save"]=true;choose(hd_test_host_);
-        snapshot_.values[hd_test_graft_].hd_graft_shape={};snapshot_.values[hd_test_host_].transform.rotation_degrees.x+=180;
+        require(snapshot_.values[hd_test_host_].ragdoll.mass==1000000.25,"DUFEX 未保留手动全身质量");
+        snapshot_.values[hd_test_graft_].hd_graft_shape={};
+        snapshot_.values[hd_test_host_].transform.general_scale*=20;
+        ragdoll_panel_->findChild<QCheckBox *>("RagdollFollowWeight")->click();
+        change_hd_nipples(runtime::HdNippleSettings{});test_stage_=13;return;
+      }
+      if(test_stage_==13){
+        auto mass=ragdoll_mass(hd_test_host_);if(!mass)return;
+        require(*mass>100000,"放大角色后联动体重仍受十万上限限制");hd_test_follow_kg_=*mass;
+        choose(hd_test_graft_);click("HdNippleRun");choose(hd_test_other_);test_stage_=14;return;
+      }
+      if(test_stage_==14||test_stage_==15){
+        if(it==hd_previews_.end()||it->second.busy())return;
+        require(it->second.frame==20&&std::abs(it->second.body_mass-hd_test_follow_kg_)<1e-6&&ragdolls_.empty(),"附件未取得目标角色的全身质量");
+        choose(hd_test_host_);
+        if(test_stage_==14){
+          hd_test_follow_shape_=it->second.shown;click("HdNippleReset");
+          ragdoll_panel_->findChild<QCheckBox *>("RagdollFollowWeight")->click();
+          auto body=snapshot_.values[hd_test_host_].ragdoll;body.mass=hd_test_follow_kg_;change_ragdoll(body);
+          click("HdNippleRun");test_stage_=15;return;
+        }
+        require(it->second.shown==hd_test_follow_shape_,"相同公斤数的手动质量与联动体重产生了不同形变");
+        hd_test_report_["attachment_mass"]={{"manual_kg",1000000.25},{"scale_multiplier",20},{"follow_kg",hd_test_follow_kg_},{"identical_shape",true}};
+        click("HdNippleReset");snapshot_.values[hd_test_host_]=hd_original_host_;
+        snapshot_.values[hd_test_host_].transform.rotation_degrees.x+=180;
         project_.physics.ground=false;
-        auto settings=runtime::HdNippleSettings{};settings.frames=360;change_hd_nipples(settings);send();++test_stage_;return;
+        auto settings=runtime::HdNippleSettings{};settings.frames=360;change_hd_nipples(settings);send();test_stage_=8;return;
       }
       const auto &world=state.target_world.at(hd_test_graft_);const auto points=state.hd_graft_surfaces.at(hd_test_graft_);
       if(test_stage_==8){

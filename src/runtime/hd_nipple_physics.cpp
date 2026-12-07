@@ -209,23 +209,30 @@ HdGraftTopology::SkinField HdGraftTopology::skin_field(const Skin *skin)const{
 
 HdGraftSimulation::HdGraftSimulation(std::shared_ptr<const HdGraftTopology> topology,std::span<const ir::Vec3> posed,
     const Skin *skin,const std::vector<JointPose> &pose,ir::Transform world,const HdGraftShape &base,const HdGraftShape &displayed,
-    double gravity,const HdNippleSettings &settings,std::optional<double> ground_height):topology_(std::move(topology)),base_(base),gravity_(gravity),damping_(settings.damping_ratio){
+    double gravity,const HdNippleSettings &settings,std::optional<double> ground_height,double body_mass_kg):topology_(std::move(topology)),base_(base),gravity_(gravity),damping_(settings.damping_ratio){
   validate_hd_nipples(settings);const size_t n=posed.size();
+  if(!valid_body_mass(body_mass_kg))throw std::runtime_error("胸部附件需要有效的角色全身质量");
+  inverse_relative_mass_=reference_body_mass_kg/body_mass_kg;
   if(!n||n!=topology_->mobility_.size()||!std::isfinite(gravity)||gravity<0)throw std::runtime_error("附件当前网格或重力无效");
   auto matrices=skin?vertex_transforms(*skin,pose):std::vector<ir::Transform>{};
   if(skin&&matrices.size()!=n)throw std::runtime_error("胸部蒙皮权重与网格不匹配");
   auto tissue=topology_->skin_field(skin);participation_=std::move(tissue.participation);
+  // 用角色自身的长度单位演算，世界旋转、镜像和各轴的相对比例都保留。
+  const double length_unit=std::cbrt(std::abs(ir::linear_determinant(world)));
+  if(!(length_unit>0)||!std::isfinite(length_unit))throw std::runtime_error("胸部附件世界缩放无效");
+  const auto origin=posed.front();
   if(ground_height){
     if(!std::isfinite(*ground_height))throw std::runtime_error("胸部支撑面的高度无效");
-    ground_=*ground_height-world.point(posed.front()).z;
+    const auto &m=world.value;
+    ground_=((*ground_height-m[11])-double(m[8])*origin.x-double(m[9])*origin.y-double(m[10])*origin.z)/length_unit;
   }
-  // 消去世界平移，远离场景原点时也能计算相邻表面之间的毫米级位移。
-  world.value[3]=world.value[7]=world.value[11]=0;const auto origin=world.point(posed.front());
+  world.value[3]=world.value[7]=world.value[11]=0;
+  for(auto &v:world.value)v=float(v/length_unit);
   rest_.resize(n);position_.resize(n);velocity_.resize(n);previous_.resize(n);gradient_.resize(n);to_bind_.resize(n);
   inverse_mass_.resize(n);frequency_squared_.resize(n);travel_squared_.resize(n);ir::Bounds bounds;
   for(size_t i=0;i<n;++i){
     const auto frame=skin?world*matrices[i]:world;to_bind_[i]=ir::inverse(frame);
-    position_[i]=world.point(posed[i])-origin;
+    position_[i]=vector(world,posed[i]-origin);
     rest_[i]=position_[i]-vector(frame,offset(displayed,i)-offset(base,i));bounds.add(rest_[i]);
   }
   std::vector<double> mass(n);
@@ -234,9 +241,13 @@ HdGraftSimulation::HdGraftSimulation(std::shared_ptr<const HdGraftTopology> topo
     for(auto v:{a,b,c})mass[v]+=area;
   }
   const auto mean=std::accumulate(mass.begin(),mass.end(),0.)/n;
-  const double omega=2*pi*settings.frequency_hz,span=std::max(1e-6,double(bounds.extent()));
+  // 频率以 70 kg 角色标定。同种材料下，弹簧的固有频率按 sqrt(k/m) 变化。
+  const double omega=2*pi*settings.frequency_hz*std::sqrt(inverse_relative_mass_),span=std::max(1e-6,double(bounds.extent()));
   // 低频时同时释放组织拉伸和剪切，让受载的网格能够改变形状。体积压力与局部曲率仍单独求解。
   const double material_scale=std::lerp(.4,1.,smooth(settings.frequency_hz/full_stiffness_hz));
+  // 隐式弹簧的单步校正比例为 k*dt²/(m+k*dt²)。把参考质量下的校正比例换算为当前负载。
+  const auto loaded_projection=[ratio=body_mass_kg/reference_body_mass_kg](double s){return s/(s+ratio*(1-s));};
+  // 剪切传递让相邻表皮与内层共同运动。加重只改变弹性负载，仍保持组织间的连接。
   shear_=.35*material_scale;
   constexpr double support_omega=2*pi*full_stiffness_hz;
   const double omega2=omega*omega,root_omega2=std::max(omega2,support_omega*support_omega);
@@ -274,8 +285,9 @@ HdGraftSimulation::HdGraftSimulation(std::shared_ptr<const HdGraftTopology> topo
   }
   for(auto [a,b,s]:topology_->links_){
     const double sum=inverse_mass_[a]+inverse_mass_[b],len=length(rest_[a]-rest_[b]);if(!sum||len<1e-8)continue;
-    const double strength=s*material_scale;
-    links_.push_back({a,b,float(len),float(strength*inverse_mass_[a]/sum),float(strength*inverse_mass_[b]/sum)});
+    const double reference=s*material_scale,strength=loaded_projection(reference);
+    links_.push_back({a,b,float(len),float(inverse_mass_[a]/sum),float(inverse_mass_[b]/sum),
+      float(strength),float(std::max(0.,reference-strength))});
   }
   for(const auto &part:topology_->volumes_){
     auto &state=volume_state_.emplace_back();state.rest_volume=volume6(part.faces,rest_);state.nodes.resize(part.node_count);
@@ -400,14 +412,22 @@ bool HdGraftSimulation::advance(){
       const auto u=position_[i]-rest_[i];
       // 体积组织在大应变时变硬。很软的设置仍有渐进支撑，避免持续重力把表面拉成长条。
       const double travel=std::sqrt(travel_squared_[i]);
-      const double k=frequency_squared_[i]+9.81*dot(u,u)/(travel_squared_[i]*travel);
+      const double strain2=dot(u,u)/travel_squared_[i];
+      // 大幅拉伸时由绷紧的组织承载，极重角色仍保留渐进的行程支撑。
+      const double k=frequency_squared_[i]+(9.81/travel)*strain2*std::max(inverse_relative_mass_,strain2);
       auto v=velocity_[i]-u*(k*dt);v.z-=float(gravity_*dt);
       position_[i]=position_[i]+v*(dt/(1+2*damping_*std::sqrt(k)*dt+k*dt*dt));
     }
     auto project=[this](const Link &l){
       const auto d=position_[l.b]-position_[l.a];const double len=length(d);if(len<1e-10)return;
-      const auto correction=d*(1-l.length/len);
-      position_[l.a]=position_[l.a]+correction*l.weight_a;position_[l.b]=position_[l.b]-correction*l.weight_b;
+      // 大负载可以带动整片组织。局部边长变化 5%～30% 时逐步恢复纤维支撑，防止表皮过度拉伸或挤皱。
+      double strength=l.stiffness;
+      if(l.strain_support>0){
+        const double strain=std::abs(len-l.length)/l.length;
+        strength+=l.strain_support*smooth((strain-.05)/.25);
+      }
+      const auto correction=d*((1-l.length/len)*strength);
+      position_[l.a]=position_[l.a]+correction*l.share_a;position_[l.b]=position_[l.b]-correction*l.share_b;
     };
     for(const auto &l:links_)project(l);
     for(auto l=links_.rbegin();l!=links_.rend();++l)project(*l);

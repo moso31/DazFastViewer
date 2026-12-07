@@ -135,8 +135,8 @@ static void hd_nipple_regression(){
     }
   }
   auto topology=std::make_shared<HdGraftTopology>(mesh);
-  auto run=[&](ir::Transform frame,double gravity,HdNippleSettings settings,std::optional<double> ground=std::nullopt){
-    HdGraftSimulation sim(topology,mesh.positions,nullptr,{},frame,{},{},gravity,settings,ground);
+  auto run=[&](ir::Transform frame,double gravity,HdNippleSettings settings,std::optional<double> ground=std::nullopt,double mass=reference_body_mass_kg){
+    HdGraftSimulation sim(topology,mesh.positions,nullptr,{},frame,{},{},gravity,settings,ground,mass);
     for(int i=0;i<80&&!sim.advance();++i){}
     return sim.shape();
   };
@@ -151,8 +151,28 @@ static void hd_nipple_regression(){
   check(run({},9.81,stiff).offsets->at(center).z>d[center].z,"提高组织回弹频率没有减小下垂");
   ir::Transform flipped;flipped.value[5]=flipped.value[10]=-1;
   check(run(flipped,9.81,{}).offsets->at(center).z>.003,"翻转角色后重力方向没有反转");
-  ir::Transform larger;larger.value[0]=larger.value[5]=larger.value[10]=1.5f;
-  check(1.5*run(larger,9.81,{}).offsets->at(center).z<d[center].z,"增大组织支撑跨度后实际下坠量没有增加");
+  auto soft=HdNippleSettings{};soft.frequency_hz=.0001;
+  for(const float scale:{.125f,10.f,1000.f}){
+    // 镜像、躺姿和非均匀体形之上再整体缩放，世界地面与角色按相同比例变化。
+    ir::Transform frame;frame.value={-1.2f,0,0,2,0,0,-1,1,0,.8f,0,.5f};
+    auto larger=frame;for(auto &v:larger.value)v*=scale;
+    HdGraftSimulation base(topology,mesh.positions,nullptr,{},frame,{},{},9.81,soft,.43,280);
+    HdGraftSimulation scaled(topology,mesh.positions,nullptr,{},larger,{},{},9.81,soft,.43*scale,280);
+    for(int i=1;i<=90;++i){
+      base.advance();scaled.advance();if(i!=1&&i!=10&&i!=90)continue;
+      auto a=base.shape(),b=scaled.shape();
+      for(size_t v=0;v<mesh.positions.size();++v){
+        const auto p=a.offsets->at(v),q=b.offsets->at(v);
+        check(std::hypot(p.x-q.x,p.y-q.y,p.z-q.z)<2e-5,"整体缩放改变了逐帧相对晃幅或地面接触");
+      }
+    }
+  }
+  for(auto settings:{HdNippleSettings{},soft}){
+    auto regular=run({},9.81,settings),heavy=run({},9.81,settings,{},280);
+    check(heavy.offsets->at(center).z<1.1*regular.offsets->at(center).z,"增加全身质量未改变独立附件的下垂");
+    for(double kg:{minimum_body_mass_kg,1e6,std::numeric_limits<double>::max()})
+      validate_hd_graft_shape(run({},9.81,settings,{},kg),mesh);
+  }
   auto adopted=mesh.positions;
   for(size_t i=0;i<d.size();++i){adopted[i].x+=d[i].x;adopted[i].y+=d[i].y;adopted[i].z+=d[i].z;}
   HdGraftSimulation resume(topology,adopted,nullptr,{}, {},down,down,0,{});

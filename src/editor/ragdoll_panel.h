@@ -126,17 +126,18 @@ public:
       RagdollPartsDialog dialog(*skin,rig,value_,window());
       if(dialog.exec()==QDialog::Accepted&&skin==skin_&&value_.locks!=dialog.locks()){value_.locks=dialog.locks();publish();}
     });
-    auto field=[&](QHBoxLayout *line,const char *id,const QString &name,double lo,double hi,double step,int decimals){
+    auto field=[&](QHBoxLayout *line,const char *id,const QString &name,double lo,double hi,double step,int decimals,std::optional<double> suggested_max={}){
       auto *spin=parameter_widgets::number(id);spin->set_input_decimals(decimals);spin->setDecimals(decimals);spin->setRange(lo,hi);spin->setSingleStep(step);
       auto *caption=new QLabel(name);caption->setBuddy(spin);line->addWidget(caption);
-      auto *editor=parameter_widgets::decorate_number(controls_,spin,std::string("ragdoll/")+id,caption,{false,lo,hi,step,decimals?decimals:-1});
+      auto *editor=parameter_widgets::decorate_number(controls_,spin,std::string("ragdoll/")+id,caption,{false,lo,suggested_max.value_or(hi),step,decimals?decimals:-1});
       spin->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);spin->setMinimumWidth(spin->fontMetrics().horizontalAdvance("0.00")+20);
       line->addWidget(editor,1);return spin;
     };
     auto *frames=row();frames_=field(frames,"RagdollFrames",QStringLiteral("每次运行帧数"),1,std::numeric_limits<int>::max(),1,0);
     play_=parameter_widgets::checkbox(QStringLiteral("播放每帧动画"),"RagdollPlayFrames");frames->addWidget(play_);
     connect(play_,&QCheckBox::toggled,this,[this](bool on){value_.play_frames=on;publish();});
-    auto *weight=row();mass_=field(weight,"RagdollMass",QStringLiteral("全身质量 (kg)"),.001,100000,1,6);
+    auto *weight=row();mass_=field(weight,"RagdollMass",QStringLiteral("全身质量 (kg)"),runtime::minimum_body_mass_kg,std::numeric_limits<double>::max(),1,6,1);
+    mass_->setToolTip(QStringLiteral("胸部附件也使用角色的全身质量。回弹频率以 70 kg 标定，提高质量可增加组织下坠和回摆惯性。"));
     auto *manual=mass_->parentWidget();mass_row_=new QStackedWidget;delete weight->replaceWidget(manual,mass_row_);
     mass_row_->addWidget(manual);measured_=new QLabel;measured_->setObjectName("RagdollMeasuredMass");mass_row_->addWidget(measured_);
     follow_=parameter_widgets::checkbox(QStringLiteral("跟随角色身高与体重系数"),"RagdollFollowWeight");weight->addWidget(follow_);

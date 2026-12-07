@@ -104,7 +104,7 @@ WeightResult WeightTopology::measure(const std::vector<ir::Vec3> &positions,cons
   if(character){const auto c=calibrate_weight(result.liters,result.height_cm);result.kg=c.kg;result.coefficient=c.kg_per_liter;result.branch=c.branch;
     std::shared_ptr<WeightInspection> inspection;
     if(inspect){inspection=std::make_shared<WeightInspection>();inspection->faces=data_->whole.faces;inspection->groups=data_->groups;for(auto v:p)inspection->positions.push_back({float(v.x),float(v.y),float(v.z)});}
-    const double determinant=double(m[0])*(double(m[5])*m[10]-double(m[6])*m[9])-double(m[1])*(double(m[4])*m[10]-double(m[6])*m[8])+double(m[2])*(double(m[4])*m[9]-double(m[5])*m[8]);
+    const double determinant=ir::linear_determinant(world);
     for(const auto &r:data_->parts) {
       WeightPartMesh *part=nullptr;if(inspection){part=&inspection->parts.emplace_back();part->faces=r.source_faces;for(const auto &loop:r.boundaries)for(const auto &[a,b]:loop.edges)part->boundary.push_back({a,b});}
       size_t caps=0,conflicts=0;const double liters=volume(r,p,true,determinant<0?-1:1,part,&caps,&conflicts);

@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/hd_nipple_settings.h"
+#include "runtime/ragdoll_settings.h"
 #include "runtime/skeleton.h"
 #include <optional>
 #include <span>
@@ -39,7 +40,7 @@ public:
 };
 
 class HdGraftSimulation {
-  struct Link {uint32_t a,b;float length,weight_a,weight_b;};
+  struct Link {uint32_t a,b;float length,share_a,share_b,stiffness,strain_support;};
   struct Neighbor {uint32_t vertex;float weight;};
   struct TissueNode {ir::Vec3 value;double inverse_mass=0;};
   struct VolumeState {double rest_volume=0;std::vector<TissueNode> nodes;};
@@ -55,7 +56,7 @@ class HdGraftSimulation {
   std::vector<size_t> ring_start_;
   std::vector<Neighbor> ring_;
   std::vector<ChestSupport> chest_support_;
-  double gravity_,damping_,shear_;
+  double gravity_,damping_,shear_,inverse_relative_mass_;
   std::optional<double> ground_;
   int quiet_frames_=0;
   void build_bending_rings(double span,std::span<const float> transition);
@@ -66,7 +67,7 @@ public:
   HdGraftSimulation(std::shared_ptr<const HdGraftTopology> topology,std::span<const ir::Vec3> posed,
     const Skin *skin,const std::vector<JointPose> &pose,ir::Transform world,
     const HdGraftShape &base,const HdGraftShape &displayed,double gravity,const HdNippleSettings &settings,
-    std::optional<double> ground_height=std::nullopt);
+    std::optional<double> ground_height=std::nullopt,double body_mass_kg=reference_body_mass_kg);
   bool advance(); // 1/60 秒，返回是否已达到静止平衡。
   HdGraftShape shape() const;
 };

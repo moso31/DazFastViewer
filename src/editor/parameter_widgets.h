@@ -111,10 +111,9 @@ class SettingsButtons final:public QWidget {
     if(places>=0) {
       // 仅允许落在有效区间内的小数，例如尺寸下限 0.001 cm 在整数模式下应为 1 cm。
       const double scale=std::pow(10.,places);
-      double first=std::round(lo*scale),last=std::round(hi*scale);
-      if(first/scale<lo)++first;
-      if(last/scale>hi)--last;
-      lo=first/scale;hi=last/scale;
+      // 整数边界天然满足小数位数，极大的有限整数乘十进制系数还可能溢出。
+      if(std::trunc(lo)!=lo){double first=std::round(lo*scale);if(first/scale<lo)++first;lo=first/scale;}
+      if(std::trunc(hi)!=hi){double last=std::round(hi*scale);if(last/scale>hi)--last;hi=last/scale;}
     }
     return {lo,hi};
   }
@@ -127,6 +126,10 @@ class SettingsButtons final:public QWidget {
     popup->setAttribute(Qt::WA_ShowWithoutActivating,!activate);
     auto *layout=new QVBoxLayout(popup);layout->setContentsMargins(10,8,10,8);auto *form=new QFormLayout;layout->addLayout(form);
     auto *first=number(button==range_?"rangeMinimum":"precisionStep");auto *second=button==range_?number("rangeMaximum"):nullptr;
+    if(second){
+      const double lo=std::min(first->minimum(),hard_min_),hi=std::max(first->maximum(),hard_max_);
+      first->setRange(lo,hi);second->setRange(lo,hi);
+    }
     first->setMinimumWidth(145);first->setValue(button==range_?settings_.minimum:settings_.step);if(button==precision_)first->setRange(1e-9,1e12);
     form->addRow(button==range_?QStringLiteral("最小值"):QStringLiteral("调节步长"),first);
     if(second){second->setValue(settings_.maximum);form->addRow(QStringLiteral("最大值"),second);}

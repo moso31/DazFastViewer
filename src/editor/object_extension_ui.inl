@@ -143,6 +143,11 @@
       }else statusBar()->showMessage(QStringLiteral("已调整 %1 个可见角色的年龄（%21）").arg(qulonglong(result.edited.size())).arg(delta>0?QStringLiteral("+"):QStringLiteral("-")),5000);
     }catch(const std::exception &e){bind_extension();statusBar()->showMessage(text(e.what()),8000);}
   }
+  Snapshot weight_measurement_input(size_t target,bool follow) const {
+    auto input=submitted_snapshot(false);auto &extension=input.values.at(target).extension;
+    if(follow&&extension.kind==runtime::ExtensionKind::none)extension.kind=runtime::ExtensionKind::growth;
+    return input;
+  }
   void update_measurement() {
     const int t=extension_target();
     const bool follow=t>=0&&snapshot_.values[t].ragdoll.follow_weight&&growth_character(*document_,t);
@@ -157,15 +162,13 @@
       measurement_document_=document_.get();measurement_generation_=document_->generation;measurement_revision_=snapshot_.revision;measurement_target_=t;
       extension_panel_->bind(snapshot_.values[t].extension,different,&document_->catalog.targets.at(t));extension_panel_->pending();
       measured_character_kg_.reset();measured_mass_error_.clear();
-      auto input=submitted_snapshot(false);
-      if(follow&&input.values[t].extension.kind==runtime::ExtensionKind::none)input.values[t].extension.kind=runtime::ExtensionKind::growth;
-      measurements_.request(++measurement_serial_,document_,std::move(input),size_t(t),state.target_world[t],object?state.weight_positions:nullptr);
+      measurements_.request(++measurement_serial_,document_,weight_measurement_input(t,follow),size_t(t),state.target_world[t],object?state.weight_positions:nullptr);
     }
     const auto result=measurements_.result();if(result.serial==measurement_serial_&&result.serial!=measurement_displayed_){
       measurement_displayed_=result.serial;extension_panel_->result(result.weight,result.error);
       measured_mass_error_=text(result.error);
       if(measured_mass_error_.isEmpty()){
-        if(result.weight.kg>=.001&&result.weight.kg<=100000)measured_character_kg_=result.weight.kg;
+        if(runtime::valid_body_mass(result.weight.kg))measured_character_kg_=result.weight.kg;
         else measured_mass_error_=QStringLiteral("测得体重超出布娃娃可用范围");
       }
     }

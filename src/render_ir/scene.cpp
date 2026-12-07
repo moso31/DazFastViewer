@@ -18,8 +18,12 @@ Transform operator*(const Transform &a,const Transform &b) {
   }
   return out;
 }
+double linear_determinant(const Transform &m) {
+  const auto &a=m.value;
+  return double(a[0])*(double(a[5])*a[10]-double(a[6])*a[9])-double(a[1])*(double(a[4])*a[10]-double(a[6])*a[8])+double(a[2])*(double(a[4])*a[9]-double(a[5])*a[8]);
+}
 Transform inverse(const Transform &m) {
-  const auto &a=m.value;const double determinant=double(a[0])*(double(a[5])*a[10]-double(a[6])*a[9])-double(a[1])*(double(a[4])*a[10]-double(a[6])*a[8])+double(a[2])*(double(a[4])*a[9]-double(a[5])*a[8]);
+  const auto &a=m.value;const double determinant=linear_determinant(m);
   const double volume=std::hypot(double(a[0]),double(a[4]),double(a[8]))*std::hypot(double(a[1]),double(a[5]),double(a[9]))*std::hypot(double(a[2]),double(a[6]),double(a[10]));
   // 小比例城市/散布对象的可逆矩阵可以有很小的行列式，应按轴长判定退化。
   if(!std::isfinite(determinant)||!std::isfinite(volume)||volume==0||std::abs(determinant)<=1e-14*volume) throw std::runtime_error("变换矩阵不可逆");

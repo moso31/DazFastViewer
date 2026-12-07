@@ -26,6 +26,7 @@ struct Transform {
   bool operator==(const Transform &) const = default;
 };
 Transform operator*(const Transform &a,const Transform &b);
+double linear_determinant(const Transform &transform);
 Transform inverse(const Transform &transform);
 struct Bounds {
   Vec3 minimum{},maximum{};

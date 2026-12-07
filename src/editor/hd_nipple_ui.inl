@@ -8,6 +8,7 @@
     std::shared_ptr<const runtime::HdGraftTopology> topology;
     std::unique_ptr<runtime::HdGraftSimulation> simulation;
     runtime::HdGraftShape shape;
+    double body_mass=0;
     int frames=0;
   };
   struct HdNipplePreview {
@@ -18,8 +19,8 @@
     runtime::HdGraftShape shown,base;
     std::vector<runtime::JointPose> pose;
     runtime::HdNippleSettings material;
-    double gravity=0;
-    std::optional<double> ground;
+    double gravity=0,body_mass=0;
+    std::optional<double> ground,job_manual_mass;
     std::shared_ptr<HdProgress> progress;
     std::future<HdResult> job;
     int remaining=0;
@@ -99,7 +100,7 @@
     p.playing=command==RagdollAction::batch&&settings.play_frames;p.play_in_render=false;
     p.error.clear();sync_ragdoll_clay();hd_status();
   }
-  void launch_hd_surface(int target,HdNipplePreview &p,const RenderStatus &state,bool rebuild){
+  void launch_hd_surface(int target,size_t host,HdNipplePreview &p,const RenderStatus &state,bool rebuild){
     const auto &item=document_->catalog.targets.at(target);const auto &scene=document_->loaded.scene;
     auto mesh=std::shared_ptr<const ir::Mesh>(document_,&scene.meshes.at(scene.instances.at(item.instance).mesh));
     const int s=document_->formulas.graphs[target].skin;std::shared_ptr<const runtime::Skin> skin;
@@ -107,19 +108,28 @@
     p.input=state.hd_graft_surfaces.at(target);p.world=state.target_world.at(target);
     p.pose=s>=0?state.effective_poses.at(s):std::vector<runtime::JointPose>{};
     p.base=snapshot_.values[target].hd_graft_shape;p.material=snapshot_.values[target].hd_nipples;p.gravity=project_.physics.gravity;
+    auto mass=ragdoll_mass(int(host));
+    p.job_manual_mass=snapshot_.values.at(host).ragdoll.follow_weight?std::nullopt:mass;
+    // 逐帧播放只发布附件形变，沿用同次输入已测得的宿主体重。
+    if(!mass&&p.simulation&&p.job_revision==snapshot_.revision)mass=p.body_mass;
+    std::optional<Snapshot> measurement;
+    if(!mass)measurement=weight_measurement_input(host,true);
     p.ground=hd_ground();p.progress=std::make_shared<HdProgress>();p.job_revision=snapshot_.revision;
     if(rebuild)p.simulation.reset();
     p.job=std::async(std::launch::async,[progress=p.progress,topology=p.topology,sim=std::move(p.simulation),
         mesh,skin,points=p.input,pose=p.pose,world=p.world,base=p.base,displayed=p.frame?p.shown:p.base,
-        settings=p.material,gravity=p.gravity,ground=p.ground,steps=p.playing?1:p.remaining]()mutable{
+        settings=p.material,gravity=p.gravity,ground=p.ground,steps=p.playing?1:p.remaining,
+        mass,previous_mass=p.body_mass,measurement=std::move(measurement),doc=document_,host,host_world=state.target_world.at(host)]()mutable{
+      // 直接选中附件或其他角色时，属性页可能正在测量别的对象。用同一份宿主输入在后台测量。
+      const double kg=mass?*mass:measure_object(*doc,*measurement,host,host_world).kg;
       if(!topology)topology=std::make_shared<runtime::HdGraftTopology>(*mesh);
-      if(!sim)sim=std::make_unique<runtime::HdGraftSimulation>(topology,*points,skin.get(),pose,world,base,displayed,gravity,settings,ground);
+      if(!sim||kg!=previous_mass)sim=std::make_unique<runtime::HdGraftSimulation>(topology,*points,skin.get(),pose,world,base,displayed,gravity,settings,ground,kg);
       int completed=0;
       while(completed<steps&&!progress->stop){
         const bool settled=sim->advance();completed=settled?steps:completed+1;progress->frames=completed;
       }
       auto shape=completed?sim->shape():displayed;
-      return HdResult{std::move(topology),std::move(sim),std::move(shape),completed};
+      return HdResult{std::move(topology),std::move(sim),std::move(shape),kg,completed};
     });
   }
   void hd_tick(const RenderStatus &state){
@@ -145,21 +155,24 @@
          (p.playing&&!p.play_in_render&&!state.ragdoll_clay))continue;
       const auto surface=state.hd_graft_surfaces.find(target);
       if(surface==state.hd_graft_surfaces.end()||!surface->second)continue;
-      if(p.published==state.applied_revision){p.input=surface->second;p.published=0;}
+      if(p.published==state.applied_revision){p.input=surface->second;p.job_revision=p.published;p.published=0;}
       const auto &value=snapshot_.values[target];const int s=document_->formulas.graphs[target].skin;
       const bool rebuild=p.input!=surface->second||p.world!=state.target_world.at(target)||p.base!=value.hd_graft_shape||
         p.gravity!=project_.physics.gravity||p.ground!=hd_ground()||p.material.frequency_hz!=value.hd_nipples.frequency_hz||p.material.damping_ratio!=value.hd_nipples.damping_ratio||
         (s>=0&&p.pose!=state.effective_poses.at(s));
       try{
+        const size_t host=attachment_host(*document_,target);
         if(p.job.valid()){
-          if(rebuild)p.progress->stop=true;
+          const auto &body=snapshot_.values.at(host).ragdoll;
+          const bool mass_edited=p.job_revision!=snapshot_.revision&&(body.follow_weight||p.job_manual_mass!=body.mass);
+          if(rebuild||mass_edited)p.progress->stop=true;
           if(p.job.wait_for(std::chrono::seconds(0))!=std::future_status::ready)continue;
           auto result=p.job.get();p.progress.reset();p.topology=std::move(result.topology);
-          if(rebuild)continue;
-          p.simulation=std::move(result.simulation);if(!result.frames)continue;
+          if(rebuild||mass_edited)continue;
+          p.simulation=std::move(result.simulation);p.body_mass=result.body_mass;if(!result.frames)continue;
           p.shown=std::move(result.shape);p.frame+=result.frames;p.remaining=std::max(0,p.remaining-result.frames);
           publish=true;advanced.push_back(target);
-        }else if(p.remaining>0)launch_hd_surface(target,p,state,rebuild);
+        }else if(p.remaining>0)launch_hd_surface(target,host,p,state,rebuild);
       }catch(const std::exception &e){p.error=text(e.what());p.progress.reset();p.remaining=0;p.playing=false;}
     }
     if(publish){

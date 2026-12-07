@@ -159,6 +159,10 @@ struct RagdollSimulation::Impl {
     auto config=Ref<JPH::RagdollSettings>(new JPH::RagdollSettings);
     config->mSkeleton=new Skeleton;
     const float total=std::accumulate(layout.parts.begin(),layout.parts.end(),0.f,[](float n,const auto &p){return n+p.mass_fraction;});
+    // 此世界只有同一角色和静态碰撞体。刚体质量与膝部力矩使用同一质量单位，
+    // 保留质量比、角加速度与接触响应，同时让 Jolt 的单精度惯量保持可逆。
+    const double kg_per_unit=std::max(1.,settings.mass/reference_body_mass_kg);
+    const auto part_mass=[&](const RagdollPart &p){return float((settings.mass/kg_per_unit)*p.mass_fraction/total);};
     for(size_t i=0;i<rest.size();++i){
       const auto &p=layout.parts[i];const auto &j=skin().joints[p.joint];
       const auto it=settings.locks.find(p.bone_name);
@@ -170,7 +174,7 @@ struct RagdollSimulation::Impl {
       body.mPosition=RVec3(rest[i].GetTranslation());body.mRotation=rest[i].GetQuaternion();
       body.mMotionType=lock==RagdollLock::world?EMotionType::Kinematic:EMotionType::Dynamic;body.mObjectLayer=1;
       body.mFriction=float(settings.friction);body.mAngularDamping=float(settings.damping);body.mLinearDamping=float(settings.damping);
-      body.mOverrideMassProperties=EOverrideMassProperties::CalculateInertia;body.mMassPropertiesOverride.mMass=float(settings.mass)*p.mass_fraction/total;
+      body.mOverrideMassProperties=EOverrideMassProperties::CalculateInertia;body.mMassPropertiesOverride.mMass=part_mass(p);
       if(p.parent<0)continue;
       TransformValues axes;const auto offset=neutral[p.joint].orientation_offset_degrees;
       axes.rotation_degrees={j.orientation_degrees.x+offset.x,j.orientation_degrees.y+offset.y,j.orientation_degrees.z+offset.z};
@@ -224,7 +228,7 @@ struct RagdollSimulation::Impl {
       if(part.hinge_axis!=0||modes[i]==RagdollLock::local)continue;
       auto *knee=static_cast<HingeConstraint *>(doll->GetConstraint(config->GetConstraintIndexForBodyIndex(int(i))));
       const float length=(rest[i].GetTranslation()-rest[part.parent].GetTranslation()).Length();
-      const float segment_weight=float(settings.mass)*part.mass_fraction/total*9.81f;
+      const float segment_weight=part_mass(part)*9.81f;
       knee->GetMotorSettings()=MotorSettings(.95f,.75f);
       knee->GetMotorSettings().SetTorqueLimit(.65f*segment_weight*length);
       knees.push_back(knee);

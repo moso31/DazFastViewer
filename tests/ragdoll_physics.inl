@@ -36,6 +36,12 @@ static void exercise_ragdoll(RagdollInputs input){
   auto first=free.step();auto fall=first;for(int n=1;n<12;++n)fall=free.step();
   const auto initial=marker(input.effective,hip);check(initial.z>marker(first.pose,hip).z+.0003f&&initial.z>marker(fall.pose,hip).z+.12f,"单帧或连续下落未在世界空间生效");
   RagdollSimulation replay(input,config,env);check(replay.step().pose==first.pose,"布娃娃重置首帧不一致");
+  for(double kg:{1e6+.25,std::numeric_limits<double>::max()}){
+    auto heavy=config;heavy.mass=kg;
+    check(ragdoll_from_json(ragdoll_json(heavy)).mass==kg,"大质量布娃娃参数保存后丢失");
+    RagdollSimulation sim(input,heavy,env);for(int i=0;i<12;++i)sim.advance();
+    check(dist(marker(sim.pose().pose,hip),marker(fall.pose,hip))<.001,"大质量布娃娃的自由落体异常");
+  }
   for(int n=1;n<12;++n)replay.advance();
   check(replay.pose().pose==fall.pose,"分批输出改变了同一帧的最终姿势");
   const int thumb=ragdoll_joint(s,"lThumb3");

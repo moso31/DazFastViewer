@@ -6,6 +6,7 @@
     double frequency_hz=runtime::HdNippleSettings{}.frequency_hz;
     int frames=120;
     double damping_ratio=runtime::HdNippleSettings{}.damping_ratio;
+    double body_mass_kg=runtime::reference_body_mass_kg;
   };
   static constexpr HdPosture hd_postures_[]={
     {"supine",'C',0,0},{"prone",'A',0,0},{"side",'B',0,0},{"side",'B',0,180},
@@ -13,7 +14,8 @@
     {"flat_supine_soft",0,0,-90,false,1.,420},{"supine_soft",'C',0,0,false,1.,420},
     {"flat_supine_low_frequency",0,0,-90,false,.0001,420},
     {"supine_low_frequency",'C',0,0,false,.0001,420},{"supine_low_damping",'C',0,0,false,.0001,420,.30},
-    {"low_frequency_side",'B',0,180,false,.0001,420},{"low_frequency_side",'B',0,0,false,.0001,420}
+    {"low_frequency_side",'B',0,180,false,.0001,420},{"low_frequency_side",'B',0,0,false,.0001,420},
+    {"flat_supine_heavy",0,0,-90,false,.0001,420,.65,1000000}
   };
   size_t hd_posture_=0;
   bool hd_posture_oriented_=false;
@@ -38,6 +40,7 @@
     const auto &skin=document_->skeletons.skins.at(s);
     hd_previews_.clear();snapshot_.poses=hd_test_raw_;
     auto &properties=snapshot_.values.at(hd_test_host_);properties=hd_original_host_;
+    properties.ragdoll.mass=trial.body_mass_kg;
     snapshot_.values.at(hd_test_graft_).hd_graft_shape={};
     if(trial.preset){
       const auto name=std::string("Base Pose Laying ")+trial.preset+".duf";
@@ -98,6 +101,7 @@
     const auto rotation=snapshot_.values.at(hd_test_host_).transform.rotation_degrees;
     const auto tissue=measure_hd_skin_motion(before,after,mesh,world,front,out);
     out["frequency_hz"]=trial.frequency_hz;out["damping_ratio"]=trial.damping_ratio;out["frames"]=trial.frames;
+    out["body_mass_kg"]=hd_previews_.at(hd_test_graft_).body_mass;
     out["actor_rotation_deg"]={rotation.x,rotation.y,rotation.z};
     auto require=[&](bool ok,const char *reason){if(!ok)throw std::runtime_error(key+" "+reason);};
     const bool flat=key.starts_with("flat_supine"),supine=flat||key.starts_with("supine");
@@ -182,6 +186,10 @@
     require(strain_area>0,"缺少用于测量网格拉伸的胸肌区域");
     const double strain_percent=100*std::sqrt(strain_squared/strain_area);
     out["pectoral_rms_edge_strain_percent"]=strain_percent;
+    if(key=="flat_supine_heavy"){
+      const double normal=hd_test_report_["postures"].at("flat_supine_low_frequency").at("pectoral_rms_edge_strain_percent");
+      require(out["body_mass_kg"]==trial.body_mass_kg&&strain_percent<2*normal,"大质量仰卧时局部表皮过度拉伸");
+    }
     if(trial.frequency_hz<.001){
       const auto reference=flat?"flat_supine":supine?"supine":left.z<0?"left_side":"right_side";
       const double usual=hd_test_report_["postures"].at(reference).at("pectoral_rms_edge_strain_percent");

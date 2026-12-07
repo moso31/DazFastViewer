@@ -188,6 +188,15 @@
         scroll->ensureWidgetVisible(mass);auto *line=mass->findChild<QLineEdit *>();const auto loc=line->rect().center();
         for(auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){QMouseEvent ev(type,loc,line->mapToGlobal(loc),Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(line,&ev);}
         wheel(120);check_ragdoll_test(mass->value()>initial,"点击质量行后无法滚轮调参");
+        auto *mass_buttons=dynamic_cast<parameter_widgets::SettingsButtons *>(mass->parentWidget()->findChild<QWidget *>("parameterSettings"));
+        check_ragdoll_test(mass_buttons!=nullptr,"质量行缺少范围设置");
+        auto custom=mass_buttons->settings();custom.limited=true;custom.maximum=150000;
+        mass_buttons->commit(custom);check_ragdoll_test(mass->maximum()==150000,"质量行未使用自定义上限");
+        mass_buttons->findChild<QToolButton *>("rangeButton")->click();
+        line->selectAll();QKeyEvent digits(QEvent::KeyPress,0,Qt::NoModifier,"1000000.25");
+        QApplication::sendEvent(line,&digits);QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+        QApplication::sendEvent(mass,&enter);
+        check_ragdoll_test(mass->value()==1000000.25&&settings.mass==mass->value(),"全身质量输入超过十万后被截断");
         test_ragdoll_parts(skin,false);check_ragdoll_test(settings.locks.empty(),"取消部位选择仍修改了角色");
         test_ragdoll_parts(skin,true);check_ragdoll_test(settings.locks.at("lHand")==runtime::RagdollLock::world&&settings.locks.size()==2&&std::any_of(settings.locks.begin(),settings.locks.end(),[](const auto &e){return e.first.starts_with("joint/")&&e.second==runtime::RagdollLock::local;}),"部位固定方式没有送回角色");
         ragdoll_test_manual_mass_=mass->value();
