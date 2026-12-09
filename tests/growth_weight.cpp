@@ -222,7 +222,7 @@ static void serialization(const fs::path &folder){
     require(result.serial==2&&result.error.empty(),"后台测量未返回最新输入");near(result.weight.kg,isolated.kg*4,.01,"普通物体没有使用当前形变网格或新密度");
     worker.request(3,{}, {},0);
   }
-  s.values[0].extension.fatness=1.25;s.values[1].extension.fatness=-.125;
+  s.values[0].extension.fullness_offset=1.25;s.values[1].extension.fullness_offset=-.125;
   s.values[0].extension.growth_disabled=true;s.values[1].extension.growth_disabled=false;
   s.values[0].extension.scale_multiplier=1.25;s.values[0].extension.scale_round=true;s.values[0].extension.scale_round_exponent=-4;
   s.values[0].extension.age=0;s.values[0].extension.baby_enabled=true;s.values[0].extension.baby_begin=.25;s.values[0].extension.baby_end=7;s.values[0].extension.baby_strength=.65;s.values[0].extension.baby_blend=false;s.values[0].extension.baby_scale_isolated=true;
@@ -240,12 +240,12 @@ static void serialization(const fs::path &folder){
   s.values[0].follow_smoothing_iterations=32;s.values[0].torso_correction_iterations=64;
   s.parameter_settings[d.catalog.targets[0].id]["parameters//special/follow_smoothing_iterations"]={true,0,400,1};
   auto saved=editor::snapshot_json(d,s);auto bad=saved;bad["objects"][d.catalog.targets[1].id]["extension"]["density"]=-1;bool rejected=false;try{editor::apply_snapshot_json(d,s,bad);}catch(...){rejected=true;}require(rejected&&editor::snapshot_json(d,s)==saved,"失败覆盖留下部分修改");
-  bad=saved;bad["objects"][d.catalog.targets[1].id]["extension"]["fatness"]="invalid";rejects([&]{editor::apply_snapshot_json(d,s,bad);},"非法肥胖存档未拒绝");require(editor::snapshot_json(d,s)==saved,"非法肥胖存档留下部分修改");
+  bad=saved;bad["objects"][d.catalog.targets[1].id]["extension"]["fullness_offset"]="invalid";rejects([&]{editor::apply_snapshot_json(d,s,bad);},"非法丰满偏移存档未拒绝");require(editor::snapshot_json(d,s)==saved,"非法丰满偏移存档留下部分修改");
   bad=saved;bad["objects"][d.catalog.targets[1].id]["extension"]["growth_disabled"]="invalid";rejects([&]{editor::apply_snapshot_json(d,s,bad);},"非法禁用生长存档未拒绝");require(editor::snapshot_json(d,s)==saved,"非法禁用生长存档留下部分修改");
-  auto legacy=saved;legacy.erase("control_favorites");for(auto &object:legacy["objects"]){object.erase("favorites");for(const char *key:{"growth_disabled","fatness","baby_enabled","baby_begin","baby_end","baby_strength","baby_blend","baby_scale_isolated","male_scale_isolated"})object["extension"].erase(key);for(const char *key:{"genitalia_child_scale","genitalia_adult_scale"})object["extension"]["growth_curve"].erase(key);}auto old=editor::initial_snapshot(d);editor::apply_snapshot_json(d,old,legacy);
+  auto legacy=saved;legacy.erase("control_favorites");for(auto &object:legacy["objects"]){object.erase("favorites");for(const char *key:{"growth_disabled","fullness_offset","baby_enabled","baby_begin","baby_end","baby_strength","baby_blend","baby_scale_isolated","male_scale_isolated"})object["extension"].erase(key);for(const char *key:{"genitalia_child_scale","genitalia_adult_scale"})object["extension"]["growth_curve"].erase(key);}auto old=editor::initial_snapshot(d);editor::apply_snapshot_json(d,old,legacy);
   require(!old.values[0].extension.growth_disabled&&!old.values[1].extension.growth_disabled,"旧存档默认未启用生长");
   require(old.values[0].extension.curve.genitalia_child_scale==80&&old.values[0].extension.curve.genitalia_adult_scale==140,"旧存档未使用 test7 局部模板");
-  require(old.values[0].extension.fatness==.5&&old.values[1].extension.fatness==.5,"旧存档肥胖默认值错误");
+  require(old.values[0].extension.fullness_offset==0&&old.values[1].extension.fullness_offset==0,"旧存档胸部偏移默认值错误");
   require(!old.values[1].extension.male_scale_isolated,"旧存档自动改变了男性根缩放公式");
   require(!old.values[0].extension.baby_enabled&&old.values[0].extension.baby_end==7&&old.values[0].extension.baby_strength==.6&&old.values[0].extension.baby_blend&&!old.values[0].extension.baby_scale_isolated,"旧场景的婴儿期默认设置或外形隔离状态错误");
   require(!old.control_favorites&&!old.values[0].favorites,"旧版扩展未保留收藏迁移入口");
@@ -273,7 +273,7 @@ static void serialization(const fs::path &folder){
   auto second=load(file);d.generation=2;const auto first=d.catalog.targets.size();editor::append_document(d,std::move(second));auto merged=editor::initial_snapshot(d);merged.values[first].favorites=s.values[0].favorites;merged.values[first+1].favorites=s.values[1].favorites;merged.values[first].extension.kind=runtime::ExtensionKind::density;merged.values[first].extension.density=4567;editor::remove_target(d,merged,0);
   editor::save_scene_extension(sidecar,d,merged);restored=editor::load_scene_extension(sidecar,{folder},88);require(editor::snapshot_json(*restored.document,restored.snapshot)==editor::snapshot_json(d,merged),"追加删除的身份或编辑值未恢复");
   const auto prior=daz::read_document_file(sidecar);auto invalid=merged;invalid.values[0].extension.density=-1;rejected=false;try{editor::save_scene_extension(sidecar,d,invalid);}catch(...){rejected=true;}require(rejected&&daz::read_document_file(sidecar)==prior,"失败保存损坏已有文件");
-  merged.values[0].extension.curve=s.values[0].extension.curve;merged.values[0].extension.fatness=1.25;
+  merged.values[0].extension.curve=s.values[0].extension.curve;merged.values[0].extension.fullness_offset=1.25;
   const auto copies=editor::copy_selection(d,merged,{0},{},{},false);require(copies.size()==1&&merged.values[copies[0]]==merged.values[0],"复制未保留对象参数");merged.values[copies[0]].transform.general_scale=2;
   editor::save_scene_extension(sidecar,d,merged);restored=editor::load_scene_extension(sidecar,{folder},89);require(editor::snapshot_json(*restored.document,restored.snapshot)==editor::snapshot_json(d,merged),"复制对象保存重载不一致");
 }

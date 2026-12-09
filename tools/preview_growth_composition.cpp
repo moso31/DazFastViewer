@@ -35,16 +35,19 @@ static auto find_control(const runtime::Target &target,const std::string &label)
   return found;
 }
 static std::vector<std::string> apply_composition(const runtime::Target &target,runtime::Properties &value,double fat,bool legacy) {
-  auto result=value;result.extension.fatness=fat;auto missing=runtime::apply_growth(target,result);
-  if(legacy){
+  auto result=value;auto missing=runtime::apply_growth(target,result);
+  // 此对照工具仍允许单独设置旧版肥胖轴。
+  if(legacy||fat!=result.extension.strength){
     const auto baby=find_control(target,"Genesis 8 Baby");
     const bool has_baby=baby!=target.morphs.end()&&baby->evaluable&&baby->unsupported.empty()&&!baby->locked;
     const double mix=has_baby&&result.extension.baby_blend?1-runtime::growth_baby_weight(result.extension):1;
     const double age=result.extension.curve.enabled?std::min(result.extension.age,result.extension.curve.planned_age):result.extension.age;
-    for(const auto &v:runtime::growth_values(age,result.extension.strength)){
+    const auto recipe=legacy?runtime::growth_values(age,result.extension.strength):runtime::growth_values(target,age,result.extension.strength,fat);
+    for(const auto &v:recipe){
       const auto m=find_control(target,v.label);if(m==target.morphs.end()||!m->evaluable||!m->unsupported.empty()||m->locked)continue;
       double x=v.value*mix;if(m->clamped)x=std::clamp(x,double(m->minimum),double(m->maximum));
-      runtime::set_parameter(target,result,size_t(m-target.morphs.begin()),float(x));
+      const auto index=size_t(m-target.morphs.begin());
+      if(result.morphs[index]!=float(x))runtime::set_parameter(target,result,index,float(x));
     }
   }
   value=std::move(result);return missing;
@@ -122,7 +125,7 @@ int main(int argc,char **argv){QApplication app(argc,argv);try{
   QObject::connect(reset,&QPushButton::clicked,&window,[&]{settings(age->value(),.5,.5);});
   auto metadata=[&]{return J{{"age",age->value()},{"frame",frame->value()},{"fat",fat->value()},{"legacy",legacy->isChecked()},{"source",input.generic_string()},{"model","composition-preview-v1"}};};
   QObject::connect(save,&QPushButton::clicked,&window,[&]{try{const auto path=QFileDialog::getSaveFileName(&window,QStringLiteral("保存预览效果副本"),QString::fromStdWString((output/"custom.dufex").wstring()),"DUFEX (*.dufex)");if(path.isEmpty())return;const auto p=fs::path(path.toStdWString());auto copy=snapshot;const auto c=renderer.input_camera();copy.view=std::array<float,6>{c.target.x,c.target.y,c.target.z,c.distance,c.yaw,c.pitch};save_scene_extension(p,*d,copy);std::ofstream(p.string()+".preview.json")<<metadata().dump(2);status->setText(QStringLiteral("已保存 Morph 效果副本。正式编辑器重新调年龄将使用原算法。"));}catch(const std::exception &e){status->setText(QString::fromUtf8(e.what()));}});
-  auto capture=[&](const fs::path &file){auto future=renderer.capture(d->generation,snapshot.revision);const auto start=now();while(future.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready){pump();if(now()-start>60)throw std::runtime_error("预览截图超时");}const auto im=future.get();QImage image(im.rgba.data(),im.size,im.size,QImage::Format_RGBA8888);check(image.mirrored().save(QString::fromStdWString(file.wstring())),"保存预览截图失败");};
+  auto capture=[&](const fs::path &file){auto future=renderer.capture(d->generation,snapshot.revision);const auto start=now();while(future.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready){pump();if(now()-start>60)throw std::runtime_error("预览截图超时");}const auto im=future.get();QImage image(im.rgba.data(),im.width,im.height,QImage::Format_RGBA8888);check(image.mirrored().save(QString::fromStdWString(file.wstring())),"保存预览截图失败");};
   if(batch){
     for(double a:{original.values[target].extension.age,18.}){
       settings(a,.5,.5);auto base=ready(24);renderer.frame(base.bounds[target]);camera=renderer.input_camera();view={camera.target.x,camera.target.y,camera.target.z,camera.distance,0,.02f};

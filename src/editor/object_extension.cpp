@@ -118,7 +118,7 @@ void normalize_object_extensions(const Document &d,Snapshot &s){
 }
 bool updates_growth_morphs(const runtime::ObjectExtension &old,const runtime::ObjectExtension &next,bool apply_shape){
   if(next.fixed_shape_age){
-    // 调龄和曲线预览保留实际 Morph，手动编辑体格、肥胖或婴儿参数仍然生效。
+    // 调龄和曲线预览保留实际 Morph，手动编辑整体体型、局部偏移或婴儿参数仍然生效。
     return apply_shape&&(!next.same_body_controls(old)||
       next.baby_enabled!=old.baby_enabled||next.baby_blend!=old.baby_blend||
       next.baby_strength!=old.baby_strength||next.baby_begin!=old.baby_begin||next.baby_end!=old.baby_end);
@@ -129,6 +129,13 @@ bool updates_growth_morphs(const runtime::ObjectExtension &old,const runtime::Ob
 std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t t,runtime::ObjectExtension next,bool apply_shape,double scale_step){
   runtime::validate_extension(next);if(!growth_character(d,t))throw std::runtime_error("请选择角色本体或其骨骼");
   const auto &old=snapshot.values.at(t);
+  const auto scope=runtime::growth_edit_scope(old.extension,next);
+  if(scope!=runtime::GrowthEditScope::whole_body&&apply_shape&&!next.growth_disabled&&scale_step==0){
+    // 腰或胸首次编辑也叠加在当前角色上，保留导入形体、骨骼缩放与其他部位的旧参数。
+    auto value=old;value.extension=next;auto missing=runtime::apply_growth(d.catalog.targets.at(t),value,scope);
+    runtime::FormulaRuntime formula(d.formulas.graphs.at(t));root_scale(formula,d,snapshot,t,value,true);
+    snapshot.values[t]=std::move(value);return missing;
+  }
   next.baby_scale_isolated=old.extension.baby_scale_isolated||next.baby_scale_isolated;
   next.male_scale_isolated=old.extension.male_scale_isolated||next.male_scale_isolated||(!next.growth_disabled&&!next.fixed_shape_age&&next.curve.enabled&&runtime::growth_male(d.catalog.targets.at(t)));
   const bool curve_scale_changed=next.curve.enabled&&!runtime::same_growth_scale(next.curve,old.extension.curve);

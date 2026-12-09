@@ -65,24 +65,22 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   auto spin=[&](const char *name,double lo,double hi,double step){auto *s=parameter_widgets::number(name);s->setDecimals(9);s->setRange(lo,hi);s->setSingleStep(step);s->setKeyboardTracking(false);s->setFocusPolicy(Qt::StrongFocus);s->setMinimumWidth(48);s->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);return s;};
   const auto unlimited=std::numeric_limits<float>::max();
   age_=spin("GrowthAge",0,unlimited,1);step_=spin("GrowthAgeStep",-unlimited,unlimited,.25);sense_=spin("GrowthSensitivity",-unlimited,unlimited,2.5);strength_=spin("GrowthStrength",-unlimited,unlimited,.125);density_=spin("ObjectDensity",0,100000,100);
-  fatness_=spin("GrowthFatness",-unlimited,unlimited,.125);
-  waist_width_=spin("GrowthWaistWidth",-unlimited,unlimited,.125);
+  waist_offset_=spin("GrowthWaistWidth",-unlimited,unlimited,.125);
   fullness_=spin("GrowthFullness",-unlimited,unlimited,.125);
-  for(auto *s:{age_,step_,sense_,strength_,fatness_,waist_width_,fullness_})s->setProperty("fixedParameterSettings",true);
-  strength_->setToolTip(QStringLiteral("调整肩、髋和四肢的整体宽度。0.5 为中档，腰部收放可以单独调整。"));
-  waist_width_->setToolTip(QStringLiteral("用角色已有的腰腹形变收放腰线。0 偏细，0.5 为中档，1 偏宽。"));
-  fatness_->setToolTip(QStringLiteral("控制全身胖瘦。0.5 为中性，降低时偏瘦，升高时偏胖。"));
-  fullness_->setToolTip(QStringLiteral("调整胸部和臀部的局部厚度，随形体年龄逐步生效。0.5 保留原来的丰满度。"));
+  for(auto *s:{age_,step_,sense_,strength_,waist_offset_,fullness_})s->setProperty("fixedParameterSettings",true);
+  strength_->setToolTip(QStringLiteral("同时调整原体格和全身胖瘦。0.5 为中档，调节时保留腰宽和胸部丰满偏移。"));
+  waist_offset_->setToolTip(QStringLiteral("在当前整体体型上调腰线。0 使用当前体型的腰宽，负值收腰，正值放宽。"));
+  fullness_->setToolTip(QStringLiteral("0 使用当前体型的胸部形状。负值趋于平坦，正值更丰满。强度随形体年龄在 8 至 16 岁逐步生效。"));
   auto *age_row=new QHBoxLayout;age_row->setSpacing(4);age_row->addWidget(new QLabel(QStringLiteral("年龄")));age_row->addWidget(age_,1);age_row->addSpacing(6);age_row->addWidget(new QLabel(QStringLiteral("步长")));age_row->addWidget(step_,1);controls->addLayout(age_row);
-  auto *shape_row=new QHBoxLayout;shape_row->setSpacing(4);shape_row->addWidget(new QLabel(QStringLiteral("整体宽度")));shape_row->addWidget(strength_,1);shape_row->addSpacing(6);shape_row->addWidget(new QLabel(QStringLiteral("每年增长")));shape_row->addWidget(sense_,1);
+  auto *shape_row=new QHBoxLayout;shape_row->setSpacing(4);shape_row->addWidget(new QLabel(QStringLiteral("整体体型")));shape_row->addWidget(strength_,1);shape_row->addSpacing(6);shape_row->addWidget(new QLabel(QStringLiteral("每年增长")));shape_row->addWidget(sense_,1);
   sense_->setToolTip(QStringLiteral("每增加一岁，实际等比缩放增加的百分点"));
   auto *smaller=new QPushButton(QStringLiteral("−"));auto *larger=new QPushButton(QStringLiteral("+"));smaller->setObjectName("GrowthScaleDown");larger->setObjectName("GrowthScaleUp");
   for(auto *button:{smaller,larger}){button->setFixedWidth(24);shape_row->addWidget(button);button->setToolTip(QStringLiteral("按步长 × 每年增长调整缩放，年龄保持当前值"));}controls->addLayout(shape_row);
   auto *waist_row=new QHBoxLayout;waist_row->setSpacing(4);
-  waist_row->addWidget(new QLabel(QStringLiteral("腰宽")));waist_row->addWidget(waist_width_,1);waist_row->addSpacing(6);
-  waist_row->addWidget(new QLabel(QStringLiteral("丰满")));waist_row->addWidget(fullness_,1);controls->addLayout(waist_row);
+  waist_row->addWidget(new QLabel(QStringLiteral("腰宽偏移")));waist_row->addWidget(waist_offset_,1);waist_row->addSpacing(6);
+  waist_row->addWidget(new QLabel(QStringLiteral("胸部丰满偏移")));waist_row->addWidget(fullness_,1);controls->addLayout(waist_row);
   multiplier_=spin("GrowthMultiplier",1e-9,unlimited,.05);multiplier_->setProperty("fixedParameterSettings",true);multiplier_->setToolTip(QStringLiteral("仅在点击 ×／÷ 时乘除当前 Scale；不随其他参数联动"));
-  auto *multiplier_row=new QHBoxLayout;multiplier_row->setSpacing(4);multiplier_row->addWidget(new QLabel(QStringLiteral("肥胖")));multiplier_row->addWidget(fatness_,1);multiplier_row->addSpacing(6);multiplier_row->addWidget(new QLabel(QStringLiteral("倍率")));multiplier_row->addWidget(multiplier_,1);
+  auto *multiplier_row=new QHBoxLayout;multiplier_row->setSpacing(4);multiplier_row->addWidget(new QLabel(QStringLiteral("倍率")));multiplier_row->addWidget(multiplier_,1);
   auto *round=new RoundButton;round_=round;multiplier_row->addWidget(round_);auto *times=new QPushButton(QStringLiteral("×"));auto *divide=new QPushButton(QStringLiteral("÷"));times->setObjectName("GrowthMultiply");divide->setObjectName("GrowthDivide");for(auto *b:{times,divide}){b->setFixedWidth(24);multiplier_row->addWidget(b);}controls->addLayout(multiplier_row);
   auto notify=[this](bool shape,double scale=0){if(changed)changed(value_,shape,scale);};
   connect(growth_disabled_,&QCheckBox::clicked,this,[this,notify,round](bool on){value_.growth_disabled=on;growth_controls_->setEnabled(!on);if(on)round->cancel();notify(false);});
@@ -129,9 +127,8 @@ ExtensionPanel::ExtensionPanel(QWidget *parent):QWidget(parent){
   connect(step_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.age_step=v;age_->setSingleStep(std::abs(v));notify(false);});
   connect(sense_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.sensitivity=v;notify(false);});
   connect(strength_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.strength=v;notify(true);});
-  connect(fatness_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.fatness=v;notify(true);});
-  connect(waist_width_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.waist_width=v;notify(true);});
-  connect(fullness_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.fullness=v;notify(true);});
+  connect(waist_offset_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.waist_offset=v;notify(true);});
+  connect(fullness_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.fullness_offset=v;notify(true);});
   connect(smaller,&QPushButton::clicked,this,[this,notify]{notify(false,-value_.age_step);});connect(larger,&QPushButton::clicked,this,[this,notify]{notify(false,value_.age_step);});
   density_row_=new QWidget;auto *df=new QFormLayout(density_row_);df->setContentsMargins(0,0,0,0);df->addRow(QStringLiteral("密度（kg/m³）"),density_);body->addWidget(density_row_);
   connect(density_,&QDoubleSpinBox::valueChanged,this,[this,notify](double v){value_.density=v;notify(false);});
@@ -160,7 +157,7 @@ void ExtensionPanel::bind(const runtime::ObjectExtension &v,bool selection,const
   const bool character=v.kind==runtime::ExtensionKind::growth;header_->setText(character?QStringLiteral("生长与体重"):QStringLiteral("密度与重量"));growth_->setVisible(character);density_row_->setVisible(!character);details_->setVisible(character);
   {QSignalBlocker block(growth_disabled_);growth_disabled_->setChecked(v.growth_disabled);}
   growth_controls_->setEnabled(!v.growth_disabled);
-  for(const auto &[s,x]:std::vector<std::pair<QDoubleSpinBox *,double>>{{age_,v.age},{step_,v.age_step},{sense_,v.sensitivity},{strength_,v.strength},{waist_width_,v.waist_width},{fatness_,v.fatness},{fullness_,v.fullness},{density_,v.density},{multiplier_,v.scale_multiplier},{baby_begin_,v.baby_begin},{baby_end_,v.baby_end},{baby_strength_,v.baby_strength}}){QSignalBlocker block(s);s->setValue(x);}
+  for(const auto &[s,x]:std::vector<std::pair<QDoubleSpinBox *,double>>{{age_,v.age},{step_,v.age_step},{sense_,v.sensitivity},{strength_,v.strength},{waist_offset_,v.waist_offset},{fullness_,v.fullness_offset},{density_,v.density},{multiplier_,v.scale_multiplier},{baby_begin_,v.baby_begin},{baby_end_,v.baby_end},{baby_strength_,v.baby_strength}}){QSignalBlocker block(s);s->setValue(x);}
   baby_enabled_->setEnabled(baby_available);baby_enabled_->setChecked(baby_available&&v.baby_enabled);baby_details_->setVisible(baby_available&&v.baby_enabled);baby_blend_->setChecked(v.baby_blend);
   baby_enabled_->setToolTip(!baby_available?QStringLiteral("缺少可用的 G8M 婴儿形态。请检查内容库中的 Sixus1 Genesis 8 Baby、Genesis 8 男女基础资产及其 Clone 和表情通道。"):
     male?QStringLiteral("使用从本机 Sixus1 Baby 转换到男性骨架的形体和姿势修正，按年龄衰减。"):

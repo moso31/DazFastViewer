@@ -81,13 +81,14 @@
       return measure(preview,preview_world);
     },ref.calibration};
   }
-  void discard_pending_growth_morphs(size_t t){
+  void discard_pending_growth_morphs(size_t t,runtime::GrowthEditScope scope=runtime::GrowthEditScope::whole_body){
     if(pending_parameters_.empty())return;
     const auto &target=document_->catalog.targets[t];
     const auto &ext=snapshot_.values[t].extension;
-    const auto *baby=runtime::growth_baby_morph(target);
-    auto recipe=runtime::growth_values(target,ext.shape_age(),ext.strength,ext.fatness);
-    const auto body=runtime::growth_body_offsets(target,snapshot_.values[t]);
+    const bool whole=scope==runtime::GrowthEditScope::whole_body;
+    const auto *baby=whole?runtime::growth_baby_morph(target):nullptr;
+    auto recipe=whole?runtime::growth_values(target,ext.shape_age(),ext.strength,ext.strength):std::vector<runtime::GrowthValue>{};
+    const auto body=runtime::growth_body_offsets(target,snapshot_.values[t],scope);
     recipe.insert(recipe.end(),body.begin(),body.end());
     std::erase_if(pending_parameters_,[&](const auto &pending){
       const auto &[target_id,morph_id]=pending.first;
@@ -104,8 +105,9 @@
       runtime::validate_extension(next);std::vector<std::string> missing;
       if(next.kind==runtime::ExtensionKind::growth&&(shape||step!=0||(next.curve.enabled&&!runtime::same_growth_scale(next.curve,snapshot_.values[size_t(t)].extension.curve)))){
         const bool update_morphs=updates_growth_morphs(snapshot_.values[t].extension,next,shape);
+        const auto scope=step==0?runtime::growth_edit_scope(snapshot_.values[t].extension,next):runtime::GrowthEditScope::whole_body;
         missing=edit_growth(*document_,snapshot_,size_t(t),next,shape,step);
-        if(update_morphs)discard_pending_growth_morphs(t);
+        if(update_morphs)discard_pending_growth_morphs(t,scope);
         apply_parameters_->setEnabled(!pending_parameters_.empty());
       }else snapshot_.values[t].extension=next;
       for(const auto &[key,value]:curve_settings)snapshot_.parameter_settings[document_->catalog.targets[size_t(t)].id][key]=value;

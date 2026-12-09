@@ -36,18 +36,17 @@ J extension(const runtime::ObjectExtension &v){
   J curve={{"interpolation","pchip"},{"planned_age",c.planned_age},{"growth_factor",c.growth_factor},{"puberty_weight",c.puberty_weight},{"height_in_cm",c.height_in_cm},{"growth_in_cm",c.growth_in_cm},{"enabled",c.enabled},{"birth_scale",c.birth_scale},{"adult_scale",c.adult_scale},{"minimum_growth",c.minimum_growth},{"minimum_mode",int(c.minimum_mode)},
     {"genitalia_child_scale",c.genitalia_child_scale},{"genitalia_adult_scale",c.genitalia_adult_scale},
     {"shape",{{"reference_template",c.shape.reference_template},{"points",points}}}};
-  J result={{"kind",int(v.kind)},{"growth_disabled",v.growth_disabled},{"age",v.age},{"age_step",v.age_step},{"sensitivity",v.sensitivity},{"strength",v.strength},{"fatness",v.fatness},{"density",v.density},{"scale_multiplier",v.scale_multiplier},{"scale_round",v.scale_round},{"scale_round_exponent",v.scale_round_exponent},{"baby_enabled",v.baby_enabled},{"baby_begin",v.baby_begin},{"baby_end",v.baby_end},{"baby_strength",v.baby_strength},{"baby_blend",v.baby_blend},{"baby_scale_isolated",v.baby_scale_isolated},{"male_scale_isolated",v.male_scale_isolated},{"growth_curve",curve}};
+  J result={{"kind",int(v.kind)},{"growth_disabled",v.growth_disabled},{"age",v.age},{"age_step",v.age_step},{"sensitivity",v.sensitivity},{"strength",v.strength},{"density",v.density},{"scale_multiplier",v.scale_multiplier},{"scale_round",v.scale_round},{"scale_round_exponent",v.scale_round_exponent},{"baby_enabled",v.baby_enabled},{"baby_begin",v.baby_begin},{"baby_end",v.baby_end},{"baby_strength",v.baby_strength},{"baby_blend",v.baby_blend},{"baby_scale_isolated",v.baby_scale_isolated},{"male_scale_isolated",v.male_scale_isolated},{"growth_curve",curve}};
   if(v.fixed_shape_age)result["fixed_shape_age"]=*v.fixed_shape_age;
-  result["waist_width"]=v.waist_width;
-  result["fullness"]=v.fullness;
+  result["waist_offset"]=v.waist_offset;
+  result["fullness_offset"]=v.fullness_offset;
   return result;
 }
 runtime::ObjectExtension read_extension(const J &j){
   runtime::ObjectExtension v;v.kind=runtime::ExtensionKind(j.at("kind").get<int>());v.growth_disabled=j.value("growth_disabled",false);v.age=j.at("age");v.age_step=j.at("age_step");v.sensitivity=j.at("sensitivity");v.strength=j.at("strength");v.density=j.at("density");v.scale_multiplier=j.value("scale_multiplier",1.0);v.scale_round=j.value("scale_round",false);v.scale_round_exponent=j.value("scale_round_exponent",1);v.baby_enabled=j.value("baby_enabled",v.baby_enabled);v.baby_begin=j.value("baby_begin",v.baby_begin);v.baby_end=j.value("baby_end",v.baby_end);v.baby_strength=j.value("baby_strength",v.baby_strength);v.baby_blend=j.value("baby_blend",true);v.baby_scale_isolated=j.value("baby_scale_isolated",false);
-  // 旧文件使用中性肥胖值；加载只恢复已保存的 Morph，不重新计算外形。
-  v.fatness=j.value("fatness",.5);
-  v.waist_width=j.value("waist_width",.5);
-  v.fullness=j.value("fullness",.5);
+  // 旧版腰宽和丰满以 0.5 为中档。读取只转换控件数值，保留已保存的形体。
+  v.waist_offset=j.contains("waist_offset")?j.at("waist_offset").get<double>():j.value("waist_width",.5)-.5;
+  v.fullness_offset=j.contains("fullness_offset")?j.at("fullness_offset").get<double>():j.value("fullness",.5)-.5;
   if(j.contains("fixed_shape_age"))v.fixed_shape_age=j.at("fixed_shape_age").get<double>();
   v.male_scale_isolated=j.value("male_scale_isolated",false);
   if(j.contains("growth_curve")){const auto &saved=j.at("growth_curve");auto &c=v.curve;

@@ -275,7 +275,7 @@ static void unit_tests(){
   auto fresh=d.loaded.scene;runtime::DeformationRuntime reopened(fresh,d.catalog.targets,d.skeletons.skins,d.formulas.graphs);reopened.evaluate(restored.values,restored.poses);check(fresh.meshes[0].positions==shaped,"重载形状不一致");
   for(size_t j=0;j<d.skeletons.skins[0].joints.size();++j)if(d.skeletons.skins[0].joints[j].name=="lMid2")restored.poses[0][j].rotation_degrees.y=55;
   reopened.evaluate(restored.values,restored.poses);check(fresh.meshes[0].positions!=shaped,"改变指形后手指不能弯曲");
-  auto next=v.extension;next.age=16;next.strength=next.fatness=1;v.extension=next;runtime::apply_growth(target,v);check(v.morphs[taper]==1.7f&&v.morphs[finger]==-.75f,"生长重算覆盖局部形状");
+  auto next=v.extension;next.age=16;next.strength=1;v.extension=next;runtime::apply_growth(target,v);check(v.morphs[taper]==1.7f&&v.morphs[finger]==-.75f,"生长重算覆盖局部形状");
   const auto copies=editor::copy_selection(d,s,{0},{},{},false,"shape-copy/");check(copies.size()==1&&s.values[copies[0]].morphs==s.values[0].morphs,"复制未保留形状");
   s.values[copies[0]].morphs[taper]=0;check(s.values[0].morphs[taper]==1.7f,"副本修改影响原角色");
   foot_follower_test();individual_toes_test();medial_contour_test();
