@@ -10,6 +10,7 @@
 #include <QFrame>
 #include <QGuiApplication>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPointer>
 #include <QScreen>
 #include <QScrollArea>
@@ -58,7 +59,15 @@ protected:
     }
     if(type==QEvent::Wheel&&inside){
       auto *control=w;while(control&&control!=root_&&!qobject_cast<QAbstractSpinBox *>(control)&&!qobject_cast<QComboBox *>(control))control=control->parentWidget();
-      if(!key.isEmpty()&&key==selected_&&control&&control!=root_&&control->isEnabled())return false;
+      if(!key.isEmpty()&&key==selected_&&control&&control!=root_&&control->isEnabled()){
+        // 数值框的文本区也属于已选中行，由原生 spin box 统一处理步进。
+        if(w!=control&&qobject_cast<QLineEdit *>(w)&&qobject_cast<QAbstractSpinBox *>(control)){
+          auto *e=static_cast<QWheelEvent *>(event);
+          QWheelEvent forwarded(control->mapFromGlobal(e->globalPosition()),e->globalPosition(),e->pixelDelta(),e->angleDelta(),e->buttons(),e->modifiers(),e->phase(),e->inverted(),e->source());
+          QApplication::sendEvent(control,&forwarded);event->accept();return true;
+        }
+        return false;
+      }
       QScrollArea *outer=nullptr;for(auto *p=root_->parentWidget();p;p=p->parentWidget())if(auto *s=qobject_cast<QScrollArea *>(p))outer=s;
       if(outer){auto *e=static_cast<QWheelEvent *>(event);QWheelEvent forwarded(outer->viewport()->mapFromGlobal(e->globalPosition()),e->globalPosition(),e->pixelDelta(),e->angleDelta(),e->buttons(),e->modifiers(),e->phase(),e->inverted(),e->source());QApplication::sendEvent(outer->viewport(),&forwarded);event->accept();}else event->ignore();return true;
     }

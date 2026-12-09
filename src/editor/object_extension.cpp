@@ -119,7 +119,7 @@ void normalize_object_extensions(const Document &d,Snapshot &s){
 bool updates_growth_morphs(const runtime::ObjectExtension &old,const runtime::ObjectExtension &next,bool apply_shape){
   if(next.fixed_shape_age){
     // 调龄和曲线预览保留实际 Morph，手动编辑体格、肥胖或婴儿参数仍然生效。
-    return apply_shape&&(next.strength!=old.strength||next.fatness!=old.fatness||
+    return apply_shape&&(!next.same_body_controls(old)||
       next.baby_enabled!=old.baby_enabled||next.baby_blend!=old.baby_blend||
       next.baby_strength!=old.baby_strength||next.baby_begin!=old.baby_begin||next.baby_end!=old.baby_end);
   }

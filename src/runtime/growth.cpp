@@ -14,7 +14,7 @@ void validate_extension(const ObjectExtension &v) {
      (v.fixed_shape_age&&(!std::isfinite(*v.fixed_shape_age)||*v.fixed_shape_age<0))||
      !std::isfinite(v.baby_begin)||!std::isfinite(v.baby_end)||v.baby_begin<0||v.baby_end>20||v.baby_begin>=v.baby_end||
      !std::isfinite(v.baby_strength)||v.baby_strength<0||v.baby_strength>1||
-     !std::isfinite(v.sensitivity)||!std::isfinite(v.strength)||!std::isfinite(v.fatness)||
+     !std::isfinite(v.sensitivity)||!std::isfinite(v.strength)||!std::isfinite(v.fatness)||!std::isfinite(v.waist_width)||!std::isfinite(v.fullness)||
      !std::isfinite(v.scale_multiplier)||v.scale_multiplier<=0||v.scale_round_exponent < -9||
      !std::isfinite(v.density)||v.density<0||v.density>100000) throw std::runtime_error("生长或密度参数超出范围");
   validate_growth_curve(v.curve);
@@ -153,16 +153,23 @@ void configure_growth_formulas(FormulaRuntime &runtime,const std::vector<uint32_
   for(auto f:male_formulas)runtime.set_enabled(f,!value.male_scale_isolated);
 }
 namespace {
-const Morph *growth_channel(const Target &target,std::string_view label){
+bool usable(const Morph *m){return m&&m->evaluable&&m->unsupported.empty()&&!m->locked;}
+const Morph *growth_channel(const Target &target,std::string_view label,bool writable=false){
   // 同名控制器优先使用该实例实际引用的根通道，避免与 DUF 中的 ERC 重复叠加。
   const Morph *found=nullptr;int best=-1;
-  for(const auto &m:target.morphs)if(m.label==label&&m.alias_morph<0){
+  for(const auto &m:target.morphs)if(m.label==label&&m.alias_morph<0&&(!writable||usable(&m))){
     const int rank=(m.scene_channel?4:0)+(m.owner.find('/')==std::string::npos?2:0);
     if(rank>best){best=rank;found=&m;}
   }
   return found;
 }
-bool usable(const Morph *m){return m&&m->evaluable&&m->unsupported.empty()&&!m->locked;}
+const char *hip_width_channel(const Target &target){
+  if(!growth_male(target)&&growth_channel(target,"GHD Hip Round",true))return "GHD Hip Round";
+  return growth_channel(target,"Hip Size",true)?"Hip Size":nullptr;
+}
+bool regional_frame(const Target &target){
+  return hip_width_channel(target)&&growth_channel(target,"Shoulders Width",true);
+}
 }
 const Morph *growth_baby_morph(const Target &target){
   if(!growth_male(target)){
@@ -175,26 +182,82 @@ const Morph *growth_baby_morph(const Target &target){
   }
   return control;
 }
+std::vector<GrowthValue> growth_body_offsets(const Target &target,const Properties &values){
+  const auto &ext=values.extension;
+  const double frame=2*ext.strength-1,waist=2*ext.waist_width-1;
+  const bool male=growth_male(target),regional=regional_frame(target);
+  std::vector<GrowthValue> result;
+  if(regional){
+    const char *hip=hip_width_channel(target);
+    result={{"Shoulders Width",.95*frame},{"Shoulders Size",.20*frame},
+            {"Upper Arms Size",.28*frame},{"Forearms Size",.18*frame},
+            {"Thighs Size",.28*frame},{"Shins Size",.18*frame},
+            {hip,(std::string_view(hip)=="Hip Size"?.32:.75)*frame}};
+  }
+  if(regional||waist!=0||growth_channel(target,"Waist Width",true)){
+    result.insert(result.end(),{{"Waist Width",.60},{"Ribcage Size",.375},{"Love Handles",.40+.60*waist}});
+    if(male)result.insert(result.end(),{{"Thin Waist",-waist},{"Ribcage Shape 01",.85*waist}});
+    else result.insert(result.end(),{{"Waist Slim",-.80*waist},{"GHD Waist Thin",-.60-(waist<0?.75:.40)*waist}});
+  }
+  // 与原有肌肉生长使用同一成熟区间，成年形体采用已预览的完整配方。
+  const double volume=(2*ext.fullness-1)*std::clamp((ext.shape_age()-8.)/8.,0.,1.);
+  if(male){
+    result.insert(result.end(),{{"Pectorals Under Curve",volume*(volume<0?.25:.85)},
+      {"Pectorals Diameter",.80*std::max(0.,volume)},{"Pectorals Cleavage",.70*std::max(0.,volume)}});
+  }else{
+    const auto *breasts=growth_channel(target,"Breasts Size",true);
+    const double base=breasts?values.morphs.at(size_t(breasts-target.morphs.data())):0.;
+    result.insert(result.end(),{{"Breasts Size",volume*(volume<0?base:1.-base)},{"Breasts Gone",std::max(0.,-volume)}});
+  }
+  result.insert(result.end(),{{"Glutes Upper Depth",.85*volume},{"Glutes Lower Depth",.65*volume}});
+  return result;
+}
 std::vector<std::string> apply_growth(const Target &target,Properties &values) {
   validate_extension(values.extension);std::vector<std::string> missing;
   const auto *baby=growth_baby_morph(target);
   const bool male=growth_male(target);
   if(male)values.extension.male_scale_isolated=true;
   const double weight=growth_baby_weight(values.extension);
+  const double blend=baby&&values.extension.baby_blend?1-weight:1;
+  // 先撤回上次实际写入的局部增量。期间手工编辑的差值保留在新的底形中。
+  std::erase_if(values.growth_morph_inputs,[&](const auto &entry){
+    const auto *m=growth_channel(target,entry.first,true);
+    if(!m)return false;
+    auto &input=values.morphs.at(size_t(m-target.morphs.data()));
+    const auto &previous=entry.second;
+    input=float(double(previous.base)+(double(input)-previous.applied));
+    if(!std::isfinite(input))throw std::runtime_error("局部形变底值超出有效范围");
+    return true;
+  });
   auto write=[&](const Morph *found,double value){
     // 脚本写值也服从资产限位；ERC 仍由正常求值链处理。
     if(found->clamped) value=std::clamp(value,double(found->minimum),double(found->maximum));
     set_parameter(target,values,size_t(found-target.morphs.data()),float(value));
   };
   const auto &ext=values.extension;
-  for(const auto &v:growth_values(target,ext.shape_age(),ext.strength,ext.fatness)) {
+  const double base_strength=regional_frame(target)?.5:ext.strength;
+  for(const auto &v:growth_values(target,ext.shape_age(),base_strength,ext.fatness)) {
     const auto *found=growth_channel(target,v.label);
     if(!usable(found)){missing.push_back(v.label);continue;}
-    write(found,v.value*(baby&&values.extension.baby_blend?1-weight:1));
+    write(found,v.value*blend);
     // set_parameter 会为直接编辑解除限位；子项由 ERC 驱动时必须恢复资产限位，
     // 否则 Weight > 0 会同时得到负 Thin，Weight < 0 会同时得到负 Heavy。
     if(male&&(v.label=="Heavy"||v.label=="Thin"||v.label=="Bodybuilder Size"||v.label=="Bodybuilder Details"))values.unlimited_morphs.erase(found->id);
   }
+  for(const auto &[label,offset]:growth_body_offsets(target,values)){
+    const double delta=offset*blend;
+    if(delta==0)continue;
+    const auto *m=growth_channel(target,label,true);
+    if(!m){if(std::find(missing.begin(),missing.end(),label)==missing.end())missing.push_back(label);continue;}
+    auto &input=values.morphs.at(size_t(m-target.morphs.data()));
+    const float base=input;
+    double next=base+delta;
+    if(m->clamped)next=std::clamp(next,double(std::min(base,m->minimum)),double(std::max(base,m->maximum)));
+    if(!std::isfinite(float(next)))throw std::runtime_error("局部形变超出有效范围："+label);
+    input=float(next);
+    if(input!=base)values.growth_morph_inputs[label]={base,input};
+  }
+  sync_aliases(target,values);
   // 未启用过的角色不接管手工 Baby；关闭已启用的衰减时清零其权重并保留缩放隔离。
   if(baby&&(values.extension.baby_enabled||values.extension.baby_scale_isolated)){write(baby,weight);values.extension.baby_scale_isolated=true;}
   else if(weight>0)missing.push_back(male?"Genesis 8 Baby (G8M)":"Genesis 8 Baby");

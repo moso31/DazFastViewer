@@ -19,7 +19,7 @@ static void extension_panel(QApplication &app){
   require(age->minimum()==0&&age->maximum()>=50&&age->singleStep()==1,"年龄范围仍限制到 20 或默认步进错误");
   auto arrows=[](QDoubleSpinBox *s){QStyleOptionSpinBox option;option.initFrom(s);option.rect={0,0,200,30};option.state=QStyle::State_Enabled|QStyle::State_Active;option.frame=true;option.buttonSymbols=s->buttonSymbols();option.stepEnabled=QAbstractSpinBox::StepUpEnabled|QAbstractSpinBox::StepDownEnabled;QImage image(200,30,QImage::Format_ARGB32);image.fill(Qt::transparent);QPainter painter(&image);s->style()->drawComplexControl(QStyle::CC_SpinBox,&option,&painter,s);painter.end();return image.copy(170,0,30,30);};
   dfv::editor::GroundPanel ground;ground.bind(true,0,0,false);const auto reference=arrows(ground.findChild<QDoubleSpinBox *>("GroundAlignmentOffset"));require(arrows(age)==reference,"年龄未选中时的箭头不同于地面对齐");
-  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthFatness","GrowthSensitivity"})require(!panel.findChild<QWidget *>(QString(name)+"Row")->findChild<QToolButton *>("rangeButton")&&!panel.findChild<QWidget *>(QString(name)+"Row")->findChild<QToolButton *>("precisionButton"),"生长参数仍显示限／精");
+  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthWaistWidth","GrowthFatness","GrowthFullness","GrowthSensitivity"})require(!panel.findChild<QWidget *>(QString(name)+"Row")->findChild<QToolButton *>("rangeButton")&&!panel.findChild<QWidget *>(QString(name)+"Row")->findChild<QToolButton *>("precisionButton"),"生长参数仍显示限／精");
   step->stepUp();require(step->value()==1.25,"步长控件的按钮增量不是 0.25");
   QTest::mouseClick(step,Qt::LeftButton);QWheelEvent step_wheel(step->rect().center(),step->mapToGlobal(step->rect().center()),QPoint{},QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(step,&step_wheel);require(step->value()==1,"步长控件的滚轮增量不是 0.25");
   step->setValue(.25);age->stepUp();require(age->value()==3.25,"年龄上下按钮不遵循步长");
@@ -43,6 +43,19 @@ static void extension_panel(QApplication &app){
   auto *fat_input=fatness->findChild<QLineEdit *>();fat_input->setFocus(Qt::TabFocusReason);fat_wheel(fat_input,120);require(value.fatness==.5,"肥胖自动焦点接受了未选中滚轮");
   shape_changed=false;QTest::mouseClick(fat_input,Qt::LeftButton);fat_wheel(fatness,120);require(value.fatness==.625&&shape_changed&&arrows(fatness)==reference,"肥胖点击滚轮未更新形体或改变了箭头样式");
   const auto before_strength=value.strength;fat_wheel(strength,120);require(value.strength==before_strength,"肥胖选中后滚动体格串改值");capture("-fatness-selected.png",&panel);
+  auto *waist=panel.findChild<QDoubleSpinBox *>("GrowthWaistWidth"),*full=panel.findChild<QDoubleSpinBox *>("GrowthFullness");
+  for(auto *control:{waist,full}){
+    require(control&&control->value()==.5&&control->singleStep()==.125&&arrows(control)==reference,"体型参数默认值或箭头布局错误");
+    auto *input=control->findChild<QLineEdit *>();input->setFocus(Qt::TabFocusReason);fat_wheel(input,120);
+    require(control->value()==.5,"未点击体型参数时滚轮改值");
+    QTest::mouseClick(input,Qt::LeftButton);shape_changed=false;fat_wheel(input,120);
+    require(control->value()==.625,"在已选中的体型数值框文字上滚轮没有步进");
+    require(shape_changed,"体型数值变化没有派发形体编辑");
+    require(arrows(control)==reference,"体型数值框选中后改变了原生箭头");
+    input->selectAll();QTest::keyClicks(input,"1.375");QTest::keyClick(input,Qt::Key_Return);
+  }
+  require(value.waist_width==1.375&&value.fullness==1.375&&value.strength==before_strength&&value.fatness==.625,"体型参数串改或中途截断");
+  waist->setValue(.5);full->setValue(.5);
   for(const char *input:{"1.375","1.5","-0.25"}){fat_input->selectAll();QTest::keyClicks(fat_input,input);QTest::keyClick(fat_input,Qt::Key_Return);require(value.fatness==QString(input).toDouble()&&shape_changed,"肥胖精细输入或超出建议范围被截断");}
   QTest::mouseClick(fatness,Qt::LeftButton);panel.bind(value);fat_wheel(fatness,120);require(value.fatness==-.125,"同一对象刷新丢失肥胖滚轮选择");
   // 主窗口切换对象时先绑定共享设置身份，再绑定面板值。
@@ -122,7 +135,7 @@ static void extension_panel(QApplication &app){
   QTest::mouseClick(age,Qt::LeftButton);
   shape_changed=false;QTest::mouseClick(growth_disabled,Qt::LeftButton,Qt::NoModifier,QPoint(8,growth_disabled->height()/2));app.processEvents();
   require(value.growth_disabled&&!shape_changed&&growth_disabled->isEnabled(),"勾选禁用生长未提交或触发了外形改写");
-  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthSensitivity","GrowthScaleDown","GrowthScaleUp","GrowthFatness","GrowthMultiplier","GrowthRound","GrowthMultiply","GrowthDivide","GrowthCurveEnabled","GrowthKeepShape","GrowthCurveEdit","GrowthBabyEnabled","GrowthBabyStrength","GrowthBabyBegin","GrowthBabyEnd","GrowthBabyBlend"})
+  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthWaistWidth","GrowthFullness","GrowthSensitivity","GrowthScaleDown","GrowthScaleUp","GrowthFatness","GrowthMultiplier","GrowthRound","GrowthMultiply","GrowthDivide","GrowthCurveEnabled","GrowthKeepShape","GrowthCurveEdit","GrowthBabyEnabled","GrowthBabyStrength","GrowthBabyBegin","GrowthBabyEnd","GrowthBabyBlend"})
     require(!panel.findChild<QWidget *>(name)->isEnabled(),(std::string("禁用生长后控件仍可用：")+name).c_str());
   require(summary->isVisible(),"禁用生长隐藏了体重汇总显示");
   capture("-disabled.png",&panel);

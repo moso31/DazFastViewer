@@ -143,6 +143,11 @@
       if(!check(extension_panel_->findChild<QDoubleSpinBox *>("ObjectDensity")->isVisible()==!character&&extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge")->isVisible()==character,"重量面板显示了错误参数集"))return;
       auto *fatness=extension_panel_->findChild<QDoubleSpinBox *>("GrowthFatness");
       if(!check(fatness&&fatness->isVisible()==character&&fatness->value()==snapshot_.values[extension_prop_].extension.fatness,"肥胖控件未正确恢复或显示"))return;
+      auto *waist=extension_panel_->findChild<QDoubleSpinBox *>("GrowthWaistWidth");
+      auto *full=extension_panel_->findChild<QDoubleSpinBox *>("GrowthFullness");
+      const auto &shape=snapshot_.values[extension_prop_].extension;
+      if(!check(waist&&full&&waist->isVisible()==character&&full->isVisible()==character&&
+                waist->value()==shape.waist_width&&full->value()==shape.fullness,"腰宽或丰满控件未正确绑定当前角色"))return;
       const bool male=runtime::growth_male(document_->catalog.targets.at(size_t(extension_prop_)));
       auto *baby=extension_panel_->findChild<QCheckBox *>("GrowthBabyEnabled");
       if(male){
@@ -174,7 +179,7 @@
         extension_checks_.push_back({{"check","growth-curve-genitalia"},{"available",available}});
       }
       for(size_t t=0;t<snapshot_.values.size();++t)if(water::find(document_->waters,document_->catalog.targets[t].id)&&!check(!snapshot_.values[t].selectable,"旧存档水体仍可在视口选中"))return;
-      extension_checks_.push_back({{"check","weight-module-assignment"},{"id",document_->catalog.targets[extension_prop_].id},{"character",character},{"male",male},{"baby_enabled_control",baby&&baby->isEnabled()},{"kind",int(snapshot_.values[extension_prop_].extension.kind)},{"fatness",fatness->value()}});
+      extension_checks_.push_back({{"check","weight-module-assignment"},{"id",document_->catalog.targets[extension_prop_].id},{"character",character},{"male",male},{"baby_enabled_control",baby&&baby->isEnabled()},{"kind",int(shape.kind)},{"frame_width",shape.strength},{"waist_width",waist->value()},{"fatness",fatness->value()},{"fullness",full->value()}});
       screen_save("weight-module.png");finish_test(true);return;
     }
     if(test_stage_==0){

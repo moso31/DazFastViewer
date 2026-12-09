@@ -38,12 +38,16 @@ J extension(const runtime::ObjectExtension &v){
     {"shape",{{"reference_template",c.shape.reference_template},{"points",points}}}};
   J result={{"kind",int(v.kind)},{"growth_disabled",v.growth_disabled},{"age",v.age},{"age_step",v.age_step},{"sensitivity",v.sensitivity},{"strength",v.strength},{"fatness",v.fatness},{"density",v.density},{"scale_multiplier",v.scale_multiplier},{"scale_round",v.scale_round},{"scale_round_exponent",v.scale_round_exponent},{"baby_enabled",v.baby_enabled},{"baby_begin",v.baby_begin},{"baby_end",v.baby_end},{"baby_strength",v.baby_strength},{"baby_blend",v.baby_blend},{"baby_scale_isolated",v.baby_scale_isolated},{"male_scale_isolated",v.male_scale_isolated},{"growth_curve",curve}};
   if(v.fixed_shape_age)result["fixed_shape_age"]=*v.fixed_shape_age;
+  result["waist_width"]=v.waist_width;
+  result["fullness"]=v.fullness;
   return result;
 }
 runtime::ObjectExtension read_extension(const J &j){
   runtime::ObjectExtension v;v.kind=runtime::ExtensionKind(j.at("kind").get<int>());v.growth_disabled=j.value("growth_disabled",false);v.age=j.at("age");v.age_step=j.at("age_step");v.sensitivity=j.at("sensitivity");v.strength=j.at("strength");v.density=j.at("density");v.scale_multiplier=j.value("scale_multiplier",1.0);v.scale_round=j.value("scale_round",false);v.scale_round_exponent=j.value("scale_round_exponent",1);v.baby_enabled=j.value("baby_enabled",v.baby_enabled);v.baby_begin=j.value("baby_begin",v.baby_begin);v.baby_end=j.value("baby_end",v.baby_end);v.baby_strength=j.value("baby_strength",v.baby_strength);v.baby_blend=j.value("baby_blend",true);v.baby_scale_isolated=j.value("baby_scale_isolated",false);
   // 旧文件使用中性肥胖值；加载只恢复已保存的 Morph，不重新计算外形。
   v.fatness=j.value("fatness",.5);
+  v.waist_width=j.value("waist_width",.5);
+  v.fullness=j.value("fullness",.5);
   if(j.contains("fixed_shape_age"))v.fixed_shape_age=j.at("fixed_shape_age").get<double>();
   v.male_scale_isolated=j.value("male_scale_isolated",false);
   if(j.contains("growth_curve")){const auto &saved=j.at("growth_curve");auto &c=v.curve;
@@ -133,6 +137,10 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
     if(!std::isfinite(v.forefoot_uniformity)||v.forefoot_uniformity<0||v.forefoot_uniformity>1)throw std::runtime_error("前掌统一权重必须在 0–100% 之间");
     if(v.follow_smoothing_iterations<0||v.torso_correction_iterations<0)throw std::runtime_error("服装跟随次数不能为负数");
     j["objects"][target.id]={{"transform",transform(v.transform)},{"visible",v.visible},{"selectable",v.selectable},{"graft_enabled",v.graft_enabled},{"local_shadow",v.local_shadow},{"forefoot_uniformity",v.forefoot_uniformity},{"disabled_deformation_regions",v.disabled_deformation_regions},{"morphs",m},{"unlimited",v.unlimited_morphs},{"ground_ratio",v.ground_alignment_ratio},{"ground_offset_cm",v.ground_alignment_offset_cm},{"ground_body_only",v.ground_alignment_body_only},{"extension",extension(v.extension)},{"favorites",favorites(v.favorites)},{"physics",runtime::physics_json(v.physics)}};
+    if(!v.growth_morph_inputs.empty()){
+      auto &inputs=j["objects"][target.id]["growth_morph_inputs"];
+      for(const auto &[label,input]:v.growth_morph_inputs)inputs[label]={input.base,input.applied};
+    }
     if(v.ragdoll!=runtime::RagdollSettings{})j["objects"][target.id]["ragdoll"]=runtime::ragdoll_json(v.ragdoll);
     const auto &hd=v.hd_nipples;
     if(hd!=runtime::HdNippleSettings{}){
@@ -186,6 +194,17 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
     v.local_shadow=o.value("local_shadow",false);
     v.forefoot_uniformity=o.value("forefoot_uniformity",0.f);if(!std::isfinite(v.forefoot_uniformity)||v.forefoot_uniformity<0||v.forefoot_uniformity>1)throw std::runtime_error("前掌统一权重必须在 0–100% 之间");
     v.disabled_deformation_regions=o.value("disabled_deformation_regions",std::set<std::string>{});
+    v.growth_morph_inputs.clear();
+    if(o.contains("growth_morph_inputs")){
+      const auto &inputs=o.at("growth_morph_inputs");
+      if(!inputs.is_object())throw std::runtime_error("DUFEX 局部形变底值格式无效");
+      for(const auto &[label,pair]:inputs.items()){
+        if(!pair.is_array()||pair.size()!=2)throw std::runtime_error("DUFEX 局部形变底值格式无效");
+        const runtime::GrowthMorphInput input{pair.at(0).get<float>(),pair.at(1).get<float>()};
+        if(!std::isfinite(input.base)||!std::isfinite(input.applied))throw std::runtime_error("DUFEX 局部形变底值超出范围");
+        v.growth_morph_inputs.emplace(label,input);
+      }
+    }
     v.selectable=o.value("selectable",true);
     v.physics=runtime::physics_object_from_json(o.value("physics",J{}));
     v.ragdoll=runtime::ragdoll_from_json(o.value("ragdoll",J{}));

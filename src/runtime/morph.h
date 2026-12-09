@@ -78,10 +78,16 @@ struct TransformValues {
   double general_scale=1;
   bool operator==(const TransformValues &) const = default;
 };
+struct GrowthMorphInput {
+  float base=0,applied=0;
+  bool operator==(const GrowthMorphInput &) const = default;
+};
 struct Properties {
   PhysicsObjectSettings physics;
   std::optional<FavoriteState> favorites;
   ObjectExtension extension;
+  // 以配方中的局部 Morph 标签记住角色底形，往返编辑、复制和重开时都从同一底形求值。
+  std::map<std::string,GrowthMorphInput> growth_morph_inputs;
   std::vector<float> morphs;TransformValues transform;bool visible=true,selectable=true;std::set<std::string> unlimited_morphs;
   double ground_alignment_ratio=0; // 每个对象独立的操作设置，修改比例本身不触发几何求值。
   double ground_alignment_offset_cm=0;

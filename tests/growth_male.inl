@@ -298,14 +298,16 @@ static void real_growth_male(const fs::path &file,const fs::path &output){
         if(morph.label=="Heavy"||morph.label=="Thin"||morph.label=="Bodybuilder Size"||morph.label=="Bodybuilder Details"){
           require(s.values[t].morphs[m]==0,"总控子通道仍有直接输入");
           const double effective=deformation.effective()[t][m];driven[morph.label]=effective;
-          const double expected=morph.label=="Heavy"?std::max(0.,test.fatness-.5):morph.label=="Thin"?std::max(0.,.5-test.fatness):std::max(0.,test.strength-.5);
+          // 配齐肩髋资产的两个参照角色均以中档 Bodybuilder 为底形。
+          const double expected=morph.label=="Heavy"?std::max(0.,test.fatness-.5):morph.label=="Thin"?std::max(0.,.5-test.fatness):0.;
           near(effective,expected,1e-6,"男性子形变 ERC 重复叠加或未生效");
         }
       }
       const auto weight=editor::measure_object(d,s,t,{},true);require(std::isfinite(weight.kg)&&weight.kg>0&&weight.height_cm>0,"男性形体测量无效");
       for(const auto &p:weight.inspection->positions)require(std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z),"男性形变顶点无效");
       results[test.name]=weight;J values=J::object();
-      for(const auto &v:runtime::growth_values(target,18,test.strength,test.fatness))values[v.label]=v.value;
+      for(const auto &v:runtime::growth_values(target,18,.5,test.fatness))values[v.label]=v.value;
+      for(const auto &[label,input]:s.values[t].growth_morph_inputs)values[label]=input.applied;
       figure["cases"].push_back({{"name",test.name},{"strength",test.strength},{"fatness",test.fatness},{"height_cm",weight.height_cm},{"kg",weight.kg},{"liters",weight.liters},{"morphs",values},{"effective_children",driven},{"graft_max_gap_m",seam_gap},{"missing",missing}});
       const auto prefix=std::to_string(t)+"-"+test.name;
       std::ofstream(output/(prefix+".html"))<<editor::weight_inspection_html(weight);

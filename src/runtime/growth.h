@@ -15,6 +15,8 @@ struct ObjectExtension {
   ExtensionKind kind=ExtensionKind::none;
   bool growth_disabled=false;
   double age=3,age_step=1,sensitivity=5,strength=.5,fatness=.5,density=1000;
+  // strength 沿用旧场景的体格值，在分区配方中作为整体宽度。
+  double waist_width=.5,fullness=.5;
   // 勾选“不变更体型”时记录当前年龄，供手动体格编辑和局部骨骼比例使用。
   std::optional<double> fixed_shape_age;
   double scale_multiplier=1;
@@ -30,6 +32,9 @@ struct ObjectExtension {
   double shape_age() const {
     const double reference=fixed_shape_age.value_or(age);
     return curve.enabled?std::min(reference,curve.planned_age):reference;
+  }
+  bool same_body_controls(const ObjectExtension &other) const {
+    return strength==other.strength&&waist_width==other.waist_width&&fatness==other.fatness&&fullness==other.fullness;
   }
   bool operator==(const ObjectExtension &) const = default;
 };
@@ -52,6 +57,7 @@ std::optional<GenitaliaJoints> growth_genitalia_joints(const Target &host,const 
 std::optional<std::array<float,9>> growth_genitalia_scales(const ObjectExtension &host,bool graft_enabled);
 std::vector<GrowthValue> growth_values(const Target &target,double age,double strength,double fatness);
 struct Properties;
+std::vector<GrowthValue> growth_body_offsets(const Target &target,const Properties &values);
 struct FormulaGraph;
 class FormulaRuntime;
 std::vector<uint32_t> growth_baby_scale_formulas(const Target &target,const FormulaGraph &graph);

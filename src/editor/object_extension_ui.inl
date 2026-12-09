@@ -72,7 +72,7 @@
     auto measure=make_object_measurement(document,size_t(t));
     return {[document=std::move(document),source=std::move(source),world,t,measure=std::move(measure)](const runtime::ObjectExtension &value,bool force_shape){
       const auto &before_shape=source.values[size_t(t)].extension;
-      auto preview=source;preview.values[size_t(t)].extension.curve.enabled=false;edit_growth(*document,preview,size_t(t),value,force_shape||value.age!=before_shape.age||value.strength!=before_shape.strength||value.fatness!=before_shape.fatness);auto preview_world=world;
+      auto preview=source;preview.values[size_t(t)].extension.curve.enabled=false;edit_growth(*document,preview,size_t(t),value,force_shape||value.age!=before_shape.age||!value.same_body_controls(before_shape));auto preview_world=world;
       if(world){const auto &target=document->catalog.targets[size_t(t)];const auto &loaded=document->loaded.scene.instances[target.instance].transform;
         const auto before=runtime::parameter_transform(source.values[size_t(t)].transform,target,loaded)*loaded;
         const auto after=runtime::parameter_transform(preview.values[size_t(t)].transform,target,loaded)*loaded;
@@ -86,7 +86,9 @@
     const auto &target=document_->catalog.targets[t];
     const auto &ext=snapshot_.values[t].extension;
     const auto *baby=runtime::growth_baby_morph(target);
-    const auto recipe=runtime::growth_values(target,ext.shape_age(),ext.strength,ext.fatness);
+    auto recipe=runtime::growth_values(target,ext.shape_age(),ext.strength,ext.fatness);
+    const auto body=runtime::growth_body_offsets(target,snapshot_.values[t]);
+    recipe.insert(recipe.end(),body.begin(),body.end());
     std::erase_if(pending_parameters_,[&](const auto &pending){
       const auto &[target_id,morph_id]=pending.first;
       if(target_id!=target.id)return false;

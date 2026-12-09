@@ -299,6 +299,7 @@ int main(int argc,char **argv){
       std::ofstream(output/"audit.json",std::ios::binary)<<data.dump(2);require(editor::snapshot_json(d,s)==before,"面片检查修改了角色状态");
       std::cout<<"PASS inspection: "<<weight.inspection->positions.size()<<" vertices, "<<weight.inspection->faces.size()<<" triangles, "<<weight.parts.size()<<" parts; scene unchanged\n";return 0;
     }
+    if(argc>3&&std::string(argv[2])=="--body-preview"){real_body_preview(fs::u8path(argv[1]),fs::u8path(argv[3]),argc>4?fs::u8path(argv[4]):fs::path{});return 0;}
     if(argc>4&&std::string(argv[2])=="--composition"){real_growth_composition(fs::u8path(argv[1]),fs::u8path(argv[3]),fs::u8path(argv[4]));return 0;}
     if(argc>3&&std::string(argv[2])=="--curve"){real_growth_curve(fs::u8path(argv[1]),fs::u8path(argv[3]));return 0;}
     if(argc>2&&std::string(argv[2])=="--classify"){
