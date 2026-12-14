@@ -1,6 +1,6 @@
 # G8M 生长与体态适配
 
-G8M 的「生长与体重」以同一个整体体型值驱动下文的男性体格和胖瘦配方。腰宽偏移在此基础上调腰线。胸部丰满偏移使用 Pectorals Under Curve、Pectorals Diameter 和 Pectorals Cleavage 调胸肌，两项偏移归零可回到该整体体型。[生长面板说明](growth_weight_ui_cn.md)
+G8M 的「生长与体重」用「整体体型」调节下文的男性身架和肌肉，用独立的「肥胖」调节全身胖瘦。在这个组合上，腰宽偏移调节腰线，胸部丰满偏移通过 Pectorals Under Curve、Pectorals Diameter 和 Pectorals Cleavage 调节胸肌。两项偏移的默认值都是 0。[生长面板说明](growth_weight_ui_cn.md)
 
 ## 参照场景
 

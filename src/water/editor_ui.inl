@@ -50,7 +50,7 @@
           if(closing_)return;loading_=water_working_=false;open_->setEnabled(true);project_action_->setEnabled(true);water_panel_->busy(false);
           if(document_!=expected_document||snapshot_.revision!=expected_revision){water_error_="场景已改变，已丢弃旧计算结果，请重算。";water_panel_->message(text(water_error_));return;}
           auto edit=history_edit(recalculate?QStringLiteral("重算水体交界"):QStringLiteral("创建或修改水体"));saved.revision=next_revision();
-          if(parameter_edit){snapshot_=std::move(saved);renderer_->edit(submitted_snapshot());}
+          if(parameter_edit){snapshot_.water_overrides=std::move(saved.water_overrides);snapshot_.revision=saved.revision;renderer_->edit(submitted_snapshot());}
           else {next->generation=++generation_;saved.generation=next->generation;next->loaded.scene.lights=saved.lights;parameters_->bind(nullptr,nullptr);document_=std::move(next);snapshot_=std::move(saved);rebuild_hierarchy();frame_pending_=false;renderer_->set_document(document_,submitted_snapshot(),false);}
           for(size_t t=0;t<document_->catalog.targets.size();++t)if(document_->catalog.targets[t].id==id+"/surface"){choose(int(t));break;}bind_water();statusBar()->showMessage(recalculate?QStringLiteral("水体交界已重算，可 Ctrl+Z 撤销。") : QStringLiteral("静态水体已更新。"),5000);
         },Qt::QueuedConnection);

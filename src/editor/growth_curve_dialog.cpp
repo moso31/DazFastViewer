@@ -127,8 +127,10 @@ public:
             const double adult=value.curve.planned_age;auto &cache=*source.calibration;
             {std::lock_guard guard(cache.mutex);if(cache.planned_age!=adult){cache.samples.clear();cache.complete.reset();cache.planned_age=adult;}}
             std::vector<double> ages{0};
-            if(!value.fixed_shape_age){
-              const double limit=std::min(adult,20.);
+            // 固定常规体型时，婴儿期混合仍会改变参考身高。
+            const bool constant_shape=value.fixed_shape_age&&(!value.baby_enabled||value.baby_strength==0);
+            if(!constant_shape){
+              const double limit=std::min(adult,value.fixed_shape_age?value.baby_end:20.);
               ages.push_back(adult);ages.push_back(limit);
               for(double age=.25;age<limit;age+=.25)ages.push_back(age);
               for(double age:{value.baby_begin,value.baby_end})if(age>0&&age<adult)ages.push_back(age);
@@ -146,7 +148,7 @@ public:
               std::lock_guard guard(cache.mutex);if(cache.planned_age==adult)cache.samples[age]=h;
             }
             if(!canceled()){
-              if(value.fixed_shape_age)heights->push_back({adult,heights->front().value});
+              if(constant_shape)heights->push_back({adult,heights->front().value});
               result.heights=heights;std::lock_guard guard(cache.mutex);if(cache.planned_age==adult)cache.complete=std::move(heights);
             }
         }

@@ -129,7 +129,7 @@ static void collective_ground(){
     for(const auto &i:before.instances){ir::Bounds b;if(i.visible)for(auto p:before.meshes[i.mesh].positions)b.add(i.transform.point(p));bounds.push_back(b);}
     for(const auto &t:d->catalog.targets)worlds.push_back(before.instances[t.instance].transform);
     const auto effective=transformed_groups(d,s.group_transforms);for(const auto &n:effective->loaded.nodes)if(n.group)group_worlds[n.id]=group_world(*effective,before,n.id);
-    const auto input=s;const auto shift=ground_vertical_shift(ground_selection_bounds(selection,bounds),0);align_ground_selection(*d,s,selection,bounds,worlds,group_worlds);const auto after=evaluate_all();
+    const auto input=s;const auto *values_data=s.values.data();const auto *poses_data=s.poses.data();const auto shift=ground_vertical_shift(ground_selection_bounds(selection,bounds),0);align_ground_selection(*d,s,selection,bounds,worlds,group_worlds);check(s.values.data()==values_data&&s.poses.data()==poses_data,"collective ground invalidated bound snapshot storage");const auto after=evaluate_all();
     for(size_t i=0;i<before.instances.size();++i){auto expected=before.instances[i].transform;if(std::find(selection.instances.begin(),selection.instances.end(),i)!=selection.instances.end())expected.value[11]+=float(shift);close(after.instances[i].transform,expected,"collective ground changed spacing or moved a child twice");}
     for(size_t t=0;t<s.values.size();++t)check(s.values[t].ground_alignment_ratio==input.values[t].ground_alignment_ratio&&s.values[t].ground_alignment_offset_cm==input.values[t].ground_alignment_offset_cm&&s.values[t].ground_alignment_body_only,"collective ground overwrote character settings");
     s=input;

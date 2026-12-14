@@ -11,6 +11,7 @@ void normalize_object_extensions(const Document &document,Snapshot &snapshot);
 bool updates_growth_morphs(const runtime::ObjectExtension &old,const runtime::ObjectExtension &next,bool apply_shape);
 // scale_step 为仅按敏感度缩放的带符号步长；年龄编辑由实际年龄差计算。
 std::vector<std::string> edit_growth(const Document &document,Snapshot &snapshot,size_t target,runtime::ObjectExtension next,bool apply_shape=true,double scale_step=0);
+bool migrate_baby_decay(const Document &document,Snapshot &snapshot,size_t target);
 void multiply_growth_scale(const Document &document,Snapshot &snapshot,size_t target,bool divide);
 // 返回当前场景中所有可见且启用生长参数的角色 target 下标。
 std::vector<size_t> global_growth_targets(const Document &document,const Snapshot &snapshot);

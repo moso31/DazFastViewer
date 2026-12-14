@@ -117,12 +117,12 @@ void normalize_object_extensions(const Document &d,Snapshot &s){
   }
 }
 bool updates_growth_morphs(const runtime::ObjectExtension &old,const runtime::ObjectExtension &next,bool apply_shape){
-  if(next.fixed_shape_age){
-    // 调龄和曲线预览保留实际 Morph，手动编辑整体体型、局部偏移或婴儿参数仍然生效。
-    return apply_shape&&(!next.same_body_controls(old)||
-      next.baby_enabled!=old.baby_enabled||next.baby_blend!=old.baby_blend||
-      next.baby_strength!=old.baby_strength||next.baby_begin!=old.baby_begin||next.baby_end!=old.baby_end);
-  }
+  const bool baby_edit=next.baby_enabled!=old.baby_enabled||next.baby_blend!=old.baby_blend||
+    next.baby_strength!=old.baby_strength||next.baby_begin!=old.baby_begin||next.baby_end!=old.baby_end;
+  // 只改婴儿期设置且前后均无贡献时，保留手调形体、实际缩放和待应用参数。
+  if(baby_edit&&next.same_body_controls(old)&&next.age==old.age&&next.fixed_shape_age==old.fixed_shape_age&&
+     next.curve==old.curve&&next.kind==old.kind&&runtime::growth_baby_weight(old)==0&&runtime::growth_baby_weight(next)==0)return false;
+  if(next.fixed_shape_age)return apply_shape&&(!next.same_body_controls(old)||baby_edit);
   return apply_shape||(next.curve.enabled&&next.curve.planned_age!=old.curve.planned_age&&
     std::min(next.age,next.curve.planned_age)!=std::min(old.age,old.curve.planned_age));
 }
@@ -130,17 +130,17 @@ std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t
   runtime::validate_extension(next);if(!growth_character(d,t))throw std::runtime_error("请选择角色本体或其骨骼");
   const auto &old=snapshot.values.at(t);
   const auto scope=runtime::growth_edit_scope(old.extension,next);
-  if(scope!=runtime::GrowthEditScope::whole_body&&apply_shape&&!next.growth_disabled&&scale_step==0){
-    // 腰或胸首次编辑也叠加在当前角色上，保留导入形体、骨骼缩放与其他部位的旧参数。
+  if(!scope.whole_body()&&apply_shape&&!next.growth_disabled&&scale_step==0){
+    // 局部偏移首次编辑也叠加在当前角色上，保留导入形体、骨骼缩放与其他部位的旧参数。
     auto value=old;value.extension=next;auto missing=runtime::apply_growth(d.catalog.targets.at(t),value,scope);
     runtime::FormulaRuntime formula(d.formulas.graphs.at(t));root_scale(formula,d,snapshot,t,value,true);
     snapshot.values[t]=std::move(value);return missing;
   }
   next.baby_scale_isolated=old.extension.baby_scale_isolated||next.baby_scale_isolated;
-  next.male_scale_isolated=old.extension.male_scale_isolated||next.male_scale_isolated||(!next.growth_disabled&&!next.fixed_shape_age&&next.curve.enabled&&runtime::growth_male(d.catalog.targets.at(t)));
   const bool curve_scale_changed=next.curve.enabled&&!runtime::same_growth_scale(next.curve,old.extension.curve);
   const bool update_morphs=updates_growth_morphs(old.extension,next,apply_shape);
   const bool active_edit=update_morphs||curve_scale_changed||scale_step!=0||next.age!=old.extension.age;
+  next.male_scale_isolated=old.extension.male_scale_isolated||next.male_scale_isolated||(active_edit&&!next.growth_disabled&&!next.fixed_shape_age&&next.curve.enabled&&runtime::growth_male(d.catalog.targets.at(t)));
   if(next.growth_disabled){
     if(active_edit)throw std::runtime_error("当前角色已禁用生长功能");
     snapshot.values[t].extension=std::move(next);return {};
@@ -149,6 +149,8 @@ std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t
   // 关闭曲线或编辑未启用的曲线只保存参数，避免把现有 Scale 再做一遍浮点换算。
   if(!active_edit&&next.male_scale_isolated==old.extension.male_scale_isolated){snapshot.values[t].extension=std::move(next);return missing;}
   if(update_morphs)missing=runtime::apply_growth(d.catalog.targets.at(t),value);
+  else if(next.fixed_shape_age&&next.baby_enabled&&next.age!=old.extension.age)
+    runtime::refresh_baby_decay(d.catalog.targets.at(t),value,runtime::growth_baby_weight(old.extension));
   runtime::FormulaRuntime formula(d.formulas.graphs.at(t));
   const double base_before=root_scale(formula,d,snapshot,t,old),base_after=root_scale(formula,d,snapshot,t,value,true);
   const double before=runtime::decimal_derived_double(base_before*old.transform.general_scale*100);
@@ -162,6 +164,20 @@ std::vector<std::string> edit_growth(const Document &d,Snapshot &snapshot,size_t
     value.transform.translation_cm.y=float((origin_y+old.transform.translation_cm.y)*after/before-origin_y);
   }
   runtime::validate_transform(value.transform);snapshot.values[t]=std::move(value);return missing;
+}
+bool migrate_baby_decay(const Document &d,Snapshot &snapshot,size_t t){
+  auto &saved=snapshot.values.at(t);
+  auto legacy=saved.extension;
+  // 旧版用形体年龄计算 Baby。只修正旧公式留下的输入，手工修改过的控制器保持原值。
+  legacy.age=legacy.shape_age();
+  auto value=saved;
+  if(!runtime::refresh_baby_decay(d.catalog.targets.at(t),value,runtime::growth_baby_weight(legacy)))return false;
+  runtime::FormulaRuntime formula(d.formulas.graphs.at(t));
+  const double before=root_scale(formula,d,snapshot,t,saved),after=root_scale(formula,d,snapshot,t,value,true);
+  if(before!=after)value.transform.general_scale*=before/after;
+  runtime::validate_transform(value.transform);
+  saved=std::move(value);
+  return true;
 }
 void multiply_growth_scale(const Document &d,Snapshot &snapshot,size_t t,bool divide){
   if(!growth_character(d,t))throw std::runtime_error("请选择角色本体或其骨骼");
@@ -212,7 +228,8 @@ GlobalAgeEditResult edit_global_age(const Document &d,Snapshot &snapshot,double 
       throw std::runtime_error((target.label.empty()?target.id:target.label)+"："+e.what());
     }
   }
-  if(!result.edited.empty())snapshot=std::move(candidate);
+  // 保持 snapshot.values 和 poses 原地存储有效，避免参数面板已绑定的只读引用悬空。
+  for(const size_t t:result.edited)snapshot.values[t]=std::move(candidate.values[t]);
   return result;
 }
 runtime::WeightResult measure_object(const Document &d,const Snapshot &s,size_t t,std::optional<ir::Transform> world,bool inspect){MeasurementContext c;return c.measure(d,s,t,world,{},inspect);}

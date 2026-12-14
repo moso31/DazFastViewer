@@ -759,7 +759,7 @@ class Editor final:public EditorWindow {
     if(loading_||!document_)return;
     auto edit=history_edit(QStringLiteral("应用表面材质预设"));
     try{const auto asset=daz::content_asset(file,roots_);auto preset=daz::load(asset,{roots_,false});auto next=std::make_shared<Document>(*document_);auto snapshot=snapshot_;
-      apply_surface_materials(*next,snapshot,preset,surfaces);next->generation=++generation_;next->loaded.scene.lights=snapshot.lights;document_=std::move(next);snapshot_=std::move(snapshot);snapshot_.generation=document_->generation;++snapshot_.revision;
+      apply_surface_materials(*next,snapshot,preset,surfaces);next->generation=++generation_;next->loaded.scene.lights=snapshot.lights;parameters_->bind(nullptr,nullptr);document_=std::move(next);snapshot_=std::move(snapshot);snapshot_.generation=document_->generation;++snapshot_.revision;
       select(selected_,selected_joint_,selected_light_);renderer_->set_document(document_,submitted_snapshot(),false);if(!self_test_)browser_->record_use(QString::fromStdWString(file.wstring()),content_category(*daz::document_view(asset)));
     }catch(const std::exception &e){QMessageBox::warning(this,QStringLiteral("材质预设应用失败"),text(e.what()));}
   }
@@ -767,7 +767,7 @@ class Editor final:public EditorWindow {
     auto edit=history_edit(QStringLiteral("应用材质预设"));
     if(loading_||selected_<0||!document_) throw std::runtime_error("请先选中材质预设的目标对象");
     auto preset=daz::load(file,{roots_,false});auto next=std::make_shared<Document>(*document_);next->generation=++generation_;
-    auto snapshot=snapshot_;apply_materials(*next,size_t(selected_),preset,&snapshot);snapshot_=std::move(snapshot);
+    auto snapshot=snapshot_;apply_materials(*next,size_t(selected_),preset,&snapshot);parameters_->bind(nullptr,nullptr);snapshot_=std::move(snapshot);
     next->loaded.scene.lights=snapshot_.lights;document_=next;snapshot_.generation=next->generation;++snapshot_.revision;select(selected_,selected_joint_);renderer_->set_document(document_,submitted_snapshot(),false);
     if(!self_test_) browser_->record_use(QString::fromStdWString(file.wstring()),content_category(*daz::document_view(file)));
   }
@@ -1269,7 +1269,7 @@ class Editor final:public EditorWindow {
     if(powerpose_test_&&!edit_resume_test_) {report["scope"]="powerpose-qt-proxy-commit-cancel-native-limits-pins";report["checks"]=pp_checks_;}
     if(gizmo_test_) {report["scope"]="gizmo-local-world-proxy-commit-cancel-restore";report["checks"]=gz_checks_;}
     if(group_test_) {report["scope"]="group-transform-properties-gizmo-save-undo";report["checks"]=gt_checks_;}
-    if(extension_test_){report["scope"]=extension_module_target_.empty()?"native-growth-weight-and-dufex":"weight-module-assignment";report["checks"]=extension_checks_;}
+    if(extension_test_){report["scope"]=global_age_test_?"global-age":extension_module_target_.empty()?"native-growth-weight-and-dufex":"weight-module-assignment";report["checks"]=extension_checks_;}
     if(dufex_test_)report["scope"]="dufex-v2-save-thumbnail-camera-reopen-native-independence";
     if(empty_test_)report["scope"]="empty-startup-refresh";
     if(city_test_){report["scope"]="city-generation-lod-materials-history-reopen";report["checks"]=city_checks_;report["city_stage"]=city_test_stage_;}
@@ -2314,7 +2314,7 @@ public:
     materials_->paste_requested=[this](const auto &copy,const auto &surfaces){
       if(loading_||!document_||surfaces.empty())return;auto edit=history_edit(QStringLiteral("粘贴材质"));
       try{const auto selection=materials_->selection_ids();auto next=std::make_shared<Document>(*document_);auto snapshot=snapshot_;const auto warnings=paste_material(*next,snapshot,copy,surfaces);
-        next->generation=++generation_;next->loaded.scene.lights=snapshot.lights;document_=std::move(next);snapshot_=std::move(snapshot);snapshot_.generation=document_->generation;++snapshot_.revision;
+        next->generation=++generation_;next->loaded.scene.lights=snapshot.lights;parameters_->bind(nullptr,nullptr);document_=std::move(next);snapshot_=std::move(snapshot);snapshot_.generation=document_->generation;++snapshot_.revision;
         select(selected_,selected_joint_,selected_light_);materials_->restore_selection(selection);renderer_->set_document(document_,submitted_snapshot(),false);
         if(!warnings.empty()){QStringList messages;for(const auto &warning:warnings)messages.push_back(text(warning));QMessageBox::information(this,QStringLiteral("材质已粘贴"),messages.join("\n"));}
       }catch(const std::exception &e){QMessageBox::warning(this,QStringLiteral("材质粘贴失败"),text(e.what()));}
@@ -2323,7 +2323,7 @@ public:
       if(loading_||!document_||surfaces.empty())return;auto edit=history_edit(reset?QStringLiteral("还原 UV Set"):QStringLiteral("切换 UV Set"));
       try{const auto selection=materials_->selection_ids();auto next=std::make_shared<Document>(*document_);
         if(!(reset?reset_material_uv(*next,surfaces):change_material_uv(*next,uv,surfaces)))return;
-        next->generation=++generation_;next->loaded.scene.lights=snapshot_.lights;document_=std::move(next);snapshot_.generation=document_->generation;++snapshot_.revision;
+        next->generation=++generation_;next->loaded.scene.lights=snapshot_.lights;parameters_->bind(nullptr,nullptr);document_=std::move(next);snapshot_.generation=document_->generation;++snapshot_.revision;
         select(selected_,selected_joint_,selected_light_);materials_->restore_selection(selection);renderer_->set_document(document_,submitted_snapshot(),false);
         statusBar()->showMessage(reset?QStringLiteral("已还原所选表面的 UV Set"):QStringLiteral("已切换 UV Set：")+text(uv.label),5000);
       }catch(const std::exception &e){QMessageBox::warning(this,QStringLiteral("UV Set 切换失败"),text(e.what()));}
@@ -2497,6 +2497,7 @@ public:
   void subdivision_stress_test() {subdivision_stress_test_=true;self_test_=true;}
   void extension_test(){extension_test_=true;self_test_=true;}
   void weight_module_test(std::string target){extension_module_target_=std::move(target);extension_test();}
+  void global_age_test(std::string target){global_age_test_=true;weight_module_test(std::move(target));}
   void dufex_test(){dufex_test_=true;self_test_=true;}
   void feedback_test(){feedback_test_=true;self_test_=true;}
   void city_test(){city_test_=self_test_=true;}
@@ -2707,6 +2708,7 @@ int main(int argc,char **argv) {
   parser.addOption({"empty-test",QStringLiteral("验证默认空场景及移动缩放后的视口刷新")});
   parser.addOption({"extension-test",QStringLiteral("副屏验证生长、重量、密度、折叠与 DUFEX 保存重开")});
   parser.addOption({"weight-module-test",QStringLiteral("验证指定节点的角色生长／道具密度模块分配"),"label"});
+  parser.addOption({"global-age-test",QStringLiteral("保持指定角色的形体参数行可见，反复验证全局调龄"),"label"});
   parser.addOption({"dufex-test",QStringLiteral("副屏验证 DUFEX v2、缩略图、观察相机及原 DUF 独立打开")});
   parser.addOption({"pose-test-level",QStringLiteral("FK / IK 验证时使用的宿主细分等级"),"level","-1"});
   parser.addOption({"formula-test",QStringLiteral("验证指定 Morph 滑块、ERC 与恢复后退出")});
@@ -2749,7 +2751,7 @@ int main(int argc,char **argv) {
     auto project=ProjectSettings::load(project_file);
     project.content_roots=ProjectSettings::normalize(parser.values("content-root")+project.content_roots);
     if(parser.isSet("liquid-acceptance")){std::vector<std::filesystem::path> roots;for(const auto &r:project.content_roots)roots.push_back(file_path(r));return dfv::liquid::bench::render_batch(output,file_path(parser.value("liquid-acceptance")),roots);}
-    Editor editor(output,std::move(project),parser.isSet("self-test")||parser.isSet("liquid-ui-test")||parser.isSet("extension-test")||parser.isSet("weight-module-test")||parser.isSet("cloud-test")||parser.isSet("water-test")||parser.isSet("water-scene-test")||parser.isSet("city-test")||parser.isSet("ragdoll-ui-test")||parser.isSet("hd-nipple-physics-test")||parser.isSet("physics-ui-test")||parser.isSet("render-profile")||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||parser.isSet("rebuild-test")||parser.isSet("wear-test")||parser.isSet("reload-test")||parser.isSet("lifecycle-test")||parser.isSet("scene-reopen-test")||parser.isSet("lazy-test")||parser.isSet("interaction-test"),parser.isSet("reload-test")?file_path(parser.value("reload-test")):std::filesystem::path{},
+    Editor editor(output,std::move(project),parser.isSet("self-test")||parser.isSet("liquid-ui-test")||parser.isSet("extension-test")||parser.isSet("weight-module-test")||parser.isSet("global-age-test")||parser.isSet("cloud-test")||parser.isSet("water-test")||parser.isSet("water-scene-test")||parser.isSet("city-test")||parser.isSet("ragdoll-ui-test")||parser.isSet("hd-nipple-physics-test")||parser.isSet("physics-ui-test")||parser.isSet("render-profile")||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||parser.isSet("rebuild-test")||parser.isSet("wear-test")||parser.isSet("reload-test")||parser.isSet("lifecycle-test")||parser.isSet("scene-reopen-test")||parser.isSet("lazy-test")||parser.isSet("interaction-test"),parser.isSet("reload-test")?file_path(parser.value("reload-test")):std::filesystem::path{},
       parser.isSet("pose-test")?file_path(parser.value("pose-test")):parser.isSet("pose")?file_path(parser.value("pose")):std::filesystem::path{},parser.isSet("pose-test"),parser.isSet("formula-test"),sampling);
     editor.test_parameters(parser.values("test-parameter"));
     if(parser.isSet("history-test"))editor.history_test();
@@ -2772,6 +2774,7 @@ int main(int argc,char **argv) {
     if(parser.isSet("collective-ground-test")) editor.collective_ground_test(parser.value("collective-ground-test").toStdString());
     if(parser.isSet("extension-test")) editor.extension_test();
     if(parser.isSet("weight-module-test")) editor.weight_module_test(parser.value("weight-module-test").toStdString());
+    if(parser.isSet("global-age-test")) editor.global_age_test(parser.value("global-age-test").toStdString());
     if(parser.isSet("dufex-test")) editor.dufex_test();
     if(parser.isSet("feedback-test")) editor.feedback_test();
     if(parser.isSet("physics-ui-test"))editor.physics_ui_test();

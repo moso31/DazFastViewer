@@ -315,7 +315,14 @@ void CyclesAdapter::environment(const ir::RenderOptions &options) {
   if(night){auto *sum=graph->create_node<AddClosureNode>();graph->connect(surface,sum->input("Closure1"));graph->connect(night_background(scene_,*graph,n),sum->input("Closure2"));surface=sum->output("Closure");}
   if(!n.id.empty()&&!ir::number(n,"Draw Dome",0)) {
     auto *back=graph->create_node<BackgroundNode>();back->set_color(make_float3(options.backdrop[0],options.backdrop[1],options.backdrop[2]));back->set_strength(1);
-    auto *path=graph->create_node<LightPathNode>();auto *mix=graph->create_node<MixClosureNode>();graph->connect(surface,mix->input("Closure1"));graph->connect(back->output("Background"),mix->input("Closure2"));graph->connect(path->output("Is Camera Ray"),mix->input("Fac"));surface=mix->output("Closure");
+    auto *path=graph->create_node<LightPathNode>();BackgroundGraph nodes{*graph};
+    // Cycles 在环境发光求值时把 Ray Depth 多计一跳。只穿过折射界面的相机路径仍看到场景背景色。
+    auto *transmitted_depth=nodes.math(NODE_MATH_ADD,path->output("Transmission Depth"),nullptr,0,1);
+    auto *only_transmission=nodes.math(NODE_MATH_COMPARE,path->output("Ray Depth"),transmitted_depth);
+    auto *glass=nodes.math(NODE_MATH_MULTIPLY,path->output("Is Transmission Ray"),path->output("Is Glossy Ray"));
+    auto *through_glass=nodes.math(NODE_MATH_MULTIPLY,glass,only_transmission);
+    auto *visible_background=nodes.math(NODE_MATH_MAXIMUM,path->output("Is Camera Ray"),through_glass);
+    auto *mix=graph->create_node<MixClosureNode>();graph->connect(surface,mix->input("Closure1"));graph->connect(back->output("Background"),mix->input("Closure2"));graph->connect(visible_background,mix->input("Fac"));surface=mix->output("Closure");
   }
   graph->connect(surface,graph->output()->input("Surface"));scene_.default_background->set_graph(std::move(graph));scene_.default_background->tag_update(&scene_);
   // 背景着色器负责求值，背景灯负责按 HDRI 亮度分布采样；缺少后者会遗漏直接环境采样。

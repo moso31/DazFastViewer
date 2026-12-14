@@ -14,9 +14,9 @@ enum class ExtensionKind {none,growth,density};
 struct ObjectExtension {
   ExtensionKind kind=ExtensionKind::none;
   bool growth_disabled=false;
-  double age=3,age_step=1,sensitivity=5,strength=.5,density=1000;
-  // strength 同时驱动原体格和胖瘦配方。腰和胸在这套底形上分别做局部偏移。
-  double waist_offset=0,fullness_offset=0;
+  double age=3,age_step=1,sensitivity=5,strength=.5,fatness=.5,density=1000;
+  // 体格和胖瘦分别取值，腰、胸和肩的局部偏移叠加在这套底形上。
+  double waist_offset=0,fullness_offset=0,shoulder_offset=0;
   // 勾选“不变更体型”时记录当前年龄，供手动体格编辑和局部骨骼比例使用。
   std::optional<double> fixed_shape_age;
   double scale_multiplier=1;
@@ -34,7 +34,8 @@ struct ObjectExtension {
     return curve.enabled?std::min(reference,curve.planned_age):reference;
   }
   bool same_body_controls(const ObjectExtension &other) const {
-    return strength==other.strength&&waist_offset==other.waist_offset&&fullness_offset==other.fullness_offset;
+    return strength==other.strength&&fatness==other.fatness&&waist_offset==other.waist_offset&&
+      fullness_offset==other.fullness_offset&&shoulder_offset==other.shoulder_offset;
   }
   bool operator==(const ObjectExtension &) const = default;
 };
@@ -57,14 +58,19 @@ std::optional<GenitaliaJoints> growth_genitalia_joints(const Target &host,const 
 std::optional<std::array<float,9>> growth_genitalia_scales(const ObjectExtension &host,bool graft_enabled);
 std::vector<GrowthValue> growth_values(const Target &target,double age,double strength,double fatness);
 struct Properties;
-enum class GrowthEditScope {whole_body,waist,chest,both_offsets};
+struct GrowthEditScope {
+  bool waist=false,chest=false,shoulder=false;
+  bool whole_body() const {return !waist&&!chest&&!shoulder;}
+};
 GrowthEditScope growth_edit_scope(const ObjectExtension &before,const ObjectExtension &after);
-std::vector<GrowthValue> growth_body_offsets(const Target &target,const Properties &values,GrowthEditScope scope=GrowthEditScope::whole_body);
+std::vector<GrowthValue> growth_body_offsets(const Target &target,const Properties &values,GrowthEditScope scope={});
 struct FormulaGraph;
 class FormulaRuntime;
 std::vector<uint32_t> growth_baby_scale_formulas(const Target &target,const FormulaGraph &graph);
 std::vector<uint32_t> growth_male_scale_formulas(const Target &target,const FormulaGraph &graph);
 void configure_growth_formulas(FormulaRuntime &runtime,const std::vector<uint32_t> &formulas,const ObjectExtension &value,const std::vector<uint32_t> &male_formulas={});
 // 只写入本次编辑接管的通道，返回未提供或不可求值的参数名。
-std::vector<std::string> apply_growth(const Target &target,Properties &values,GrowthEditScope scope=GrowthEditScope::whole_body);
+std::vector<std::string> apply_growth(const Target &target,Properties &values,GrowthEditScope scope={});
+// 固定体型调龄和旧存档修正仅更新仍由衰减公式控制的输入。
+bool refresh_baby_decay(const Target &target,Properties &values,double previous_weight);
 }

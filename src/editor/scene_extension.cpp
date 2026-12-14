@@ -38,15 +38,21 @@ J extension(const runtime::ObjectExtension &v){
     {"shape",{{"reference_template",c.shape.reference_template},{"points",points}}}};
   J result={{"kind",int(v.kind)},{"growth_disabled",v.growth_disabled},{"age",v.age},{"age_step",v.age_step},{"sensitivity",v.sensitivity},{"strength",v.strength},{"density",v.density},{"scale_multiplier",v.scale_multiplier},{"scale_round",v.scale_round},{"scale_round_exponent",v.scale_round_exponent},{"baby_enabled",v.baby_enabled},{"baby_begin",v.baby_begin},{"baby_end",v.baby_end},{"baby_strength",v.baby_strength},{"baby_blend",v.baby_blend},{"baby_scale_isolated",v.baby_scale_isolated},{"male_scale_isolated",v.male_scale_isolated},{"growth_curve",curve}};
   if(v.fixed_shape_age)result["fixed_shape_age"]=*v.fixed_shape_age;
+  if(v.baby_enabled)result["baby_age_version"]=1;
+  result["fatness"]=v.fatness;
   result["waist_offset"]=v.waist_offset;
   result["fullness_offset"]=v.fullness_offset;
+  result["shoulder_offset"]=v.shoulder_offset;
   return result;
 }
 runtime::ObjectExtension read_extension(const J &j){
   runtime::ObjectExtension v;v.kind=runtime::ExtensionKind(j.at("kind").get<int>());v.growth_disabled=j.value("growth_disabled",false);v.age=j.at("age");v.age_step=j.at("age_step");v.sensitivity=j.at("sensitivity");v.strength=j.at("strength");v.density=j.at("density");v.scale_multiplier=j.value("scale_multiplier",1.0);v.scale_round=j.value("scale_round",false);v.scale_round_exponent=j.value("scale_round_exponent",1);v.baby_enabled=j.value("baby_enabled",v.baby_enabled);v.baby_begin=j.value("baby_begin",v.baby_begin);v.baby_end=j.value("baby_end",v.baby_end);v.baby_strength=j.value("baby_strength",v.baby_strength);v.baby_blend=j.value("baby_blend",true);v.baby_scale_isolated=j.value("baby_scale_isolated",false);
+  // 三项试用版保存了局部偏移，肥胖当时直接取整体体型。更早的文件缺省肥胖为 0.5。
+  v.fatness=j.value("fatness",j.contains("waist_offset")||j.contains("fullness_offset")?v.strength:.5);
   // 旧版腰宽和丰满以 0.5 为中档。读取只转换控件数值，保留已保存的形体。
   v.waist_offset=j.contains("waist_offset")?j.at("waist_offset").get<double>():j.value("waist_width",.5)-.5;
   v.fullness_offset=j.contains("fullness_offset")?j.at("fullness_offset").get<double>():j.value("fullness",.5)-.5;
+  v.shoulder_offset=j.value("shoulder_offset",0.);
   if(j.contains("fixed_shape_age"))v.fixed_shape_age=j.at("fixed_shape_age").get<double>();
   v.male_scale_isolated=j.value("male_scale_isolated",false);
   if(j.contains("growth_curve")){const auto &saved=j.at("growth_curve");auto &c=v.curve;
@@ -171,7 +177,7 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
 }
 void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibility){
   J migrated=J::array();
-  std::vector<size_t> restore_growth;
+  std::vector<size_t> restore_growth,restore_baby_decay;
   cloud::Clouds clouds;for(const auto &value:j.value("clouds",J::array())){auto v=cloud::from_json(value);const auto *base=cloud::find(d.clouds,v->id);if(!base||cloud::find(clouds,v->id)||v->config.x!=base->config.x||v->config.y!=base->config.y||v->config.height!=base->config.height||v->config.thickness!=base->config.thickness)throw std::runtime_error("体积云快照引用无效");clouds.push_back(std::move(v));}
   water::Waters waters;for(const auto &value:j.value("waters",J::array())){auto w=water::from_json(value);const auto *base=water::find(d.waters,w->id);if(!base||water::find(waters,w->id)||w->config.x!=base->config.x||w->config.y!=base->config.y||w->config.level!=base->config.level)throw std::runtime_error("水体参数快照引用无效");waters.push_back(std::move(w));}
   auto next=s;
@@ -255,6 +261,9 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
       if(v.extension.baby_enabled||skipped_baby)migrated.push_back({{"code","g8m_baby_unavailable"},{"target",id},{"id",id},{"message","缺少男性 Baby 移植所需的资产，已恢复常规生长形态"}});
       v.extension.baby_enabled=false;
       if(blended)restore_growth.push_back(t);
+    }else if(v.extension.kind==runtime::ExtensionKind::growth&&v.extension.baby_enabled&&v.extension.baby_scale_isolated&&
+             v.extension.age!=v.extension.shape_age()&&!o.at("extension").contains("baby_age_version")){
+      restore_baby_decay.push_back(t);
     }
     runtime::sync_aliases(target,v);
   }
@@ -262,6 +271,10 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
     for(const auto &[bone,p]:poses.items()){auto b=std::find_if(it->joints.begin(),it->joints.end(),[&](const auto &v){return v.id==bone;});if(b==it->joints.end())throw std::runtime_error("DUFEX 骨骼不存在："+bone);auto &v=out.at(size_t(b-it->joints.begin()));read_transform(v,p);v.center_offset_cm=vector(p.at("center_offset_cm"));v.end_offset_cm=vector(p.at("end_offset_cm"));v.orientation_offset_degrees=vector(p.at("orientation_offset_degrees"));}runtime::validate_pose(*it,out);
   }
   // 骨骼输入全部恢复后再补偿配方的根缩放，与正常生长编辑使用相同的实际 Scale。
+  for(auto t:restore_baby_decay)if(migrate_baby_decay(d,next,t)){
+    const auto &id=d.catalog.targets.at(t).id;
+    migrated.push_back({{"code","baby_decay_age"},{"id",id},{"target",id},{"message","已按当前年龄修正旧版婴儿期衰减"}});
+  }
   for(auto t:restore_growth){const bool disabled=next.values[t].extension.growth_disabled;next.values[t].extension.growth_disabled=false;edit_growth(d,next,t,next.values[t].extension);next.values[t].extension.growth_disabled=disabled;}
   next.options=ir::options_from_json(j.at("options"));next.subdivision_levels=j.at("subdivision").get<std::map<std::string,int>>();for(const auto &[id,l]:next.subdivision_levels)if(l<0||l>6)throw std::runtime_error("DUFEX 细分等级无效");
   next.lights.clear();std::set<std::string> ids;for(const auto &l:j.at("lights")){ir::AreaLight v;v.id=l.at("id");if(!ids.insert(v.id).second)throw std::runtime_error("DUFEX 灯光身份重复");v.transform.value=l.at("transform").get<std::array<float,12>>();for(auto x:v.transform.value)if(!std::isfinite(x))throw std::runtime_error("DUFEX 灯光变换无效");v.power=vector(l.at("power"));v.width=l.at("width");v.height=l.at("height");v.angle=l.at("angle");const int kind=l.at("kind");if(kind<0||kind>3||!std::isfinite(v.width)||v.width<=0||!std::isfinite(v.height)||v.height<=0||!std::isfinite(v.angle))throw std::runtime_error("DUFEX 灯光参数无效");v.kind=ir::LightKind(kind);next.lights.push_back(v);}

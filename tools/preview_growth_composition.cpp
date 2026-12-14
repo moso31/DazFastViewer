@@ -35,15 +35,13 @@ static auto find_control(const runtime::Target &target,const std::string &label)
   return found;
 }
 static std::vector<std::string> apply_composition(const runtime::Target &target,runtime::Properties &value,double fat,bool legacy) {
-  auto result=value;auto missing=runtime::apply_growth(target,result);
-  // 此对照工具仍允许单独设置旧版肥胖轴。
-  if(legacy||fat!=result.extension.strength){
+  auto result=value;result.extension.fatness=fat;auto missing=runtime::apply_growth(target,result);
+  if(legacy){
     const auto baby=find_control(target,"Genesis 8 Baby");
     const bool has_baby=baby!=target.morphs.end()&&baby->evaluable&&baby->unsupported.empty()&&!baby->locked;
     const double mix=has_baby&&result.extension.baby_blend?1-runtime::growth_baby_weight(result.extension):1;
     const double age=result.extension.curve.enabled?std::min(result.extension.age,result.extension.curve.planned_age):result.extension.age;
-    const auto recipe=legacy?runtime::growth_values(age,result.extension.strength):runtime::growth_values(target,age,result.extension.strength,fat);
-    for(const auto &v:recipe){
+    for(const auto &v:runtime::growth_values(age,result.extension.strength)){
       const auto m=find_control(target,v.label);if(m==target.morphs.end()||!m->evaluable||!m->unsupported.empty()||m->locked)continue;
       double x=v.value*mix;if(m->clamped)x=std::clamp(x,double(m->minimum),double(m->maximum));
       const auto index=size_t(m-target.morphs.begin());

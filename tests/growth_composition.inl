@@ -30,22 +30,33 @@ static void regional_body_controls(){
     for(size_t i=0;i<figure.morphs.size();++i)if(i!=chest)require(figure.morphs[i]==original.morphs[i],"首次胸部偏移触发了全身体型重算");
     local.waist_offset=.25;editor::edit_growth(d,imported,0,local);
     near(figure.morphs[waist],-.25,1e-6,"局部调胸以后腰宽偏移底值错误");
+    const auto before_shoulders=figure.morphs;
+    for(double shift:{-.25,.25,-2.,2.}){
+      local.shoulder_offset=shift;
+      require(editor::edit_growth(d,imported,0,local).empty(),"原生肩宽通道未生效");
+      near(figure.morphs[shoulder],std::clamp(double(original.morphs[shoulder])+shift,-1.,1.),1e-6,"肩宽偏移的方向、底值或限位错误");
+      for(size_t i=0;i<figure.morphs.size();++i)if(i!=shoulder)require(figure.morphs[i]==before_shoulders[i],"肩宽偏移改写了其他通道");
+      require(figure.transform==original.transform,"肩宽偏移改变了角色整体变换");
+    }
     editor::edit_growth(d,imported,0,original.extension);
-    require(figure==original,"两个偏移归零后丢失旧场景底形、缩放或手工输入");
+    require(figure==original,"三个偏移归零后丢失旧场景底形、缩放或手工输入");
   }
   auto body=p.extension;body.age=18;
   auto edit=[&](){require(editor::edit_growth(d,s,0,body).empty(),"完整资产未能应用体型");};
-  for(double overall:{0.,.5,1.,1.5,2.}){
-    body.strength=overall;edit();
-    for(const auto &v:growth_values(target,18,overall,overall))
-      near(p.morphs[index.at(v.label)],v.value,1e-6,"零偏移未同时还原旧体格和肥胖");
+  for(double overall:{0.,.5,.75,1.,1.5,2.})for(double fatness:{0.,.25,.5,1.,1.25}){
+    body.strength=overall;body.fatness=fatness;edit();
+    for(const auto &v:growth_values(target,18,overall,fatness))
+      near(p.morphs[index.at(v.label)],v.value,1e-6,"零偏移未还原旧体格和肥胖的独立组合");
     require(p.growth_morph_inputs.empty()&&p.morphs[waist]==.15f&&p.morphs[shoulder]==.2f,"零偏移覆盖了角色自身的腰肩形状");
   }
-  body.strength=.25;body.waist_offset=.5;edit();
+  body.strength=.25;body.fatness=.25;body.waist_offset=.5;edit();
   near(p.morphs[waist],-.65,1e-6,"低体型不能独立配宽腰");
   const auto wide_waist=p.morphs[waist];body.strength=1;edit();
-  near(p.morphs[index.at("Weight")],.5,1e-6,"提高总控后未同步增加肥胖");
+  near(p.morphs[index.at("Weight")],-.25,1e-6,"只改变整体体型时串改了肥胖");
   require(p.morphs[waist]==wide_waist&&p.morphs[shoulder]==.2f,"整体体型改写了局部偏移");
+  const auto width=p.morphs[index.at("GHD Width")];body.fatness=.75;edit();
+  near(p.morphs[index.at("Weight")],.25,1e-6,"独立肥胖未改变全身胖瘦");
+  require(p.morphs[index.at("GHD Width")]==width&&p.morphs[waist]==wide_waist,"只调肥胖时身架或腰宽偏移被改写");
   body.waist_offset=-.5;edit();near(p.morphs[waist],.95,1e-6,"高体型不能独立收腰");
   const auto before_chest=p.morphs;const auto breasts=index.at("Breasts Size");
   body.fullness_offset=.5;edit();
@@ -65,18 +76,33 @@ static void regional_body_controls(){
   body.waist_offset=.25;edit();set_parameter(target,p,waist,p.morphs[waist]-.1f);
   body.waist_offset=0;edit();near(p.morphs[waist],.05,1e-6,"腰宽归零覆盖了手动修正");
   auto legacy=disk;auto &object=legacy["objects"][target.id];auto &ext=object["extension"];
-  ext.erase("waist_offset");ext.erase("fullness_offset");ext["fatness"]=.25;ext["waist_width"]=.75;ext["fullness"]=1.;
+  ext.erase("waist_offset");ext.erase("fullness_offset");ext.erase("shoulder_offset");ext["fatness"]=.25;ext["waist_width"]=.75;ext["fullness"]=1.;
   object["morphs"]["Shoulders Width"]=.8f;object["growth_morph_inputs"]["Shoulders Width"]={.2f,.8f};
   object["morphs"]["Glutes Upper Depth"]=.9f;object["growth_morph_inputs"]["Glutes Upper Depth"]={.05f,.9f};
   auto migrated=editor::initial_snapshot(d);editor::apply_snapshot_json(d,migrated,legacy);
   auto &old=migrated.values[0];
-  require(old.extension.strength==expected.extension.strength&&old.extension.waist_offset==.25&&old.extension.fullness_offset==.5&&old.morphs[shoulder]==.8f&&old.morphs[index.at("Glutes Upper Depth")]==.9f,"四参数存档换算或原形恢复错误");
-  editor::edit_growth(d,migrated,0,old.extension);
+  require(old.extension.strength==expected.extension.strength&&old.extension.fatness==.25&&old.extension.waist_offset==.25&&old.extension.fullness_offset==.5&&old.morphs[shoulder]==.8f&&old.morphs[index.at("Glutes Upper Depth")]==.9f,"四参数存档换算或原形恢复错误");
+  require(old.extension.shoulder_offset==0,"旧存档载入时肩宽偏移不为零");
+  auto shoulder_edit=old.extension;shoulder_edit.shoulder_offset=-.25;editor::edit_growth(d,migrated,0,shoulder_edit);
+  near(old.morphs[shoulder],.55,1e-6,"肩宽偏移首次编辑跳过了旧存档中显示的肩形");
+  auto with_shoulder=editor::initial_snapshot(d);editor::apply_snapshot_json(d,with_shoulder,editor::snapshot_json(d,migrated));
+  require(with_shoulder.values==migrated.values,"旧肩形与新偏移叠加后保存重开丢失底形");
+  shoulder_edit.shoulder_offset=0;editor::edit_growth(d,with_shoulder,0,shoulder_edit);
+  require(with_shoulder.values[0].morphs[shoulder]==.8f,"重开后清除肩宽偏移未恢复旧肩形");
+  shoulder_edit.strength+=.125;shoulder_edit.shoulder_offset=-.25;editor::edit_growth(d,migrated,0,shoulder_edit);
+  near(old.morphs[shoulder],-.05,1e-6,"全身重算后肩宽偏移没有叠加到新底形上");
+  shoulder_edit.shoulder_offset=0;editor::edit_growth(d,migrated,0,shoulder_edit);
   require(old.morphs[shoulder]==.2f&&old.morphs[index.at("Glutes Upper Depth")]==.05f&&!old.growth_morph_inputs.contains("Glutes Upper Depth"),"首次编辑未撤回旧版肩宽和臀深");
   object["morphs"]["Shoulders Width"]=expected.morphs[shoulder];object["morphs"].erase("Glutes Upper Depth");object.erase("growth_morph_inputs");ext.erase("waist_width");ext.erase("fullness");
   auto two_controls=editor::initial_snapshot(d);editor::apply_snapshot_json(d,two_controls,legacy);
-  require(two_controls.values[0].extension.waist_offset==0&&two_controls.values[0].extension.fullness_offset==0&&
+  require(two_controls.values[0].extension.fatness==.25&&two_controls.values[0].extension.waist_offset==0&&two_controls.values[0].extension.fullness_offset==0&&
           two_controls.values[0].morphs==expected.morphs&&two_controls.values[0].growth_morph_inputs.empty(),"旧存档载入时改写角色形体");
+  ext.erase("fatness");editor::apply_snapshot_json(d,two_controls,legacy);
+  require(two_controls.values[0].extension.fatness==.5,"缺少肥胖和偏移的早期文件未取中档");
+  auto linked=disk;linked["objects"][target.id]["extension"].erase("fatness");
+  auto trial=editor::initial_snapshot(d);editor::apply_snapshot_json(d,trial,linked);
+  auto linked_expected=expected;linked_expected.extension.fatness=linked_expected.extension.strength;
+  require(trial.values[0]==linked_expected,"三项试用版未还原当时的肥胖值和已保存的形体");
   const auto before=s;body.fullness_offset=NAN;
   rejects([&]{editor::edit_growth(d,s,0,body);},"无效丰满参数未拒绝");require(s.values==before.values,"无效体型留下部分修改");
 }
@@ -105,15 +131,16 @@ static void growth_composition(){
   rejects([]{growth_values(18,.5,NAN);},"无效肥胖未拒绝");
   rejects([]{growth_values(18,INFINITY,.5);},"无效体格未拒绝");
   auto d=growth_document();auto state=editor::initial_snapshot(d);auto &v=state.values[0];v.extension.kind=ExtensionKind::growth;
-  auto next=v.extension;next.age=18;next.strength=1.25;editor::edit_growth(d,state,0,next);const auto expected=v;
-  for(int i=0;i<30;++i){next.strength=-.25;editor::edit_growth(d,state,0,next);next.strength=1;editor::edit_growth(d,state,0,next);editor::edit_growth(d,state,0,expected.extension);next=expected.extension;}
+  auto next=v.extension;next.age=18;next.strength=.75;next.fatness=1.25;editor::edit_growth(d,state,0,next);const auto expected=v;
+  for(int i=0;i<30;++i){next.fatness=-.25;editor::edit_growth(d,state,0,next);next.strength=1;editor::edit_growth(d,state,0,next);editor::edit_growth(d,state,0,expected.extension);next=expected.extension;}
   require(v.morphs==expected.morphs&&v.extension==expected.extension,"反复体型编辑未恢复形体");
   near(v.transform.general_scale,expected.transform.general_scale,1e-12,"肥胖往返造成缩放漂移");
   const auto before=state;next.strength=NAN;rejects([&]{editor::edit_growth(d,state,0,next);},"非法整体体型未拒绝");require(state.values==before.values,"非法整体体型留下部分修改");
+  next=expected.extension;next.fatness=NAN;rejects([&]{editor::edit_growth(d,state,0,next);},"非法肥胖未拒绝");require(state.values==before.values,"非法肥胖留下部分修改");
   auto index=[&](const char *label){const auto &m=d.catalog.targets[0].morphs;return size_t(std::find_if(m.begin(),m.end(),[&](const auto &x){return x.label==label;})-m.begin());};
   const auto weight=index("Weight"),body=index("Body Size");auto &target=d.catalog.targets[0];
   target.morphs[weight].clamped=true;target.morphs[weight].maximum=.4f;target.morphs[body].locked=true;
-  v.extension.strength=1;const auto original_body=v.morphs[body];const auto missing=apply_growth(target,v);
+  v.extension.fatness=1;const auto original_body=v.morphs[body];const auto missing=apply_growth(target,v);
   near(v.morphs[weight],.4,1e-7,"肥胖写入未遵守资产限位");require(v.morphs[body]==original_body&&missing==std::vector<std::string>{"Body Size"},"锁定通道被改写或未提示");
   target.morphs[weight].clamped=false;target.morphs[body].locked=false;
   Morph baby;baby.id=baby.label="Genesis 8 Baby";baby.evaluable=true;target.morphs.push_back(baby);v.morphs.push_back(0);
@@ -139,9 +166,11 @@ static void real_body_preview(const fs::path &file,const fs::path &samples,const
   state.values[t].extension.age=body.age;
   double max_error=0;size_t checked=0;
   for(const auto &sample:meta.at("cases")){
-    body.strength=sample.at("overall");body.waist_offset=sample.value("waist_offset",0.);body.fullness_offset=sample.value("fullness_offset",0.);
+    body.strength=sample.at("overall");body.fatness=sample.value("fatness",body.strength);body.waist_offset=sample.value("waist_offset",0.);body.fullness_offset=sample.value("fullness_offset",0.);
+    body.shoulder_offset=sample.value("shoulder_offset",0.);
     const auto missing=editor::edit_growth(d,state,t,body);
     if(!missing.empty())throw std::runtime_error("缺少预览通道："+missing.front());
+    body=state.values[t].extension;
     const auto mesh=editor::measure_object(d,state,t,ir::Transform{},true).inspection;
     require(mesh&&mesh->positions.size()==count,"正式测量与预览拓扑不符");
     const auto name=sample.at("mesh").get<std::string>();
@@ -185,19 +214,16 @@ static void real_growth_composition(const fs::path &file,const fs::path &output,
     require(it!=cases.end(),"缺少独立预览的对照档");return it->at("morphs");
   };
   for(const auto &test:cases){
-    if(test.at("legacy").get<bool>()||test.at("fat")!=.5)continue;
+    if(test.at("legacy").get<bool>())continue;
     auto s=original;auto next=s.values[t].extension;next.kind=runtime::ExtensionKind::growth;
-    next.age=test.at("age");next.strength=test.at("frame");
+    next.age=test.at("age");next.strength=test.at("frame");next.fatness=test.at("fat");
     const auto missing=editor::edit_growth(d,s,t,next);require(missing.empty(),"实际场景缺少可用的体型 Morph");
     for(size_t other=0;other<s.values.size();++other)if(other!=t)require(s.values[other]==original.values[other],"体型编辑串改其他对象");
-    const auto &neutral=reference(next.age,.5,.5),&fat=reference(next.age,.5,next.strength);
-    for(const auto &[label,frame]:test.at("morphs").items()){
-      // 旧版分别采样体格和肥胖；每个通道只由其中一轴驱动。
-      require(frame==neutral.at(label)||fat.at(label)==neutral.at(label),"旧版两轴同时改动了一个通道");
+    const auto &neutral=reference(next.age,.5,.5);
+    for(const auto &[label,value]:test.at("morphs").items()){
       // 此报告早于手脚比例修正。低体格的手脚使用同龄中档的实测值。
       const bool neutral_extremity=next.strength<.5&&(label=="Foot Propagating Scale"||label=="Hand Propagating Scale"||label=="Foot Length"||label=="All Toes Length");
-      double expected=neutral.at(label);
-      if(!neutral_extremity)expected=frame==neutral.at(label)?fat.at(label):frame;
+      const double expected=neutral_extremity?neutral.at(label):value;
       int best=-1;size_t control=found->morphs.size();
       for(size_t m=0;m<found->morphs.size();++m){const auto &c=found->morphs[m];if(c.alias_morph>=0||c.label!=label)continue;const int rank=(c.scene_channel?4:0)+(c.owner.empty()||c.owner.find('/')==std::string::npos?2:0);if(rank>best){best=rank;control=m;}}
       require(control<found->morphs.size(),"预览对照通道不存在");near(s.values[t].morphs.at(control),expected,1e-7,("正式版与旧预览的 "+label+" 不同").c_str());
@@ -205,15 +231,15 @@ static void real_growth_composition(const fs::path &file,const fs::path &output,
     deformation.evaluate(s.values,s.poses);
     for(const auto &mesh:scene.meshes)for(auto p:mesh.positions)require(std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z),"体型编辑生成无效顶点");
     for(const auto &poses:deformation.effective_poses())for(const auto &p:poses)require(std::isfinite(p.general_scale)&&p.general_scale>0,"体型编辑生成无效骨骼缩放");
-    results.push_back({{"age",next.age},{"overall",next.strength},{"preview_morphs_equal",true},{"missing",missing}});
-    if(next.age==18&&next.strength==1)saved=s;
+    results.push_back({{"age",next.age},{"overall",next.strength},{"fatness",next.fatness},{"preview_morphs_equal",true},{"missing",missing}});
+    if(next.age==18&&next.strength==.5&&next.fatness==1)saved=s;
   }
-  require(!results.empty()&&saved.values[t].extension.strength==1,"未覆盖成年高体型预览");
+  require(!results.empty()&&saved.values[t].extension.strength==.5&&saved.values[t].extension.fatness==1,"未覆盖成年独立肥胖预览");
   const auto path=output/"test8-fatness.dufex";editor::save_scene_extension(path,d,saved);
   auto reopened=editor::load_scene_extension(path,{"H:/g1","H:/g3","C:/Users/Public/Documents/My DAZ 3D Library"},2);
   require(editor::snapshot_json(*reopened.document,reopened.snapshot)==editor::snapshot_json(d,saved),"正式肥胖场景保存重开不一致");
   auto legacy=editor::snapshot_json(d,saved);for(auto &object:legacy["objects"]){object["extension"].erase("waist_offset");object["extension"].erase("fullness_offset");}auto migrated=original;editor::apply_snapshot_json(d,migrated,legacy);
-  require(migrated.values[t].extension.fullness_offset==0&&migrated.values[t].morphs==saved.values[t].morphs,"旧存档默认偏移错误或加载时改写形体");
+  require(migrated.values[t].extension.fatness==1&&migrated.values[t].extension.fullness_offset==0&&migrated.values[t].morphs==saved.values[t].morphs,"旧存档肥胖或偏移错误，或加载时改写形体");
   std::ofstream(output/"probe.json")<<J{{"source",file.generic_string()},{"cases",results},{"save_reopen",true},{"legacy_preserves_morphs",true}}.dump(2);
   std::cout<<"PASS real composition: "<<results.size()<<" preview comparisons, finite geometry, save/reopen, legacy\n";
 }

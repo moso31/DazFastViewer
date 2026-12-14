@@ -22,7 +22,7 @@ public:
   bool equals(const ccl::ImageLoader &other) const override {const auto *p=dynamic_cast<const NightImageLoader *>(&other);return p&&p->assets_==assets_&&p->channel_==channel_;}
 };
 // 日常调参仅重建小型着色图；ImageManager 按相同 assets/通道复用 GPU 纹理。
-struct NightGraph {
+struct BackgroundGraph {
   ccl::ShaderGraph &g;
   using Out=ccl::ShaderOutput;
   Out *math(ccl::NodeMathType op,Out *x=nullptr,Out *y=nullptr,float a=0,float b=0){auto *n=g.create_node<ccl::MathNode>();n->set_math_type(op);n->set_value1(a);n->set_value2(b);if(x)g.connect(x,n->input("Value1"));if(y)g.connect(y,n->input("Value2"));return n->output("Value");}
@@ -34,7 +34,7 @@ struct NightGraph {
 };
 
 ccl::ShaderOutput *night_background(ccl::Scene &scene,ccl::ShaderGraph &graph,const dfv::ir::OptionNode &n) {
-  using namespace ccl;using namespace dfv;NightGraph g{graph};
+  using namespace ccl;using namespace dfv;BackgroundGraph g{graph};
   const auto astronomy=ir::night_astronomy(n);
   auto value=[&](const char *id,float fallback){return float(ir::number(n,id,fallback));};
   const bool catalog=value("DFV Night Star Distribution",0)==1;

@@ -37,6 +37,25 @@ int main(int argc,char **argv){const auto output=fs::absolute(argc>1?argv[1]:"ar
   auto sheet=source.meshes[0];sheet.id="cutout";sheet.material_slots={"cutout"};sheet.positions={{-5,5,-4},{5,5,-4},{5,5,4},{-5,5,4}};source.meshes.push_back(sheet);
   auto cutout=source.materials[0];cutout.id="cutout";cutout.opacity=0;source.materials.push_back(cutout);
   ir::Instance sheet_instance;sheet_instance.id="cutout";sheet_instance.mesh=4;sheet_instance.materials={4};sheet_instance.visible=false;source.instances.push_back(sheet_instance);
+  const bool glass_check=argc>3&&std::string(argv[3])=="dome-glass";
+  if(glass_check){
+    set("Matte Fog",{0});set("Environment Tint",{.8,.7,.6});source.options.backdrop={.01,.02,.03};
+    for(auto &m:source.materials){m.base_color={.5f,.5f,.5f};m.emission_luminance=0;m.emission_color={};}
+    source.materials[0].metallic=1;source.materials[0].roughness=0;
+    auto &glass=source.materials[4];glass.opacity=glass.transmission=1;glass.ior=1.45f;glass.roughness=0;glass.base_color={1,1,1};
+    auto pane=[&](float y,float left,float right,bool back){
+      auto mesh=sheet;mesh.id="pane-"+std::to_string(source.meshes.size());
+      mesh.positions={{left*y,y,-2},{right*y,y,-2},{right*y,y,2},{left*y,y,2}};
+      if(back)for(auto &tri:mesh.triangles)std::swap(tri.vertices[1],tri.vertices[2]);
+      auto inst=sheet_instance;inst.id=mesh.id;inst.visible=true;inst.mesh=uint32_t(source.meshes.size());
+      source.meshes.push_back(std::move(mesh));source.instances.push_back(std::move(inst));
+    };
+    pane(4,-.12f,.78f,false);pane(4.05f,-.12f,.78f,true);
+    pane(6,.32f,.50f,false);pane(6.05f,.32f,.50f,true);
+    auto thin=glass;thin.id="thin-glass";thin.thin_walled=true;source.materials.push_back(thin);
+    pane(3,-.48f,-.32f,false);source.instances.back().materials={5};
+    for(auto &p:source.meshes.back().positions)p.z=p.z>0?1.35f:.63f;
+  }
   ccl::SessionParams params;params.device=devices.front();params.background=params.headless=true;params.samples=64;params.threads=4;params.use_resolution_divider=false;params.use_auto_tile=false;
   ccl::SceneParams sp;sp.background=true;sp.bvh_type=ccl::BVH_TYPE_DYNAMIC;sp.use_texture_cache=false;sp.auto_texture_cache=false;ccl::Session session(params,sp);auto &scene=*session.scene;
   auto *pass=scene.create_node<ccl::Pass>();pass->set_name(ccl::ustring("combined"));pass->set_type(ccl::PASS_COMBINED);scene.integrator->set_use_denoise(false);scene.integrator->set_use_adaptive_sampling(false);scene.integrator->set_max_bounce(4);
@@ -45,6 +64,21 @@ int main(int argc,char **argv){const auto output=fs::absolute(argc>1?argv[1]:"ar
   auto render=[&](const char *name){auto dir=output/name;fs::create_directories(dir);auto driver=std::make_unique<Output>(dir,false,source.options);auto *result=driver.get();session.set_output_driver(std::move(driver));{ccl::thread_scoped_lock lock(scene.mutex);ir::Delta d;d.options=source.options;d.camera=source.camera;for(size_t i=0;i<source.instances.size();++i){d.visibility.emplace_back(i,source.instances[i].visible);d.instances.emplace_back(i,source.instances[i].transform);}if(sheet_opacity!=source.materials[4].opacity){d.materials={{4,source.materials[4]}};sheet_opacity=source.materials[4].opacity;}adapter.apply(d);}session.reset(params,buffers);session.start();session.wait();check(!session.progress.get_error(),session.progress.get_error_message().c_str());check(result->written&&result->error.empty(),"Fog render failed");records.push_back({{"stage",name},{"geometry_updates",adapter.stats().geometry_updates}});return result->linear_pixels;};
   auto pixel=[](const auto &p,int x,int y,int c=0){return p[(y*192+x)*4+c];};
   auto mean=[&](const auto &p,int x,int y,int c=0){double sum=0;for(int yy=y-2;yy<=y+2;++yy)for(int xx=x-2;xx<=x+2;++xx)sum+=pixel(p,xx,yy,c);return sum/25;};
+  if(glass_check){
+    const auto on=render("dome-on");set("Draw Dome",{0});const auto off=render("dome-off");
+    J checks=J::object();
+    auto sample=[&](const char *name,float angle,bool background,int y=64){
+      const int x=int(96+angle/(std::tan(.5f)*1.5f)*96);
+      const auto before=mean(on,x,y),after=mean(off,x,y);checks[name]={{"on",before},{"off",after}};
+      check(before>.07,"对照场景采样区域没有得到环境光");
+      if(background)check(after<.18*before,"关闭 Draw Dome 后直接或隔着玻璃仍可见穹顶");
+      else check(std::abs(before-after)<.04*before,"隐藏背景改变了实体照明或镜面反射");
+    };
+    sample("direct",-.4f,true);sample("one-pane",0,true);sample("two-panes",.4f,true);sample("thin-glass",-.4f,true,27);
+    sample("diffuse",-.2f,false);sample("diffuse-through-glass",.6f,false);sample("mirror",-.6f,false);
+    std::ofstream(output/"glass-report.json")<<checks.dump(2);
+    std::cout<<"PASS dome visibility through glass and scene lighting\n";return 0;
+  }
   const auto off=render("off");set("Matte Fog",{1});const auto fog=render("distance");
   // Project x/d using horizontal half field = tan(fov/2)*aspect.
   auto px=[](float angle){return int(96+angle/(std::tan(.5f)*1.5f)*96);};

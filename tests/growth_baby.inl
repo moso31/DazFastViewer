@@ -45,10 +45,50 @@ static void baby_growth(){
     auto restored=editor::initial_snapshot(d);editor::apply_snapshot_json(d,restored,editor::snapshot_json(d,probe));
     require(restored.values==probe.values,"固定体型及其 Morph 没有随场景恢复");
     next.strength=1;editor::edit_growth(d,probe,0,next);
-    near(current.morphs[baby],growth_baby_weight(before.extension),1e-6,"手动编辑体格未沿用固定的形体年龄");
+    near(current.morphs[baby],growth_baby_weight(next),1e-6,"手动编辑体格后 Baby 未按当前年龄衰减");
+    near(current.morphs[0],growth_values(before.extension.age,next.strength,next.fatness)[0].value*(1-growth_baby_weight(next)),1e-6,"手动编辑体格未沿用固定的形体年龄");
     next.fixed_shape_age.reset();editor::edit_growth(d,probe,0,next,false);
     next.age=2;editor::edit_growth(d,probe,0,next);
     near(current.morphs[baby],growth_baby_weight(next),1e-6,"取消不变更体型后婴儿期未恢复随龄衰减");
+  }
+  for(bool blend:{true,false}){
+    auto probe=s;auto next=original.extension;
+    next.curve.enabled=true;resize_growth_curve(next.curve,7);next.baby_strength=.2;next.baby_blend=blend;
+    editor::edit_growth(d,probe,0,next);
+    next.fixed_shape_age=3;editor::edit_growth(d,probe,0,next,false);
+    auto &p=probe.values[0];p.morphs[1]=.321f;
+    const auto locked=p;
+    near(locked.morphs[baby],.2*4/7,1e-7,"固定前的婴儿强度错误");
+    // 模拟旧版存档：年龄到了 7 岁，形体仍保存着 3 岁的婴儿权重。
+    auto disk=editor::snapshot_json(d,probe);auto &obj=disk["objects"][t.id];
+    obj["extension"].erase("baby_age_version");obj["extension"]["age"]=7.;
+    auto restored=editor::initial_snapshot(d);J warnings;editor::apply_snapshot_json(d,restored,disk,&warnings);
+    require(warnings.size()==1&&restored.values[0].morphs[baby]==0&&restored.values[0].morphs[1]==.321f,"旧存档未修正衰减或覆盖了手调形体");
+    require(restored.values[0].transform==locked.transform,"修正旧存档时覆盖了原有缩放或位移");
+    auto roundtrip=editor::initial_snapshot(d);editor::apply_snapshot_json(d,roundtrip,editor::snapshot_json(d,restored),&warnings);
+    require(roundtrip.values==restored.values&&warnings.empty(),"重开场景重复修正婴儿期");
+    obj["morphs"][t.morphs[baby].id]=.37f;editor::apply_snapshot_json(d,roundtrip,disk,&warnings);
+    require(roundtrip.values[0].morphs[baby]==.37f&&warnings.empty(),"旧存档手调 Baby 被当成自动权重");
+    next.age=6.5;editor::edit_growth(d,probe,0,next);
+    near(p.morphs[baby],.2*.5/7,1e-7,"固定体型后小数年龄未驱动 Baby");
+    editor::edit_global_age(d,probe,.5);
+    auto &at_end=probe.values[0];
+    require(at_end.extension.shape_age()==3&&growth_baby_weight(at_end.extension)==0&&at_end.morphs[baby]==0,"全局调到衰减终点后 Baby 未归零");
+    require(at_end.morphs==restored.values[0].morphs&&at_end.morphs[1]==.321f,"旧存档和正常调龄结果不一致或丢失手动输入");
+    const auto fixed=growth_values(3,.5,.5);
+    for(size_t i=0;i<fixed.size();++i)if(i!=1)near(at_end.morphs[i],fixed[i].value,1e-7,"衰减结束后未恢复固定年龄的完整形体");
+    at_end.transform.general_scale=1.2345;const auto before=at_end;
+    for(bool enabled:{false,true}){
+      next=at_end.extension;next.baby_enabled=enabled;
+      require(!editor::updates_growth_morphs(at_end.extension,next,true),"零强度切换开关会清理待提交参数");
+      editor::edit_growth(d,probe,0,next);
+      auto expected=before;expected.extension.baby_enabled=enabled;
+      require(at_end==expected,"零强度切换开关改变了形体或手工缩放");
+    }
+    next.age=3;editor::edit_growth(d,probe,0,next);
+    require(at_end.morphs==locked.morphs,"固定体型调回低龄未恢复原混合值");
+    next.fixed_shape_age.reset();next.curve.planned_age=3;next.age=8;editor::edit_growth(d,probe,0,next);
+    require(at_end.morphs[baby]==0&&growth_baby_weight(next)==0,"曲线规划年龄截断了婴儿期衰减");
   }
   for(double end:{3.,5.,7.}){
     for(double age:{0.,.25,1.,2.,3.,5.,7.,20.,0.,3.}){
@@ -92,4 +132,45 @@ static void baby_growth(){
   require(editor::edit_growth(no_baby,fallback,0,zero).empty(),"默认禁用状态仍提示缺少 Baby");zero.baby_enabled=true;
   const auto missing=editor::edit_growth(no_baby,fallback,0,zero);require(missing==std::vector<std::string>{"Genesis 8 Baby"},"缺少 Baby 时未明确提示");
   for(size_t m=0;m<19;++m)near(fallback.values[0].morphs[m],growth_values(0,.5)[m].value,1e-6,"缺少 Baby 仍衰减了旧生长形体");
+}
+
+static void real_baby_end(const fs::path &file,const std::string &identity){
+  auto loaded=editor::load_scene_extension(file,{},1);
+  const auto &d=*loaded.document;auto &s=loaded.snapshot;
+  const auto it=std::find_if(d.catalog.targets.begin(),d.catalog.targets.end(),[&](const auto &t){return t.label==identity||t.id==identity;});
+  require(it!=d.catalog.targets.end(),"未找到衰减终点验证角色");
+  const size_t t=size_t(it-d.catalog.targets.begin());
+  const auto *baby=runtime::growth_baby_morph(*it);require(baby,"当前角色没有可用的 Baby 控制器");
+  const size_t m=size_t(baby-it->morphs.data());
+  const auto before=s.values.at(t);const auto &ext=before.extension;
+  require(ext.baby_enabled&&ext.age>=ext.baby_end,"验证需要已到达衰减终点且启用 Baby 的角色");
+  auto scene=d.loaded.scene;runtime::DeformationRuntime deformation(scene,d.catalog.targets,d.skeletons.skins,d.formulas.graphs);
+  deformation.evaluate(s.values,s.poses);
+  const auto mesh=scene.instances.at(it->instance).mesh;
+  const auto positions=scene.meshes.at(mesh).positions;
+  const auto weight=deformation.effective().at(t).at(m);
+  std::cout<<it->label<<" age="<<ext.age<<" shape_age="<<ext.shape_age()<<" end="<<ext.baby_end<<" Baby="<<weight<<std::endl;
+  auto neutral=before;neutral.extension.baby_enabled=false;runtime::apply_growth(*it,neutral);
+  size_t differing=0;
+  for(size_t i=0;i<before.morphs.size();++i)if(before.morphs[i]!=neutral.morphs[i])++differing;
+  std::cout<<"differences_from_unblended_recipe="<<differing<<std::endl;
+  for(bool enabled:{false,true}){
+    auto next=ext;next.baby_enabled=enabled;editor::edit_growth(d,s,t,next);
+    deformation.evaluate(s.values,s.poses);
+    const auto &current=scene.meshes.at(mesh).positions;
+    require(!positions.empty()&&positions.size()==current.size(),"验证网格无效");
+    size_t changed=0;for(size_t i=0;i<positions.size();++i)if(positions[i]!=current[i])++changed;
+    std::cout<<"enabled="<<enabled<<" Baby="<<deformation.effective().at(t).at(m)<<" changed_vertices="<<changed<<"/"<<positions.size()<<std::endl;
+    auto expected=before;expected.extension.baby_enabled=enabled;
+    require(!changed&&s.values[t]==expected&&weight==0&&deformation.effective().at(t).at(m)==0,"衰减终点切换开关改变了角色或残留 Baby");
+  }
+  if(ext.fixed_shape_age&&*ext.fixed_shape_age<ext.baby_end&&ext.baby_strength>0){
+    auto younger=ext;younger.age=*ext.fixed_shape_age;editor::edit_growth(d,s,t,younger);
+    deformation.evaluate(s.values,s.poses);
+    const auto w=deformation.effective().at(t).at(m);
+    near(w,runtime::growth_baby_weight(younger),1e-6,"调回低龄未恢复婴儿形态");
+    editor::edit_growth(d,s,t,ext);
+    require(s.values[t].morphs==before.morphs,"往返调龄后形体输入有漂移");
+    std::cout<<"age="<<younger.age<<" Baby="<<w<<" roundtrip=PASS"<<std::endl;
+  }
 }

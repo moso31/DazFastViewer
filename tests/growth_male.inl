@@ -64,6 +64,17 @@ static void growth_male_checks(){
   require(get(growth_values(male,18,1.5,.5),"Bodybuilder")>get(strong,"Bodybuilder"),"男性体格被截断到旧建议范围");
   auto d=growth_document(true);auto state=editor::initial_snapshot(d);auto &value=state.values[0];auto next=value.extension;next.kind=ExtensionKind::growth;next.age=18;next.strength=1;next.curve.enabled=true;
   require(editor::edit_growth(d,state,0,next).empty(),"男性配方缺少未支持的女性通道");const auto saved=value;
+  {
+    auto adjusted=state;const auto &target=d.catalog.targets[0];
+    const auto shoulder=size_t(std::find_if(target.morphs.begin(),target.morphs.end(),[](const auto &m){return m.label=="Shoulders Width";})-target.morphs.begin());
+    auto body=saved.extension;body.shoulder_offset=-.25;
+    for(double strength:{1.,2.,1.}){
+      body.strength=strength;require(editor::edit_growth(d,adjusted,0,body).empty(),"男性肩宽偏移不可用");
+      near(adjusted.values[0].morphs.at(shoulder),get(growth_values(target,body.shape_age(),strength,body.fatness),"Shoulders Width")-.25,1e-6,"男性整体体型重算时丢失或重复应用肩宽偏移");
+    }
+    body.shoulder_offset=0;editor::edit_growth(d,adjusted,0,body);
+    require(adjusted.values[0]==saved,"男性肩宽偏移归零后未还原角色");
+  }
   for(int n=0;n<10;++n){next.age=3;next.strength=0;editor::edit_growth(d,state,0,next);editor::edit_growth(d,state,0,saved.extension);}
   require(value.morphs==saved.morphs,"男性往返留下上次形变");near(value.transform.general_scale,saved.transform.general_scale,1e-12,"男性曲线往返缩放漂移");
   next=saved.extension;next.age=50;editor::edit_growth(d,state,0,next);require(value.morphs==saved.morphs,"男性规划年龄后形态继续变化");
@@ -95,7 +106,7 @@ static void growth_male_checks(){
   graph.prepare();auto es=editor::initial_snapshot(erc);auto &ev=es.values[0];
   for(double fatness:{.75,.25,.5}){
     ev.morphs[heavy]=ev.morphs[thin]=.8f;ev.unlimited_morphs.insert(et.morphs[heavy].id);ev.unlimited_morphs.insert(et.morphs[thin].id);
-    next.strength=fatness;require(editor::edit_growth(erc,es,0,next).empty(),"男性 ERC 测试缺少通道");
+    next.fatness=fatness;require(editor::edit_growth(erc,es,0,next).empty(),"男性 ERC 测试缺少通道");
     FormulaRuntime formula(graph);for(size_t m=0;m<et.morphs.size();++m){formula.set(uint32_t(m),ev.morphs[m]);formula.set_unlimited(uint32_t(m),ev.unlimited_morphs.contains(et.morphs[m].id));}formula.evaluate();
     near(formula.values()[heavy],std::max(0.,fatness-.5),1e-6,"清理 Heavy 后总控失效或出现负向形变");
     near(formula.values()[thin],std::max(0.,.5-fatness),1e-6,"清理 Thin 后总控失效或出现负向形变");
@@ -274,9 +285,10 @@ static void real_growth_male(const fs::path &file,const fs::path &output){
     figure["reference"]={{"height_cm",reference.height_cm},{"kg",reference.kg}};
     auto scene=d.loaded.scene;runtime::DeformationRuntime deformation(scene,d.catalog.targets,d.skeletons.skins,d.formulas.graphs);
     std::map<std::string,runtime::WeightResult> results;
-    struct Case{const char *name;double overall,waist=0,chest=0;};
-    for(const auto &test:std::vector<Case>{{"neutral",.5},{"weak",0},{"strong",1},{"waist-low",.5,-.25},{"waist-high",.5,.25},{"chest-low",.5,0,-.25},{"chest-high",.5,0,.25}}){
-      auto s=original;auto next=s.values[t].extension;next.kind=runtime::ExtensionKind::growth;next.age=18;next.strength=test.overall;next.waist_offset=test.waist;next.fullness_offset=test.chest;next.curve.enabled=true;
+    struct Case{const char *name;double overall,fatness,waist=0,chest=0;};
+    for(const Case test:std::vector<Case>{{"neutral",.5,.5},{"weak",0,.5},{"strong",1,.5},{"lean",.5,.25},{"heavy",.5,1},
+                                          {"waist-low",.5,.5,-.25},{"waist-high",.5,.5,.25},{"chest-low",.5,.5,0,-.25},{"chest-high",.5,.5,0,.25}}){
+      auto s=original;auto next=s.values[t].extension;next.kind=runtime::ExtensionKind::growth;next.age=18;next.strength=test.overall;next.fatness=test.fatness;next.waist_offset=test.waist;next.fullness_offset=test.chest;next.curve.enabled=true;
       const auto missing=editor::edit_growth(d,s,t,next);require(missing.empty(),"真实 G8M 配方有不可用 Morph");
       for(size_t other=0;other<s.values.size();++other)if(other!=t)require(s.values[other]==original.values[other],"男性形变串改其他角色或穿戴");
       require(s.poses==original.poses,"男性配方改写了角色姿势");
@@ -298,22 +310,24 @@ static void real_growth_male(const fs::path &file,const fs::path &output){
         if(morph.label=="Heavy"||morph.label=="Thin"||morph.label=="Bodybuilder Size"||morph.label=="Bodybuilder Details"){
           require(s.values[t].morphs[m]==0,"总控子通道仍有直接输入");
           const double effective=deformation.effective()[t][m];driven[morph.label]=effective;
-          const double expected=morph.label=="Thin"?std::max(0.,.5-test.overall):std::max(0.,test.overall-.5);
+          const double drive=morph.label=="Thin"?.5-test.fatness:morph.label=="Heavy"?test.fatness-.5:test.overall-.5;
+          const double expected=std::max(0.,drive);
           near(effective,expected,1e-6,"男性子形变 ERC 重复叠加或未生效");
         }
       }
       const auto weight=editor::measure_object(d,s,t,{},true);require(std::isfinite(weight.kg)&&weight.kg>0&&weight.height_cm>0,"男性形体测量无效");
       for(const auto &p:weight.inspection->positions)require(std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z),"男性形变顶点无效");
       results[test.name]=weight;J values=J::object();
-      for(const auto &v:runtime::growth_values(target,18,test.overall,test.overall))values[v.label]=v.value;
+      for(const auto &v:runtime::growth_values(target,18,test.overall,test.fatness))values[v.label]=v.value;
       for(const auto &[label,input]:s.values[t].growth_morph_inputs)values[label]=input.applied;
-      figure["cases"].push_back({{"name",test.name},{"overall",test.overall},{"waist_offset",test.waist},{"fullness_offset",test.chest},{"height_cm",weight.height_cm},{"kg",weight.kg},{"liters",weight.liters},{"morphs",values},{"effective_children",driven},{"graft_max_gap_m",seam_gap},{"missing",missing}});
+      figure["cases"].push_back({{"name",test.name},{"overall",test.overall},{"fatness",test.fatness},{"waist_offset",test.waist},{"fullness_offset",test.chest},{"height_cm",weight.height_cm},{"kg",weight.kg},{"liters",weight.liters},{"morphs",values},{"effective_children",driven},{"graft_max_gap_m",seam_gap},{"missing",missing}});
       const auto prefix=std::to_string(t)+"-"+test.name;
       std::ofstream(output/(prefix+".html"))<<editor::weight_inspection_html(weight);
       std::ofstream(output/(prefix+".json"))<<editor::weight_inspection_json(weight).dump();
       if(std::string(test.name)=="strong")saved.values[t]=s.values[t];
     }
     require(results.at("weak").liters<results.at("neutral").liters&&results.at("neutral").liters<results.at("strong").liters,"男性整体体型未产生单调体积变化");
+    require(results.at("lean").liters<results.at("neutral").liters&&results.at("neutral").liters<results.at("heavy").liters,"相同男性身架下独立肥胖未按预期改变体积");
     auto s=original;
     J ages=J::array();
     for(double adult:{8.,18.,25.}){double adult_height=0,adult_kg=0;for(double age:{0.,.5,3.,8.,adult,50.,adult}){

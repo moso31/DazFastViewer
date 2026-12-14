@@ -19,7 +19,7 @@ static void extension_panel(QApplication &app){
   require(age->minimum()==0&&age->maximum()>=50&&age->singleStep()==1,"年龄范围仍限制到 20 或默认步进错误");
   auto arrows=[](QDoubleSpinBox *s){QStyleOptionSpinBox option;option.initFrom(s);option.rect={0,0,200,30};option.state=QStyle::State_Enabled|QStyle::State_Active;option.frame=true;option.buttonSymbols=s->buttonSymbols();option.stepEnabled=QAbstractSpinBox::StepUpEnabled|QAbstractSpinBox::StepDownEnabled;QImage image(200,30,QImage::Format_ARGB32);image.fill(Qt::transparent);QPainter painter(&image);s->style()->drawComplexControl(QStyle::CC_SpinBox,&option,&painter,s);painter.end();return image.copy(170,0,30,30);};
   dfv::editor::GroundPanel ground;ground.bind(true,0,0,false);const auto reference=arrows(ground.findChild<QDoubleSpinBox *>("GroundAlignmentOffset"));require(arrows(age)==reference,"年龄未选中时的箭头不同于地面对齐");
-  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthWaistWidth","GrowthFullness","GrowthSensitivity"})require(!panel.findChild<QWidget *>(QString(name)+"Row")->findChild<QToolButton *>("rangeButton")&&!panel.findChild<QWidget *>(QString(name)+"Row")->findChild<QToolButton *>("precisionButton"),"生长参数仍显示限／精");
+  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthFatness","GrowthWaistWidth","GrowthFullness","GrowthShoulderWidth","GrowthSensitivity"})require(!panel.findChild<QWidget *>(QString(name)+"Row")->findChild<QToolButton *>("rangeButton")&&!panel.findChild<QWidget *>(QString(name)+"Row")->findChild<QToolButton *>("precisionButton"),"生长参数仍显示限／精");
   step->stepUp();require(step->value()==1.25,"步长控件的按钮增量不是 0.25");
   QTest::mouseClick(step,Qt::LeftButton);QWheelEvent step_wheel(step->rect().center(),step->mapToGlobal(step->rect().center()),QPoint{},QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(step,&step_wheel);require(step->value()==1,"步长控件的滚轮增量不是 0.25");
   step->setValue(.25);age->stepUp();require(age->value()==3.25,"年龄上下按钮不遵循步长");
@@ -38,26 +38,39 @@ static void extension_panel(QApplication &app){
   int multiply=0,divide=0;panel.multiply_scale=[&](bool divided){divided?++divide:++multiply;};panel.findChild<QPushButton *>("GrowthMultiply")->click();panel.findChild<QPushButton *>("GrowthDivide")->click();require(multiply==1&&divide==1,"乘除按钮未独立派发");
   capture("-selected.png",&panel);
   auto wheel_on=[&](QWidget *w,int delta){QWheelEvent e(w->rect().center(),w->mapToGlobal(w->rect().center()),{},QPoint(0,delta),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(w,&e);};
-  const auto before_strength=value.strength;
+  auto *fat=panel.findChild<QDoubleSpinBox *>("GrowthFatness");
   auto *waist=panel.findChild<QDoubleSpinBox *>("GrowthWaistWidth"),*full=panel.findChild<QDoubleSpinBox *>("GrowthFullness");
-  require(!panel.findChild<QDoubleSpinBox *>("GrowthFatness"),"整体体型旁仍有独立肥胖旋钮");
-  for(auto *control:{waist,full}){
-    require(control&&control->value()==0&&control->singleStep()==.125&&arrows(control)==reference,"局部偏移默认值、步进或箭头布局错误");
+  auto *shoulder=panel.findChild<QDoubleSpinBox *>("GrowthShoulderWidth");
+  require(waist&&full&&shoulder,"缺少腰、胸或肩宽偏移控件");
+  const auto waist_pos=waist->mapTo(&panel,QPoint{}),chest_pos=full->mapTo(&panel,QPoint{}),shoulder_pos=shoulder->mapTo(&panel,QPoint{});
+  require(waist_pos.y()==chest_pos.y()&&chest_pos.y()==shoulder_pos.y()&&waist_pos.x()+waist->width()<chest_pos.x()&&
+          chest_pos.x()+full->width()<shoulder_pos.x()&&shoulder_pos.x()+shoulder->width()<=panel.width(),"腰、胸和肩宽偏移未按顺序排入同一行");
+  for(auto *control:{waist,full,shoulder}){
+    auto *input=control->findChild<QLineEdit *>();
+    require(input->contentsRect().width()>=input->fontMetrics().horizontalAdvance("-0.125")+4,"局部偏移数值框显示不下一个负向步进");
+  }
+  require(fat&&fat->isVisible()&&fat->value()==.5,"缺少独立肥胖参数或初始值错误");
+  strength->setValue(.5);fat->setValue(.25);strength->setValue(.75);
+  require(fat->value()==.25&&value.fatness==.25&&value.strength==.75,"调整整体体型串改了独立肥胖值");
+  fat->setValue(.5);const auto before_strength=value.strength;
+  for(auto *control:{fat,waist,full,shoulder}){
+    const double neutral=control==fat?.5:0.;
+    require(control&&control->value()==neutral&&control->singleStep()==.125&&arrows(control)==reference,"体型参数默认值、步进或箭头布局错误");
     auto *input=control->findChild<QLineEdit *>();input->setFocus(Qt::TabFocusReason);wheel_on(input,120);
-    require(control->value()==0,"未点击体型参数时滚轮改值");
+    require(control->value()==neutral,"未点击体型参数时滚轮改值");
     QTest::mouseClick(input,Qt::LeftButton);shape_changed=false;wheel_on(input,120);
-    require(control->value()==.125&&shape_changed&&arrows(control)==reference,"选中偏移后滚轮或箭头错误");
-    wheel_on(strength,120);require(value.strength==before_strength,"局部偏移选中后滚轮串改总控");
+    require(control->value()==neutral+.125&&shape_changed&&arrows(control)==reference,"选中体型参数后滚轮或箭头错误");
+    wheel_on(strength,120);require(value.strength==before_strength,"选中其他参数后滚轮串改整体体型");
     for(const char *text:{"1.375","-0.25"}){
-      input->selectAll();QTest::keyClicks(input,text);QTest::keyClick(input,Qt::Key_Return);require(control->value()==QString(text).toDouble(),"偏移精细输入被截断");
+      input->selectAll();QTest::keyClicks(input,text);QTest::keyClick(input,Qt::Key_Return);require(control->value()==QString(text).toDouble(),"体型参数精细输入被截断");
     }
   }
-  require(value.waist_offset==-.25&&value.fullness_offset==-.25&&value.strength==before_strength,"体型参数绑定错误");
-  QTest::mouseClick(full,Qt::LeftButton);panel.bind(value);wheel_on(full,120);require(value.fullness_offset==-.125,"同一对象刷新丢失丰满偏移滚轮选择");
+  require(value.fatness==-.25&&value.waist_offset==-.25&&value.fullness_offset==-.25&&value.shoulder_offset==-.25&&value.strength==.75,"体型与腰胸肩偏移绑定错误");
+  QTest::mouseClick(full->findChild<QLineEdit *>(),Qt::LeftButton);panel.bind(value);wheel_on(full,120);require(value.fullness_offset==-.125,"同一对象刷新丢失丰满偏移滚轮选择");
   capture("-fullness-selected.png",&panel);
   dfv::editor::parameter_widgets::context(&panel)->bind("another-figure");panel.bind(value,true);wheel_on(full,120);require(value.fullness_offset==-.125,"切换对象后保留旧滚轮选择");
   QTest::mouseClick(full,Qt::LeftButton);panel.hide();panel.show();wheel_on(full,120);require(value.fullness_offset==-.125,"隐藏后保留旧滚轮选择");
-  waist->setValue(0);full->setValue(0);
+  waist->setValue(0);full->setValue(0);shoulder->setValue(0);
   auto *baby_end=panel.findChild<QDoubleSpinBox *>("GrowthBabyEnd");auto *baby_begin=panel.findChild<QDoubleSpinBox *>("GrowthBabyBegin");auto *baby_strength=panel.findChild<QDoubleSpinBox *>("GrowthBabyStrength");auto *blend=panel.findChild<QCheckBox *>("GrowthBabyBlend");
   auto *baby_enabled=panel.findChild<QCheckBox *>("GrowthBabyEnabled");auto *baby_details=panel.findChild<QWidget *>("GrowthBabyDetails");
   auto *curve=panel.findChild<QCheckBox *>("GrowthCurveEnabled");auto *keep_shape=panel.findChild<QCheckBox *>("GrowthKeepShape");auto *edit_curve=panel.findChild<QPushButton *>("GrowthCurveEdit");
@@ -98,6 +111,7 @@ static void extension_panel(QApplication &app){
   blend->click();require(!value.baby_blend,"婴儿期混合开关未派发");panel.hide();panel.show();baby_wheel(baby_end,120);require(value.baby_end==7,"隐藏面板未清除婴儿期滚轮选择");
   {QScrollArea outer;outer.resize(410,160);outer.setWidgetResizable(true);auto *inner=new dfv::editor::ExtensionPanel;outer.setWidget(inner);inner->bind(value,true);outer.show();app.processEvents();
     auto *chest=inner->findChild<QDoubleSpinBox *>("GrowthFullness");wheel_on(chest,-120);require(outer.verticalScrollBar()->value()>0&&chest->value()==0&&inner->findChildren<QScrollArea *>().empty(),"丰满偏移滚轮未交给最外层页面");outer.verticalScrollBar()->setValue(0);
+    auto *width=inner->findChild<QDoubleSpinBox *>("GrowthShoulderWidth");wheel_on(width,-120);require(outer.verticalScrollBar()->value()>0&&width->value()==0,"肩宽偏移滚轮未交给最外层页面");outer.verticalScrollBar()->setValue(0);
     auto *end=inner->findChild<QDoubleSpinBox *>("GrowthBabyEnd");baby_wheel(end,-120);require(outer.verticalScrollBar()->value()>0&&end->value()==7&&inner->findChildren<QScrollArea *>().empty(),"婴儿期滚轮未交给最外层页面");
     outer.verticalScrollBar()->setValue(outer.verticalScrollBar()->maximum());require(outer.verticalScrollBar()->value()>0,"婴儿期参数内容不能由外层滚动访问");}
   round->click();require(value.scale_round,"round 未启用");QTest::mouseMove(round,round->rect().center());QCursor::setPos(round->mapToGlobal(round->rect().center()));QEnterEvent enter_round(round->rect().center(),round->rect().center(),round->mapToGlobal(round->rect().center()));QApplication::sendEvent(round,&enter_round);QTest::qWait(350);auto *popup=panel.findChild<QWidget *>("GrowthRoundPopup");require(popup&&popup->isVisible(),"round 悬停未显示弹窗");auto *digits=popup->findChild<QSpinBox *>("GrowthRoundExponent");require(digits->value()==1&&digits->minimum()<=-4&&digits->maximum()==std::numeric_limits<int>::max(),"round 位数范围错误");capture("-round.png",popup);digits->setValue(-4);require(value.scale_round_exponent==1,"round 草稿提前生效");popup->findChild<QPushButton *>("GrowthRoundOK")->click();require(value.scale_round_exponent==-4,"round OK 未保存");round->click();require(!value.scale_round,"round 未关闭");
@@ -118,8 +132,8 @@ static void extension_panel(QApplication &app){
   const auto before_male=value;panel.bind(value,true,&male);app.processEvents();
   require(!baby_enabled->isEnabled()&&!baby_enabled->isChecked()&&!baby_details->isVisible()&&baby_enabled->toolTip().contains("G8M"),"缺少移植资产时未禁用并说明原因");
   QTest::mouseClick(baby_enabled,Qt::LeftButton);require(value==before_male,"绑定男性或点击禁用 Baby 改写了扩展");
-  require(panel.findChild<QCheckBox *>("GrowthCurveEnabled")->isEnabled()&&strength->isEnabled()&&waist->isEnabled()&&full->isEnabled(),"男性体型参数或曲线被禁用");
-  require(arrows(strength)==reference&&arrows(waist)==reference&&arrows(full)==reference,"男性面板改变了数值箭头样式");capture("-male.png",&panel);
+  require(panel.findChild<QCheckBox *>("GrowthCurveEnabled")->isEnabled()&&strength->isEnabled()&&fat->isEnabled()&&waist->isEnabled()&&full->isEnabled()&&shoulder->isEnabled(),"男性体型参数或曲线被禁用");
+  require(fat->value()==-.25&&arrows(strength)==reference&&arrows(fat)==reference&&arrows(waist)==reference&&arrows(full)==reference,"男性面板改变了肥胖数值或箭头样式");capture("-male.png",&panel);
   dfv::runtime::Morph m;m.channel_id="Genesis 8 Baby";m.id=std::string(dfv::runtime::male_baby_prefix)+m.channel_id;m.evaluable=true;male.morphs.push_back(m);
   value.baby_enabled=false;panel.bind(value,true,&male);require(baby_enabled->isEnabled(),"有移植形态的男性未启用衰减控件");
   QTest::mouseClick(baby_enabled,Qt::LeftButton,Qt::NoModifier,QPoint(8,baby_enabled->height()/2));app.processEvents();
@@ -132,7 +146,7 @@ static void extension_panel(QApplication &app){
   QTest::mouseClick(age,Qt::LeftButton);
   shape_changed=false;QTest::mouseClick(growth_disabled,Qt::LeftButton,Qt::NoModifier,QPoint(8,growth_disabled->height()/2));app.processEvents();
   require(value.growth_disabled&&!shape_changed&&growth_disabled->isEnabled(),"勾选禁用生长未提交或触发了外形改写");
-  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthWaistWidth","GrowthFullness","GrowthSensitivity","GrowthScaleDown","GrowthScaleUp","GrowthMultiplier","GrowthRound","GrowthMultiply","GrowthDivide","GrowthCurveEnabled","GrowthKeepShape","GrowthCurveEdit","GrowthBabyEnabled","GrowthBabyStrength","GrowthBabyBegin","GrowthBabyEnd","GrowthBabyBlend"})
+  for(const char *name:{"GrowthAge","GrowthAgeStep","GrowthStrength","GrowthFatness","GrowthWaistWidth","GrowthFullness","GrowthShoulderWidth","GrowthSensitivity","GrowthScaleDown","GrowthScaleUp","GrowthMultiplier","GrowthRound","GrowthMultiply","GrowthDivide","GrowthCurveEnabled","GrowthKeepShape","GrowthCurveEdit","GrowthBabyEnabled","GrowthBabyStrength","GrowthBabyBegin","GrowthBabyEnd","GrowthBabyBlend"})
     require(!panel.findChild<QWidget *>(name)->isEnabled(),(std::string("禁用生长后控件仍可用：")+name).c_str());
   require(summary->isVisible(),"禁用生长隐藏了体重汇总显示");
   capture("-disabled.png",&panel);

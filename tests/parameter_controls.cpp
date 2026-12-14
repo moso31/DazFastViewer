@@ -19,6 +19,7 @@
 #include <QWheelEvent>
 #include <QFile>
 #include <QFileDialog>
+#include <QPointer>
 #include <QTimer>
 #include "daz/morphs.h"
 #include <fstream>
@@ -123,6 +124,26 @@ int main(int argc,char **argv) {
       require(parameters->findChildren<QDoubleSpinBox *>("valueSpin").size()<20,"公共滚动区一次创建了全部 Morph 控件");
       outer.verticalScrollBar()->setValue(50000);app.processEvents();QTest::qWait(180);auto spins=parameters->findChildren<QDoubleSpinBox *>("valueSpin");require(!spins.empty()&&spins.size()<20&&spins[0]->property("parameterId").toString().toInt()>500,"公共滚动后 Morph 控件未按可见范围挂载");
       parameters->query("Parameter 1999");app.processEvents();QTest::qWait(180);require(outer.verticalScrollBar()->maximum()<500,"过滤后公共页面保留了空白固定高度");
+    }
+    {
+      // 模拟重建前已挂载控件在 FocusOut / 延迟销毁期间收到点击、滚轮或失焦提交，不能触发越界访问。
+      int writes=0;
+      std::vector<dfv::editor::ParameterControl> rows(4);
+      for(size_t i=0;i<rows.size();++i){rows[i].id="stale_"+std::to_string(i);rows[i].label="Stale "+std::to_string(i);rows[i].read=[]{return 1.;};rows[i].write=[&](double){++writes;};}
+      panel.bind_controls(rows);app.processEvents();QTest::qWait(60);
+      auto spins=panel.findChildren<QDoubleSpinBox *>("valueSpin");require(spins.size()>=4,"待测参数行未完整挂载");
+      QPointer<QDoubleSpinBox> last_spin=spins.back();
+      last_spin->setFocus();last_spin->selectAll();QTest::keyClicks(last_spin,"42");
+      panel.bind(nullptr,nullptr);
+      if(last_spin){
+        const QPoint p=last_spin->rect().center();
+        QMouseEvent click(QEvent::MouseButtonPress,p,last_spin->mapToGlobal(p),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(last_spin,&click);
+        QWheelEvent wheel(p,last_spin->mapToGlobal(p),QPoint{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QApplication::sendEvent(last_spin,&wheel);
+      }
+      app.processEvents();
+      require(writes==0,"解绑期间旧参数控件误写入已清空的控件列表");
     }
     parameter_favorites(app);
     parameter_settings(app);

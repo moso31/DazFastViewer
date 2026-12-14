@@ -51,6 +51,7 @@ class ParameterPanel final:public QWidget {
   QLabel *count_;
   int current_=-1;
   int wheel_selected_=-1;
+  uint64_t bind_generation_=0;
   void wheel_selection(int row);
   ir::OptionNode *option_node_=nullptr;
   std::string option_node_id_;
@@ -89,7 +90,7 @@ public:
                     std::function<void(const std::array<size_t,3> &,const std::array<double,3> &)> location_callback={},
                     std::function<std::string()> environment_path={},std::function<void(const std::string &)> environment_path_changed={});
   void set_extra(std::vector<ParameterControl> controls) {extra_=std::move(controls);}
-  void bind_controls(std::vector<ParameterControl> controls) {node_.clear();option_node_=nullptr;target_=nullptr;values_=nullptr;favorite_scope_.clear();scene_favorites_=false;controls_=std::move(controls);morph_rows_.clear();rebuild();}
+  void bind_controls(std::vector<ParameterControl> controls) {++bind_generation_;node_.clear();option_node_=nullptr;target_=nullptr;values_=nullptr;favorite_scope_.clear();scene_favorites_=false;controls_=std::move(controls);morph_rows_.clear();rebuild();}
   void refresh(size_t index);
   void query(const QString &text);
   void select_parameter(size_t index);

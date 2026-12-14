@@ -1,5 +1,6 @@
   bool extension_test_=false;
   std::string extension_module_target_;
+  bool global_age_test_=false;
   bool dufex_test_=false;
   nlohmann::json dufex_expected_;
   std::filesystem::path dufex_native_;
@@ -138,15 +139,53 @@
         if(!check(extension_prop_>=0,"找不到模块验证对象"))return;
         choose(extension_prop_);chrome->weight_action()->trigger();++test_stage_;return;
       }
+      if(global_age_test_){
+        const auto t=size_t(extension_prop_);
+        const auto &morphs=document_->catalog.targets.at(t).morphs;
+        const auto m=std::find_if(morphs.begin(),morphs.end(),[](const auto &m){return m.label=="Body Size"&&m.alias_morph<0&&m.visible;});
+        if(!check(m!=morphs.end(),"全局调龄验证需要可见的 Body Size 参数"))return;
+        const size_t index=size_t(m-morphs.begin());
+        if(test_stage_==1){
+          extension_before_=snapshot_.values.at(t);
+          parameters_->query(QStringLiteral("Body Size"));parameters_->select_parameter(index);
+        }
+        auto *row=parameter_row(m->source+"#"+m->id);
+        auto *spin=row?row->findChild<QDoubleSpinBox *>("valueSpin"):nullptr;
+        if(!check(spin&&std::abs(spin->value()-snapshot_.values.at(t).morphs.at(index))<1e-6,"形体行没有显示最新调龄结果"))return;
+        if(test_stage_==7){
+          if(!check(snapshot_.values.at(t).extension.age==extension_before_.extension.age,"全局调龄往返未恢复年龄"))return;
+          finish_test(true);return;
+        }
+        const bool up=test_stage_%2==1;
+        const double age=snapshot_.values.at(t).extension.age;
+        const auto *bound=&snapshot_.values.at(t);
+        (up?chrome->age_up_action():chrome->age_down_action())->trigger();
+        const auto &after=snapshot_.values.at(t);
+        extension_checks_.push_back({{"age",after.extension.age},{"same_binding",bound==&after},{"message",statusBar()->currentMessage().toStdString()}});
+        if(!check(bound==&after&&std::abs(after.extension.age-age-(up?1:-1))<1e-9,"全局调龄未生效或使参数面板绑定失效"))return;
+        ++test_stage_;return;
+      }
       const bool character=growth_character(*document_,size_t(extension_prop_));
       if(!check(snapshot_.values[extension_prop_].extension.kind==(character?runtime::ExtensionKind::growth:runtime::ExtensionKind::density),"重量模块与节点类型不一致"))return;
       if(!check(extension_panel_->findChild<QDoubleSpinBox *>("ObjectDensity")->isVisible()==!character&&extension_panel_->findChild<QDoubleSpinBox *>("GrowthAge")->isVisible()==character,"重量面板显示了错误参数集"))return;
       auto *overall=extension_panel_->findChild<QDoubleSpinBox *>("GrowthStrength");
+      auto *fatness=extension_panel_->findChild<QDoubleSpinBox *>("GrowthFatness");
       auto *waist=extension_panel_->findChild<QDoubleSpinBox *>("GrowthWaistWidth");
       auto *full=extension_panel_->findChild<QDoubleSpinBox *>("GrowthFullness");
+      auto *shoulder=extension_panel_->findChild<QDoubleSpinBox *>("GrowthShoulderWidth");
       const auto &shape=snapshot_.values[extension_prop_].extension;
-      if(!check(overall&&overall->isVisible()==character&&overall->value()==shape.strength&&waist&&full&&waist->isVisible()==character&&full->isVisible()==character&&
-                waist->value()==shape.waist_offset&&full->value()==shape.fullness_offset,"腰宽偏移或丰满控件未正确绑定当前角色"))return;
+      if(!check(overall&&overall->isVisible()==character&&overall->value()==shape.strength&&fatness&&fatness->isVisible()==character&&fatness->value()==shape.fatness&&
+                waist&&full&&shoulder&&waist->isVisible()==character&&full->isVisible()==character&&shoulder->isVisible()==character&&
+                waist->value()==shape.waist_offset&&full->value()==shape.fullness_offset&&shoulder->value()==shape.shoulder_offset,
+                "体型、肥胖或局部偏移控件未正确绑定当前角色"))return;
+      if(character){
+        const int row=waist->mapTo(extension_panel_,QPoint{}).y();
+        for(auto *offset:{waist,full,shoulder}){
+          auto *input=offset->findChild<QLineEdit *>();
+          if(!check(offset->mapTo(extension_panel_,QPoint{}).y()==row&&input&&
+                    input->contentsRect().width()>=input->fontMetrics().horizontalAdvance("-0.125")+4,"生长面板的三个偏移应同排并完整显示负数"))return;
+        }
+      }
       const bool male=runtime::growth_male(document_->catalog.targets.at(size_t(extension_prop_)));
       auto *baby=extension_panel_->findChild<QCheckBox *>("GrowthBabyEnabled");
       if(male){
@@ -157,6 +196,15 @@
       if(character){
         if(test_stage_!=1)return;
         ++test_stage_;
+        if(shape.baby_enabled&&!shape.growth_disabled&&shape.age>=shape.baby_end&&baby&&baby->isEnabled()){
+          const auto before=snapshot_.values[extension_prop_];
+          for(bool enabled:{false,true}){
+            baby->click();
+            auto expected=before;expected.extension.baby_enabled=enabled;
+            if(!check(baby->isChecked()==enabled&&snapshot_.values[extension_prop_]==expected,"衰减结束后切换婴儿期开关改变了角色"))return;
+          }
+          extension_checks_.push_back({{"check","baby-decay-end-toggle"},{"age",shape.age},{"shape_age",shape.shape_age()},{"weight",runtime::growth_baby_weight(shape)}});
+        }
         const bool available=has_active_growth_genitalia(*document_,snapshot_,size_t(extension_prop_));
         bool inspected=false;QTimer inspect;inspect.setSingleShot(true);
         connect(&inspect,&QTimer::timeout,this,[&]{
@@ -178,7 +226,7 @@
         extension_checks_.push_back({{"check","growth-curve-genitalia"},{"available",available}});
       }
       for(size_t t=0;t<snapshot_.values.size();++t)if(water::find(document_->waters,document_->catalog.targets[t].id)&&!check(!snapshot_.values[t].selectable,"旧存档水体仍可在视口选中"))return;
-      extension_checks_.push_back({{"check","weight-module-assignment"},{"id",document_->catalog.targets[extension_prop_].id},{"character",character},{"male",male},{"baby_enabled_control",baby&&baby->isEnabled()},{"kind",int(shape.kind)},{"overall",shape.strength},{"waist_offset",waist->value()},{"fullness_offset",full->value()}});
+      extension_checks_.push_back({{"check","weight-module-assignment"},{"id",document_->catalog.targets[extension_prop_].id},{"character",character},{"male",male},{"baby_enabled_control",baby&&baby->isEnabled()},{"kind",int(shape.kind)},{"overall",shape.strength},{"fatness",fatness->value()},{"waist_offset",waist->value()},{"fullness_offset",full->value()},{"shoulder_offset",shoulder->value()}});
       screen_save("weight-module.png");finish_test(true);return;
     }
     if(test_stage_==0){

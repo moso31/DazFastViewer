@@ -38,6 +38,9 @@ inline bool align_ground_selection(const Document &d,Snapshot &snapshot,const Gr
       if(!found)throw std::runtime_error("无法移动所选地面对齐对象："+id);
     }
   }
-  validate_group_transforms(d,next.group_transforms);validate_instance_ground(d.loaded.scene,next.instance_ground);snapshot=std::move(next);return true;
+  validate_group_transforms(d,next.group_transforms);validate_instance_ground(d.loaded.scene,next.instance_ground);
+  snapshot.group_transforms=std::move(next.group_transforms);snapshot.instance_ground=std::move(next.instance_ground);
+  for(size_t t=0;t<snapshot.values.size();++t)snapshot.values[t].transform=next.values[t].transform;
+  return true;
 }
 }
