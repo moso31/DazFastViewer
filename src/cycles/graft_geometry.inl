@@ -23,6 +23,6 @@ static void graft_mesh(ccl::Scene &scene,ccl::Mesh &mesh,const runtime::GraftSur
   for(auto attribute:{ATTR_STD_VERTEX_NORMAL,ATTR_STD_POSITION_UNDISPLACED,ATTR_STD_NORMAL_UNDISPLACED,ATTR_STD_UV_TANGENT_UNDISPLACED,ATTR_STD_UV_TANGENT_SIGN_UNDISPLACED}) mesh.attributes.remove(attribute);
   auto *positions=mesh.get_position_for_write();auto *normals=mesh.attributes.add(ATTR_STD_VERTEX_NORMAL)->data_for_write<packed_normal>();
   for(size_t v=0;v<surface.positions().size();++v) {positions[v]=vector(surface.positions()[v]);normals[v]=packed_normal(vector(surface.normals()[v]));}
-  array<Node *> used(shaders.size());for(size_t i=0;i<shaders.size();++i) used[i]=shaders[i];mesh.set_used_shaders(used);
+  bind_geometry_shaders(scene,mesh,shaders);
   mesh.tag_position_modified();mesh.compute_bounds();mesh.tag_update(&scene,topology);
 }

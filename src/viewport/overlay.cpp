@@ -121,6 +121,7 @@ void HoverOverlay::draw_pose(const CameraState &camera,int width,int height,cons
   glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);glPopAttrib();
 }
 void HoverOverlay::release() {
+  crowd_layer_.reset();
   geometry_.clear();transforms_.clear();visible_.clear();identities_.clear();geometry_keys_.clear();follow_frames_.clear();sampled_instances_.clear();scene_=nullptr;
 }
 void HoverOverlay::update(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,const std::vector<runtime::AttachmentPreview> *attachments) {
@@ -183,10 +184,14 @@ void HoverOverlay::apply(const ir::Scene &scene,const std::vector<runtime::Joint
   for(const auto &e:delta.instances)transforms_.at(e.index)=e.transform;
   for(const auto &e:delta.visibility)visible_.at(e.index)=e.visible;
 }
-void HoverOverlay::prepare_delta(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,const ir::Delta &delta,const std::vector<runtime::AttachmentPreview> *attachments) {
-  if(attachments)for(const auto &a:*attachments)sampled_instances_.insert(a.follower);
+void HoverOverlay::prepare_indices(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,const ir::Delta &delta) {
   const auto n=scene.instances.size();geometry_.resize(n);geometry_keys_.resize(n);transforms_.resize(n);visible_.resize(n);
   apply(scene,regions,delta);
+}
+void HoverOverlay::prepare_delta(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,const ir::Delta &delta,const std::vector<runtime::AttachmentPreview> *attachments) {
+  if(attachments)for(const auto &a:*attachments)sampled_instances_.insert(a.follower);
+  const auto n=scene.instances.size();
+  prepare_indices(scene,regions,delta);
   glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
   for(size_t i=0;i<n;++i)if(scene.instances[i].visible&&geometry_[i]){
     const auto &mesh=scene.meshes[scene.instances[i].mesh];geometry_[i]->prepare_clay(mesh);geometry_[i]->local_bounds(mesh);
@@ -257,6 +262,92 @@ void HoverOverlay::draw(const CameraState &camera,int width,int height,int hover
   glColor4f(1.f,.88f,.32f,.22f);
   glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();glBegin(GL_QUADS);glVertex2f(-1,-1);glVertex2f(1,-1);glVertex2f(1,1);glVertex2f(-1,1);glEnd();
   glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);glPopAttrib();
+}
+// 使用光追预览的实际分辨率。只在相机或补点变化时重画深度，连续呈现复用透明纹理。
+struct HoverOverlay::CrowdLayer {
+  GLuint framebuffer=0,color=0,depth=0;
+  int width=0,height=0;
+  uint64_t view=0,source=0;
+  ~CrowdLayer(){
+    glDeleteFramebuffers(1,&framebuffer);glDeleteTextures(1,&color);glDeleteRenderbuffers(1,&depth);
+  }
+  void bind(int w,int h){
+    if(!framebuffer){
+      glGenFramebuffers(1,&framebuffer);glGenTextures(1,&color);glGenRenderbuffers(1,&depth);
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,framebuffer);
+    if(width==w&&height==h)return;
+    glBindTexture(GL_TEXTURE_2D,color);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0);
+    glBindRenderbuffer(GL_RENDERBUFFER,depth);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,w,h);
+    glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth);
+    glBindRenderbuffer(GL_RENDERBUFFER,0);
+    width=w;height=h;
+  }
+};
+void HoverOverlay::draw_crowd(const CameraState &camera,int width,int height,int render_width,int render_height,
+                              uint64_t source_epoch,std::span<const CrowdVertex> vertices) {
+  if(vertices.empty()||!scene_)return;
+  if(!crowd_layer_)crowd_layer_=std::make_shared<CrowdLayer>();
+  auto &layer=*crowd_layer_;
+  glPushAttrib(GL_ALL_ATTRIB_BITS);glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+  glUseProgram(0);glDisable(GL_TEXTURE_2D);glDisable(GL_LIGHTING);glDisable(GL_CULL_FACE);glDisable(GL_BLEND);
+  glMatrixMode(GL_PROJECTION);glPushMatrix();glMatrixMode(GL_MODELVIEW);glPushMatrix();
+  if(layer.view!=camera.epoch||layer.source!=source_epoch||layer.width!=render_width||layer.height!=render_height){
+    GLint target;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&target);
+    layer.bind(render_width,render_height);
+    glViewport(0,0,render_width,render_height);
+    glClearColor(0,0,0,0);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    draw_crowd_depth(camera,width,height,vertices);
+    layer.view=camera.epoch;layer.source=source_epoch;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(target));glViewport(0,0,width,height);
+  }
+  glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+  glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+  glEnable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,layer.color);glColor4f(1,1,1,1);
+  glBegin(GL_QUADS);
+  glTexCoord2f(0,0);glVertex2f(-1,-1);glTexCoord2f(1,0);glVertex2f(1,-1);
+  glTexCoord2f(1,1);glVertex2f(1,1);glTexCoord2f(0,1);glVertex2f(-1,1);
+  glEnd();
+  glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glPopClientAttrib();glPopAttrib();
+}
+// 场景颜色沿用光追画面，只用已有白模缓冲遮挡墙后、地面下的临时人物。
+void HoverOverlay::draw_crowd_depth(const CameraState &camera,int width,int height,std::span<const CrowdVertex> vertices)const {
+  const double z=std::max(.00001,camera.distance*.001);
+  const double extent=z*std::tan(.4)/std::min(width,height);
+  glMatrixMode(GL_PROJECTION);glLoadIdentity();
+  glFrustum(-width*extent,width*extent,-height*extent,height*extent,z,z*1.e8);
+  const auto m=camera.matrix();const float view[]={m[0],m[1],-m[2],0,m[4],m[5],-m[6],0,m[8],m[9],-m[10],0,
+    -(m[0]*m[3]+m[4]*m[7]+m[8]*m[11]),-(m[1]*m[3]+m[5]*m[7]+m[9]*m[11]),m[2]*m[3]+m[6]*m[7]+m[10]*m[11],1};
+  glMatrixMode(GL_MODELVIEW);glLoadMatrixf(view);
+  glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+  const auto to_view=ir::inverse(ir::Transform{m});
+  for(size_t i=0;i<geometry_.size();++i){
+    if(!visible_[i]||!geometry_[i]||geometry_[i]->volume)continue;
+    const auto &mesh=scene_->meshes[scene_->instances[i].mesh];
+    if(mesh.dynamic_palette)continue;
+    const auto &b=geometry_[i]->local_bounds(mesh);
+    if(b.empty)continue;
+    // 大地图中多数物体不在当前画面里，跳过视锥外的深度绘制。
+    const auto transform=to_view*transforms_[i];
+    ir::Bounds box;
+    for(float x:{b.minimum.x,b.maximum.x})for(float y:{b.minimum.y,b.maximum.y})for(float h:{b.minimum.z,b.maximum.z})
+      box.add(transform.point({x,y,h}));
+    const auto span=box.maximum.z*extent/z;
+    if(box.maximum.z<z||box.minimum.x>width*span||box.maximum.x<-width*span||
+       box.minimum.y>height*span||box.maximum.y<-height*span)continue;
+    draw_instance(i,true);
+  }
+  glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+  glBindBuffer(GL_ARRAY_BUFFER,0);glEnableClientState(GL_VERTEX_ARRAY);glEnableClientState(GL_COLOR_ARRAY);
+  glDisableClientState(GL_NORMAL_ARRAY);glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+  glVertexPointer(3,GL_FLOAT,sizeof(CrowdVertex),&vertices.front().position);
+  glColorPointer(4,GL_UNSIGNED_BYTE,sizeof(CrowdVertex),vertices.front().color.data());
+  glDrawArrays(GL_TRIANGLES,0,GLsizei(vertices.size()));
 }
 void HoverOverlay::draw_instance(size_t i,bool clay,int part) const {
   if(!geometry_[i])return;const auto &mesh=scene_->meshes[scene_->instances[i].mesh];

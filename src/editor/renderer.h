@@ -11,6 +11,7 @@
 #include "viewport/quality.h"
 #include "bench/telemetry.h"
 #include "city/runtime.h"
+#include "crowd/render.h"
 #include "water/document.h"
 #include "liquid/document.h"
 #include <deque>
@@ -20,7 +21,7 @@
 #include <condition_variable>
 
 namespace dfv::editor {
-enum class CaptureLayer {scene_thumbnail,ragdoll_pins};
+enum class CaptureLayer {scene_thumbnail,ragdoll_pins,crowd_preview};
 struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std::array<float,6> view{};};
 // 采样参数和可重建的视口画质；诊断可覆盖，降噪始终关闭。
 struct SamplingSettings : RenderQuality {
@@ -46,6 +47,9 @@ struct RenderStatus {
   uint64_t ragdoll_holds=0,ragdoll_clay_revision=0,ragdoll_refined_revision=0;
   uint64_t clay_presentations=0;
   city::Stats city;
+  crowd::Report crowds;
+  bool crowds_pending=false;
+  uint64_t crowd_preview_epoch=0;
   bool physics_busy=false,physics_committing=false,physics_prepared=false;
   uint64_t physics_applied=0;
   runtime::PhysicsStats physics;
@@ -97,6 +101,7 @@ struct RenderStatus {
   std::vector<bool> visible;
   uint64_t clicks=0,focus_requests=0,ground_requests=0;
   ir::Bounds selection_bounds;
+  int hit_person=-1;
   int hit_target=-1,hit_joint=-1,hovered=-1,hovered_joint=-1,width=0,height=0;
   size_t hovered_triangles=0;
   size_t material_hover_primitives=0;

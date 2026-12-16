@@ -38,6 +38,8 @@
 #include "editor/history_input.h"
 #include "editor/recovery.h"
 #include "city/panel.h"
+#include "crowd/panel.h"
+#include "crowd/session.h"
 #include "city/document.h"
 #include "water/document.h"
 #include "water/panel.h"
@@ -141,6 +143,9 @@ class Editor final:public EditorWindow {
   #include "editor/feedback_test.inl"
   #include "editor/render_profile.inl"
   #include "city/editor_ui.inl"
+  #include "crowd/editor_ui.inl"
+  #include "crowd/editor_test.inl"
+  #include "editor/camera_stop_test.inl"
   #include "water/editor_ui.inl"
   #include "liquid/editor_ui.inl"
   #include "liquid/editor_test.inl"
@@ -458,7 +463,7 @@ class Editor final:public EditorWindow {
         if(auto p=pending_parameters_.find({target.id,target.morphs[m].id});p!=pending_parameters_.end()) {submitted.values[t].morphs[m]=p->second.value;if(!p->second.unlimited) submitted.values[t].unlimited_morphs.erase(target.morphs[m].id);}
       runtime::sync_aliases(target,submitted.values[t]);
     }
-    if(previews){overlay_ragdolls(submitted);overlay_hd_nipples(submitted);}return submitted;
+    if(previews){overlay_crowds(submitted);overlay_ragdolls(submitted);overlay_hd_nipples(submitted);}return submitted;
   }
   void send() {if(powerpose_) powerpose_->cancel();if(document_){sync_geograft_visibility(hierarchy_,*document_,snapshot_);if(selected_>=0)sync_object_transform(*document_,snapshot_,size_t(selected_));}snapshot_.revision=next_revision();renderer_->edit(submitted_snapshot());bind_global_age();}
   GroundSelection ground_objects() const {
@@ -1138,9 +1143,9 @@ class Editor final:public EditorWindow {
     selected_=index;selected_joint_=joint;selected_light_=light;light_power_row_->setVisible(light>=0);
     std::string settings_owner;
     if(document_){if(light>=0)settings_owner=snapshot_.lights.at(size_t(light)).id;else if(index>=0)settings_owner=document_->catalog.targets.at(size_t(index)).id;else if(index==-2)settings_owner="@environment";else if(index==-3)settings_owner="@tonemapper";else if(auto *item=active_selection(hierarchy_))settings_owner=item->data(0,Qt::UserRole+3).toString().toStdString();}
-    for(auto *p:std::initializer_list<QWidget *>{parameters_,cloud_panel_,water_panel_,liquid_panel_,ground_panel_,physics_panel_,ragdoll_panel_?ragdoll_panel_->controls():nullptr,extension_panel_,light_power_row_})bind_widget_settings(p,settings_owner);
-    bind_water();bind_cloud();bind_liquid();
-    const bool show_morphs=!selected_water()&&!selected_cloud()&&!selected_liquid();
+    for(auto *p:std::initializer_list<QWidget *>{parameters_,cloud_panel_,water_panel_,liquid_panel_,crowd_panel_,ground_panel_,physics_panel_,ragdoll_panel_?ragdoll_panel_->controls():nullptr,extension_panel_,light_power_row_})bind_widget_settings(p,settings_owner);
+    bind_water();bind_cloud();bind_liquid();bind_crowd();
+    const bool show_morphs=!selected_water()&&!selected_cloud()&&!selected_liquid()&&selected_crowd_id().empty();
     parameters_->setVisible(show_morphs);
     for(auto *control:std::initializer_list<QWidget *>{refresh_parameters_,retry_parameters_,manual_morph_,apply_parameters_})if(control)control->setVisible(show_morphs);
     if(materials_){auto *item=active_selection(hierarchy_);const auto selection=tree_deletion_selection(hierarchy_);materials_->bind(document_,&snapshot_,index,index==-4&&item?item->data(0,Qt::UserRole+3).toString().toStdString():std::string{},selection.targets,selection.nodes);}
@@ -1153,7 +1158,7 @@ class Editor final:public EditorWindow {
       }
       garment_panel_->bind(regions,regions.empty()?std::set<std::string>{}:snapshot_.values.at(size_t(index)).disabled_deformation_regions);
     }
-    pose_status_->setVisible(!selected_water()&&!selected_cloud());
+    pose_status_->setVisible(!selected_water()&&!selected_cloud()&&selected_crowd_id().empty());
     if(chrome) {const int target=ground_target();chrome->bind_ground(target!=-1);if(ground_panel_)ground_panel_->bind(target!=-1,ground_ratio(target),ground_offset(target),ground_body_only(target),target==-4,selected_water()&&target>=0);}
     if(delete_) delete_->setEnabled(!loading_&&document_&&!tree_deletion_selection(hierarchy_).empty());
     if(renderer_) renderer_->select(document_?document_->generation:0,light<0?index:-1,joint,tree_selection(hierarchy_),index>=0&&light<0&&hierarchy_->selectedItems().size()==1,hierarchy_->selectedItems().size()==1?selected_group_:std::string{});
@@ -1184,7 +1189,7 @@ class Editor final:public EditorWindow {
     if(!selected_group_.empty()){bind_group();return;}
     if(index<0 || !document_) {auto *item=active_selection(hierarchy_);selection_->setText(index<=-4&&item?item->text(0):QStringLiteral("请先选择场景对象"));parameters_->bind(nullptr,nullptr);for(auto *spin:transform_) spin->setEnabled(false);return;}
     const auto &target=document_->catalog.targets[size_t(index)];selection_->setText(text(target.label));
-    if(selected_water()||selected_cloud()||selected_liquid()){parameters_->bind(nullptr,nullptr);return;}
+    if(selected_water()||selected_cloud()||selected_liquid()||!selected_crowd_id().empty()){parameters_->bind(nullptr,nullptr);return;}
     const auto &values=snapshot_.values[size_t(index)];
     const auto &t=values.transform;
     const float data[]={t.translation_cm.x,t.translation_cm.y,t.translation_cm.z,t.rotation_degrees.x,t.rotation_degrees.y,t.rotation_degrees.z,t.scale.x*100,t.scale.y*100,t.scale.z*100};
@@ -1272,6 +1277,8 @@ class Editor final:public EditorWindow {
     if(extension_test_){report["scope"]=global_age_test_?"global-age":extension_module_target_.empty()?"native-growth-weight-and-dufex":"weight-module-assignment";report["checks"]=extension_checks_;}
     if(dufex_test_)report["scope"]="dufex-v2-save-thumbnail-camera-reopen-native-independence";
     if(empty_test_)report["scope"]="empty-startup-refresh";
+    if(camera_stop_test_){report["scope"]="camera-stop";report["checks"]=camera_stop_.records;}
+    if(crowd_test_){report["scope"]="crowd";report["checks"]=crowd_checks_;}
     if(city_test_){report["scope"]="city-generation-lod-materials-history-reopen";report["checks"]=city_checks_;report["city_stage"]=city_test_stage_;}
     if(water_test_){report["scope"]=water_scene_test_?"water-full-scene-create-lod-time-undo":"water-menu-coast-time-history-save";report["checks"]=water_checks_;report["water_stage"]=water_test_stage_;}
     if(cloud_test_){report["scope"]="cloud-menu-static-time-history-save";report["checks"]=cloud_checks_;report["cloud_stage"]=cloud_test_stage_;}
@@ -1712,6 +1719,7 @@ class Editor final:public EditorWindow {
     city_tick();
     water_tick();
     liquid_tick();
+    crowd_tick();
     cloud_tick();
     update_history_actions();
     if(recovery_)recovery_error_=recovery_->error();
@@ -1732,6 +1740,8 @@ class Editor final:public EditorWindow {
     if(history_test_){history_test_tick(state);return;}
     if(preset_test_){preset_test_tick(state);return;}
     if(city_test_){city_test_tick(state);return;}
+    if(crowd_test_){crowd_test_tick(state);return;}
+    if(camera_stop_test_){camera_stop_tick(state);return;}
     if(liquid_test_){liquid_test_tick(state);return;}
     if(water_test_){water_test_tick(state);return;}
     if(cloud_test_){cloud_test_tick(state);return;}
@@ -1847,7 +1857,11 @@ class Editor final:public EditorWindow {
       for(QTreeWidgetItemIterator it(hierarchy_);*it;++it) if((*it)->data(0,Qt::UserRole).toInt()==-4) (*it)->setExpanded(true);
       screen()->grabWindow(winId()).save(QString::fromStdWString((output_/"reopened-scene.png").wstring()));finish_test(true);return;
     }
-    if(!loading_&&document_&&state.generation==document_->generation&&state.clicks!=clicks_) {clicks_=state.clicks;choose(state.hit_target,state.hit_joint,state.hit_toggle);}
+    if(!loading_&&document_&&state.generation==document_->generation&&state.clicks!=clicks_) {
+      clicks_=state.clicks;choose(state.hit_target,state.hit_joint,state.hit_toggle);
+      if(state.hit_person>=0&&selected_==state.hit_target&&!selected_crowd_id().empty())
+        crowd_panel_->select_person(uint32_t(state.hit_person));
+    }
     if(state.graphics_recovering) {statusBar()->showMessage(QStringLiteral("正在恢复渲染（%1/2）… 场景修改已保留").arg(std::max(1u,state.graphics_attempts)));return;}
     if(!state.error.empty()) {statusBar()->showMessage(QStringLiteral("渲染错误：")+text(state.error));if(self_test_) finish_test(false,state.error);return;}
     if(!state.edit_error.empty()) {statusBar()->showMessage(QStringLiteral("本次编辑未应用：")+text(state.edit_error));if(self_test_) finish_test(false,state.edit_error);return;}
@@ -1998,7 +2012,7 @@ class Editor final:public EditorWindow {
     if(capture_test_) {
       if(QDateTime::currentMSecsSinceEpoch()-test_started_>900000) {finish_test(false,"场景显示验证超时");return;}
       // 切换镜头后不能用上一视角的完成状态通过截图验收。
-      if(state.camera.epoch!=renderer_->input_camera().epoch||state.preview)return;
+      if(state.camera.epoch!=renderer_->input_camera().epoch||state.preview||state.crowds_pending)return;
       if(document_&&state.generation==document_->generation&&state.presented_revision==snapshot_.revision&&state.presented_epoch==state.requested_epoch&&state.samples>=(capture_seconds_>0?1:capture_samples_)) {
         if(test_stage_==0&&capture_view_) {choose(-1);renderer_->camera_view(*capture_view_);capture_started_=QDateTime::currentMSecsSinceEpoch();test_stage_=1;return;}
         if(test_stage_==0&&!capture_targets_.empty()) {
@@ -2021,6 +2035,10 @@ class Editor final:public EditorWindow {
           if(!capture_timed_) {if(elapsed<capture_seconds_) return;save("timed");capture_timed_=true;}
           if(state.samples<capture_samples_&&elapsed<capture_seconds_*4) return;
           save("reference");
+        }
+        if(!snapshot_.crowds.empty()){
+          const auto image=crowd_test_image();if(image.isNull())return;
+          if(!image.save(QString::fromStdWString((output_/"crowd-viewport.png").wstring()))){finish_test(false,"人群视口保存失败");return;}
         }
         screen()->grabWindow(winId()).save(QString::fromStdWString((output_/"scene.png").wstring()));finish_test(true);
       }return;
@@ -2285,6 +2303,7 @@ public:
     auto *morph_body=new QWidget;auto *morph_layout=new QVBoxLayout(morph_body);morph_layout->setContentsMargins(0,0,0,0);properties->addWidget(morph_body);
     parameters_=new ParameterPanel;parameters_->shared_scroll(property_scroll);parameters_->changed=[this](size_t index,double value) {set_morph(index,value);};morph_layout->addWidget(parameters_);
     water_panel_=new water::Panel;morph_layout->addWidget(water_panel_);
+    install_crowd_panel(morph_layout);
     liquid_panel_=new liquid::Panel;morph_layout->addWidget(liquid_panel_);
     liquid_panel_->changed=[this](const liquid::System &s){edit_liquid(s);};
     liquid_panel_->run=[this](bool reset){if(auto *s=selected_liquid())run_liquid(*s,reset,reset?0:s->frames);};
@@ -2394,6 +2413,8 @@ public:
     auto *create_water=create->addAction(QStringLiteral("水体"));create_water->setObjectName("CreateWater");connect(create_water,&QAction::triggered,this,[this]{generate_water({}, {},false);});
     auto *create_liquid_action=create->addAction(QStringLiteral("液体球"));create_liquid_action->setObjectName("CreateLiquid");connect(create_liquid_action,&QAction::triggered,this,[this]{create_liquid();});
     auto *create_cloud=create->addAction(QStringLiteral("体积云"));create_cloud->setObjectName("CreateCloud");connect(create_cloud,&QAction::triggered,this,[this]{generate_cloud({});});
+    auto *create_crowd_action=create->addAction(QStringLiteral("人群"));create_crowd_action->setObjectName("CreateCrowd");
+    connect(create_crowd_action,&QAction::triggered,this,[this]{create_crowd();});
     install_city_ui(create);
     connect(create->addAction(QStringLiteral("面光源")),&QAction::triggered,this,[this] {add_light();});
     auto *view=chrome->menus()->addMenu(QStringLiteral("视图"));for(auto *d:findChildren<QDockWidget *>()) view->addAction(d->toggleViewAction());
@@ -2483,7 +2504,7 @@ public:
     QMainWindow::closeEvent(event);
   }
 
-  ~Editor() override {closing_=true;clear_ragdolls();retired_ragdolls_.clear();liquid_sessions_.clear();loader_.request_stop();if(loader_.joinable()) loader_.join();if(history_input_){delete history_input_;history_input_=nullptr;}if(history_)history_->finish_gesture();auto final_state=recovery_?std::optional<EditState>(capture_edit()):std::nullopt;renderer_.reset();if(recovery_&&final_state){recovery_->checkpoint(std::move(*final_state),roots_,true);recovery_->flush();}}
+  ~Editor() override {closing_=true;crowd_runs_.clear();clear_ragdolls();retired_ragdolls_.clear();liquid_sessions_.clear();loader_.request_stop();if(loader_.joinable()) loader_.join();if(history_input_){delete history_input_;history_input_=nullptr;}if(history_)history_->finish_gesture();auto final_state=recovery_?std::optional<EditState>(capture_edit()):std::nullopt;renderer_.reset();if(recovery_&&final_state){recovery_->checkpoint(std::move(*final_state),roots_,true);recovery_->flush();}}
   void options_test() {options_test_=self_test_=true;}
   void navigation_test() {navigation_test_=self_test_=true;}
   void interaction_test() {interaction_test_=self_test_=true;for(auto *timer:findChildren<QTimer *>()) if(timer->interval()==50) timer->setInterval(16);}
@@ -2502,6 +2523,13 @@ public:
   void feedback_test(){feedback_test_=true;self_test_=true;}
   void city_test(){city_test_=self_test_=true;}
   void water_test(){water_test_=self_test_=true;}
+  void crowd_test(){
+    crowd_test_=self_test_=true;renderer_->automated_pointer();
+    for(auto *timer:findChildren<QTimer *>())if(timer->interval()==50)timer->setInterval(16);
+  }
+  void camera_stop_test(bool sweep){camera_stop_test_=self_test_=true;camera_sweep_=sweep;renderer_->automated_pointer();
+    for(auto *timer:findChildren<QTimer *>())if(timer->interval()==50)timer->setInterval(16);
+  }
   void liquid_test(){liquid_test_=self_test_=true;}
   void cloud_test(){cloud_test_=self_test_=true;}
   void water_scene_test(){water_scene_test_=water_test_=self_test_=true;}
@@ -2562,6 +2590,7 @@ public:
           for(const auto &[id,value]:loaded_snapshot.group_transforms)merged_snapshot.group_transforms[prefix+id]=value;
           for(const auto &[id,value]:loaded_snapshot.node_properties)merged_snapshot.node_properties[prefix+id]=value;
           for(const auto &[id,value]:loaded_snapshot.instance_ground)merged_snapshot.instance_ground[prefix+id]=value;
+          for(const auto &[id,value]:loaded_snapshot.crowds)merged_snapshot.crowds[prefix+id]=value;
           for(const auto &[id,value]:loaded_snapshot.city_views)merged_snapshot.city_views[prefix+id]=value;
           for(const auto &[id,value]:loaded_snapshot.parameter_settings)if(!id.starts_with("@"))merged_snapshot.parameter_settings[prefix+id]=value;
           for(size_t l=0;l<loaded_snapshot.lights.size();++l){auto value=loaded_snapshot.lights[l];value.id=prefix+value.id;merged_snapshot.lights.at(first_light+l)=value;}
@@ -2590,6 +2619,7 @@ public:
           if(!previous_document)extension_file_=sidecar;
           if(preserve||previous_document){for(const auto &entry:previous.city_views)snapshot_.city_views[entry.first]=entry.second;}
           if(!previous_document)liquid_sessions_.clear();
+          if(preserve||previous_document)for(const auto &entry:previous.crowds)if(document_->crowds.contains(entry.first))snapshot_.crowds[entry.first]=entry.second;
           if(preserve||previous_document)for(const auto &entry:previous.liquid_overrides)if(document_->liquids.contains(entry.first))snapshot_.liquid_overrides[entry.first]=entry.second;
           if(preserve||previous_document)for(const auto &w:previous.water_overrides)if(water::find(document_->waters,w->id))snapshot_.water_overrides.push_back(w);
           if(preserve||previous_document)for(const auto &v:previous.cloud_overrides)if(cloud::find(document_->clouds,v->id))snapshot_.cloud_overrides.push_back(v);
@@ -2622,9 +2652,10 @@ public:
           rebuild_hierarchy();
           if(preserve||previous_document){auto incoming=snapshot_.pose_pins;snapshot_.pose_pins=pose_pins_;snapshot_.pose_pins.insert(snapshot_.pose_pins.end(),incoming.begin(),incoming.end());}
           pose_pins_=snapshot_.pose_pins;pins_generation_=document_->generation;renderer_->pose_pins(pose_pins_);
-          renderer_->set_document(document_,submitted_snapshot(),!previous_document);select(-1);
-          if(!previous_document&&snapshot_.view)renderer_->camera_view(*snapshot_.view);
-          if(capture_view_) renderer_->camera_view(*capture_view_);
+          // 首次准备几何时就使用存档视角，避免先按整个场景的远景生成一批人。
+          const auto initial_view=capture_view_?capture_view_:(previous_document?std::nullopt:snapshot_.view);
+          if(initial_view)renderer_->camera_view(*initial_view);
+          renderer_->set_document(document_,submitted_snapshot(),!previous_document&&!initial_view);select(-1);
           const auto first=previous_document?previous_document->catalog.targets.size():0;
           if(first<document_->catalog.targets.size()) choose(int(first));else if(hierarchy_->topLevelItemCount()) hierarchy_->setCurrentItem(hierarchy_->topLevelItem(0));
           if(!preserve&&!previous_document)saved_scene_contents_[scene_identity_]=scene_content(snapshot_);
@@ -2662,6 +2693,8 @@ int main(int argc,char **argv) {
   parser.addOption({"workflow-test",QStringLiteral("验证射线、部位 Morph 与视口缩放后退出")});
   parser.addOption({"head-selection-test",QStringLiteral("验证三级头部选择及绑定服装射线后退出")});
   parser.addOption({"options-test",QStringLiteral("验证环境 / 色调参数及 F / WASDQE 导航后退出")});
+  parser.addOption({"camera-stop-test",QStringLiteral("测量相机停下到恢复完整画面所需时间")});
+  parser.addOption({"camera-sweep",QStringLiteral("相机停顿测试中连续大幅环绕、平移和缩放")});
   parser.addOption({"navigation-test",QStringLiteral("验证移动预览、第一人称转头与静止恢复后退出")});
   parser.addOption({"interaction-test",QStringLiteral("副屏短操作：记录尺寸、停靠面板、相机及角色移动的延迟")});
   parser.addOption({"keep-open-after-test",QStringLiteral("导航验收完成后保留客户端供手动体验")});
@@ -2704,6 +2737,7 @@ int main(int argc,char **argv) {
   parser.addOption({"ragdoll-ui-test",QStringLiteral("验证角色部位固定、布娃娃逐帧预览与姿势恢复")});
   parser.addOption({"hd-nipple-physics-test",QStringLiteral("验证 HD nipples 附件独立解算、蒙皮接缝和姿势保存")});
   parser.addOption({"liquid-acceptance",QStringLiteral("同时实测并渲染水球、直筒杯和指定 Genesis 8 角色的前臂"),"actor.duf"});
+  parser.addOption({"crowd-ui-test",QStringLiteral("验证人群投影、分布、碰撞、定格保存和十亿级远景")});
   parser.addOption({"liquid-ui-test",QStringLiteral("验证液体菜单、可变拓扑、材质编辑与连续模拟")});
   parser.addOption({"empty-test",QStringLiteral("验证默认空场景及移动缩放后的视口刷新")});
   parser.addOption({"extension-test",QStringLiteral("副屏验证生长、重量、密度、折叠与 DUFEX 保存重开")});
@@ -2751,13 +2785,15 @@ int main(int argc,char **argv) {
     auto project=ProjectSettings::load(project_file);
     project.content_roots=ProjectSettings::normalize(parser.values("content-root")+project.content_roots);
     if(parser.isSet("liquid-acceptance")){std::vector<std::filesystem::path> roots;for(const auto &r:project.content_roots)roots.push_back(file_path(r));return dfv::liquid::bench::render_batch(output,file_path(parser.value("liquid-acceptance")),roots);}
-    Editor editor(output,std::move(project),parser.isSet("self-test")||parser.isSet("liquid-ui-test")||parser.isSet("extension-test")||parser.isSet("weight-module-test")||parser.isSet("global-age-test")||parser.isSet("cloud-test")||parser.isSet("water-test")||parser.isSet("water-scene-test")||parser.isSet("city-test")||parser.isSet("ragdoll-ui-test")||parser.isSet("hd-nipple-physics-test")||parser.isSet("physics-ui-test")||parser.isSet("render-profile")||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||parser.isSet("rebuild-test")||parser.isSet("wear-test")||parser.isSet("reload-test")||parser.isSet("lifecycle-test")||parser.isSet("scene-reopen-test")||parser.isSet("lazy-test")||parser.isSet("interaction-test"),parser.isSet("reload-test")?file_path(parser.value("reload-test")):std::filesystem::path{},
+    Editor editor(output,std::move(project),parser.isSet("self-test")||parser.isSet("camera-stop-test")||parser.isSet("crowd-ui-test")||parser.isSet("liquid-ui-test")||parser.isSet("extension-test")||parser.isSet("weight-module-test")||parser.isSet("global-age-test")||parser.isSet("cloud-test")||parser.isSet("water-test")||parser.isSet("water-scene-test")||parser.isSet("city-test")||parser.isSet("ragdoll-ui-test")||parser.isSet("hd-nipple-physics-test")||parser.isSet("physics-ui-test")||parser.isSet("render-profile")||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||parser.isSet("rebuild-test")||parser.isSet("wear-test")||parser.isSet("reload-test")||parser.isSet("lifecycle-test")||parser.isSet("scene-reopen-test")||parser.isSet("lazy-test")||parser.isSet("interaction-test"),parser.isSet("reload-test")?file_path(parser.value("reload-test")):std::filesystem::path{},
       parser.isSet("pose-test")?file_path(parser.value("pose-test")):parser.isSet("pose")?file_path(parser.value("pose")):std::filesystem::path{},parser.isSet("pose-test"),parser.isSet("formula-test"),sampling);
     editor.test_parameters(parser.values("test-parameter"));
     if(parser.isSet("history-test"))editor.history_test();
     if(parser.isSet("preset-test"))editor.preset_test();
     if(parser.isSet("city-test"))editor.city_test();
     if(parser.isSet("water-test"))editor.water_test();
+    if(parser.isSet("crowd-ui-test"))editor.crowd_test();
+    if(parser.isSet("camera-stop-test"))editor.camera_stop_test(parser.isSet("camera-sweep"));
     if(parser.isSet("liquid-ui-test"))editor.liquid_test();
     if(parser.isSet("cloud-test"))editor.cloud_test();
     if(parser.isSet("water-scene-test"))editor.water_scene_test();

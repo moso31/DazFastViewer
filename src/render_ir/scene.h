@@ -212,6 +212,8 @@ struct Mesh {
   std::vector<std::string> material_slots;
   std::vector<std::string> polygon_groups;
   bool smooth=true;
+  // 人群等相机相关网格可以在不同细节等级下使用不同的材质槽。
+  bool dynamic_palette=false;
   std::vector<Curve> curves;
   bool draws(const Triangle &t) const {return !std::binary_search(hidden_polygons.begin(),hidden_polygons.end(),t.source_polygon);}
 };

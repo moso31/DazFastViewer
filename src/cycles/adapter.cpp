@@ -334,11 +334,20 @@ void CyclesAdapter::environment(const ir::RenderOptions &options) {
   background_light_->set_use_mis(mode!=3);background_light_->set_map_resolution(night?2048:0);background_light_->tag_update(&scene_);
   for(size_t i=0;i<lights_.size();++i) {lights_[i]->set_strength(ir::scene_lights(options)?vector(light_power_[i]):zero_float3());lights_[i]->tag_update(&scene_);}
 }
+// 没有可见面时 Cycles 可能跳过材质编译。必须在插槽增加引用计数之前调用
+// tag_used，才能识别从零引用恢复的材质。set_used_shaders 会接管传入的数组。
+static void bind_geometry_shaders(ccl::Scene &scene,ccl::Geometry &geometry,const std::vector<ccl::Shader *> &shaders) {
+  ccl::array<ccl::Node *> used(shaders.size());
+  for(size_t i=0;i<shaders.size();++i) {
+    shaders[i]->tag_used(&scene);
+    used[i]=shaders[i];
+  }
+  geometry.set_used_shaders(used);
+}
 #include "cycles/graft_geometry.inl"
 #include "cycles/synchronize.inl"
 void CyclesAdapter::rebase(const ir::Camera &camera,float navigation_radius) {
-  // 导航预览期间原点保持稳定，避免每跨 1 米就更新所有实例/BVH。
-  // 大距离跳转仍立即重定位；导航结束后在完整采样前恢复原有半米精度。
+  // 允许的相对偏移由取景距离决定，跨越范围时才重定位所有实例和加速结构。
   const auto &v=camera.transform.value;
   if(navigation_radius>0&&std::max({std::abs(v[3]-render_origin_.x),std::abs(v[7]-render_origin_.y),std::abs(v[11]-render_origin_.z)})<=navigation_radius)return;
   if(!set_render_origin(camera))return;
@@ -395,7 +404,12 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
   if(delta.camera||(camera_navigation_&&!navigating)) {
     const auto c=delta.camera?*delta.camera:source_.camera;auto &camera=*scene_.camera;
     // 特写仍使用小原点范围，避免透明眼层等细小间隙在导航中丢失。
-    rebase(c,navigating?std::clamp(navigation_distance*16.f,.5f,64.f):0.f);
+    // 远景相机每次旋转都可能移动数百米。按焦点距离给远景留出移动范围，
+    // 特写和无取景距离的精确同步沿用原来的半米精度。
+    const float radius=navigation_distance>2.f?.5f*navigation_distance:0.f;
+    // 中等距离环绕或快速拉远也可能跨过几十米。导航中给出至多一公里的
+    // 余量，近景仍按视距收紧，停稳后按原精度恢复。
+    rebase(c,navigating?std::max(radius,std::clamp(navigation_distance*16.f,.5f,1024.f)):radius);
     camera.set_camera_type(ccl::CAMERA_PERSPECTIVE);camera.set_full_width(c.width);camera.set_full_height(c.height);
     camera.set_fov(c.fov);camera.set_matrix(transform(c.transform,render_origin_));camera.compute_auto_viewplane();
     // Cycles 的 FLT_MAX 表示无限远裁剪；大地形聚焦后可远超默认 100 千米。

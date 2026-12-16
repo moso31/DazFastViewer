@@ -2,6 +2,7 @@
 #include "editor/prop_split.h"
 #include "editor/object_extension.h"
 #include "city/document.h"
+#include "crowd/document.h"
 #include "water/document.h"
 #include "liquid/document.h"
 #include "cloud/document.h"
@@ -97,6 +98,7 @@ void replay(Document &d,J operations,const std::vector<fs::path> &roots,const fs
     else if(kind=="city") {auto config=city::config_from_json(op.at("config"));if(config.directory.is_relative())config.directory=folder/config.directory;city::install(d,city::generate(config,op.at("id"),roots,progress),false);}
     else if(kind=="city_remove")city::remove(d,op.at("id"),false);
     else if(kind=="water")water::install(d,water::from_json(op.at("water")),false);
+    else if(kind=="crowd")crowd::install(d,op.at("id"),op.at("base_z"),roots,false);
     else if(kind=="liquid"){
       auto system=liquid::from_json(op.at("liquid"));liquid::install(d,system,false);
       op["liquid"]=liquid::json(system);
@@ -168,6 +170,7 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
   validate_node_properties(d,s.node_properties);j["node_properties"]=J::object();for(const auto &[id,v]:s.node_properties)j["node_properties"][id]={{"visible",v.visible},{"selectable",v.selectable}};
   validate_instance_ground(d.loaded.scene,s.instance_ground);j["instance_ground"]=J::object();for(const auto &[id,v]:s.instance_ground)j["instance_ground"][id]={{"offset_m",v.offset_m},{"ratio",v.ratio},{"offset_cm",v.offset_cm},{"body_only",v.body_only}};
   if(water_state){j["waters"]=J::array();for(const auto &w:s.water_overrides)j["waters"].push_back(water::json(*w));}
+  if(water_state)for(const auto &[id,c]:s.crowds)j["crowds"][id]=crowd::json(c);
   if(water_state&&!s.liquid_overrides.empty()) {
     j["liquids"]=J::array();
     for(const auto &[id,system]:s.liquid_overrides)j["liquids"].push_back(liquid::json(system));
@@ -182,6 +185,10 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
   water::Waters waters;for(const auto &value:j.value("waters",J::array())){auto w=water::from_json(value);const auto *base=water::find(d.waters,w->id);if(!base||water::find(waters,w->id)||w->config.x!=base->config.x||w->config.y!=base->config.y||w->config.level!=base->config.level)throw std::runtime_error("水体参数快照引用无效");waters.push_back(std::move(w));}
   auto next=s;
   next.liquid_overrides.clear();
+  if(j.contains("crowds"))for(const auto &[id,value]:j.at("crowds").items()){
+    if(!d.crowds.contains(id))throw std::runtime_error("人群体积引用无效");
+    next.crowds[id]=crowd::from_json(value);
+  }
   for(const auto &value:j.value("liquids",J::array())) {
     auto system=liquid::from_json(value);
     if(!d.liquids.contains(system.id)||!next.liquid_overrides.emplace(system.id,system).second)

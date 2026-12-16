@@ -2,26 +2,41 @@
 static bool same_topology(const ir::Mesh &a,const ir::Mesh &b) {
   return runtime::same_mesh_topology(a,b);
 }
-bool CyclesAdapter::update_water_meshes(const ir::Scene &source,const std::vector<uint32_t> &indices){
+bool CyclesAdapter::update_dynamic_meshes(const ir::Scene &source,const std::vector<uint32_t> &indices){
   using namespace ccl;
   if(!loaded_||source.instances.size()!=source_.instances.size()||source.meshes.size()!=source_.meshes.size())return false;
   std::vector<ir::Mesh> prepared;prepared.reserve(indices.size());
   for(auto index:indices){
     if(index>=source.meshes.size())return false;const auto &data=source.meshes[index],&old=source_.meshes[index];
-    if(data.id!=old.id||data.material_slots!=old.material_slots||data.water_foam.size()!=data.positions.size()||subdivisions_[index].active()||!hairs_[index].empty())return false;
-    for(size_t i=0;i<source.instances.size();++i)if(source.instances[i].mesh==index){const auto &instance=source.instances[i];if(graft_bindings_[i].group>=0||instance.materials.size()!=1||!source.materials[instance.materials[0]].water)return false;if(instance.visible&&meshes_[index].empty()&&!data.triangles.empty())return false;}
+    if(data.id!=old.id||data.material_slots!=old.material_slots||subdivisions_[index].active()||!hairs_[index].empty())return false;
+    const bool palette=data.dynamic_palette;
+    if(palette!=old.dynamic_palette||!data.hidden_polygons.empty()||!data.displacement_rest.empty())return false;
+    if(palette){
+      // 从空网格创建对象或销毁最后一个面时，仍由完整同步负责节点的生命周期。
+      if(data.triangles.empty()||meshes_[index].empty()||!data.water_foam.empty())return false;
+    }else if(data.water_foam.size()!=data.positions.size())return false;
+    for(size_t i=0;i<source.instances.size();++i)if(source.instances[i].mesh==index){
+      const auto &instance=source.instances[i];
+      if(graft_bindings_[i].group>=0||source_.instances[i].materials!=instance.materials)return false;
+      if(!palette&&(instance.materials.size()!=1||!source.materials[instance.materials[0]].water))return false;
+      if(instance.visible&&meshes_[index].empty()&&!data.triangles.empty())return false;
+    }
     for(auto *mesh:meshes_[index])if(mesh->transform_applied)return false;
     ir::Scene check;check.meshes.push_back(data);check.validate();prepared.push_back(std::move(check.meshes[0]));
   }
   for(size_t k=0;k<indices.size();++k){const auto index=indices[k];auto &data=prepared[k];const auto old_count=source_.meshes[index].triangles.size();
     for(auto *mesh:meshes_[index]){
-      auto shaders=mesh->get_used_shaders();const auto old_triangles=mesh->num_triangles();
+      // 上面已核对材质槽和实例绑定，保留原引用，只更新面对应的槽编号。
+      const auto old_triangles=mesh->num_triangles();
       mesh->clear(true);mesh->resize_mesh(int(data.positions.size()),int(data.triangles.size()));
       auto *uv=mesh->attributes.add(ATTR_STD_UV,ustring("UVMap"))->data_for_write<float2>();
       for(size_t face=0;face<data.triangles.size();++face){const auto &t=data.triangles[face];for(size_t c=0;c<3;++c){mesh->get_triangles()[face*3+c]=int(t.vertices[c]);uv[face*3+c]=make_float2(t.uv[c].x,t.uv[c].y);}mesh->get_shader()[face]=t.material_slot;mesh->get_smooth()[face]=data.smooth;}
       auto *positions=mesh->get_position_for_write();for(size_t v=0;v<data.positions.size();++v)positions[v]=vector(data.positions[v]);
-      auto *foam=mesh->attributes.add(ustring("dfv_water_foam"),TypeFloat,ATTR_ELEMENT_VERTEX)->data_for_write<float>();std::copy(data.water_foam.begin(),data.water_foam.end(),foam);
-      mesh->set_used_shaders(shaders);mesh->tag_position_modified();mesh->compute_bounds();mesh->tag_update(&scene_,true);
+      if(!data.water_foam.empty()){
+        auto *foam=mesh->attributes.add(ustring("dfv_water_foam"),TypeFloat,ATTR_ELEMENT_VERTEX)->data_for_write<float>();
+        std::copy(data.water_foam.begin(),data.water_foam.end(),foam);
+      }
+      mesh->tag_position_modified();mesh->compute_bounds();mesh->tag_update(&scene_,true);
       stats_.unique_triangles=stats_.unique_triangles-old_triangles+mesh->num_triangles();++stats_.geometry_updates;++stats_.topology_updates;
     }
     for(size_t i=0;i<source_.instances.size();++i)if(source_.instances[i].mesh==index&&!objects_[i].empty())stats_.triangles=stats_.triangles-old_count+data.triangles.size();
@@ -86,7 +101,8 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
   std::vector<bool> active_materials(source.materials.size(),!prune_hidden_);
   if(prune_hidden_) for(const auto &instance:source.instances) if(instance.visible) {
     const auto &mesh=source.meshes[instance.mesh];
-    for(const auto &t:mesh.triangles) if(mesh.draws(t)) active_materials[instance.materials[t.material_slot]]=true;
+    if(mesh.dynamic_palette)for(auto slot:instance.materials)active_materials[slot]=true;
+    else for(const auto &t:mesh.triangles) if(mesh.draws(t)) active_materials[instance.materials[t.material_slot]]=true;
     for(const auto &c:mesh.curves) active_materials[instance.materials[c.material_slot]]=true;
   }
   std::vector<Shader *> shaders;std::vector<ir::Material> canonical;std::vector<float> bumps;
@@ -153,7 +169,6 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
       const auto old=old_geometry.find(key);if(old!=old_geometry.end()) geometry=old->second;
       const bool shader_changed=std::any_of(key.second.begin(),key.second.end(),[&](auto *s){return modified_shaders.contains(s);});
       const bool positions_changed=previous_mesh[index]<0||data.positions!=source_.meshes[size_t(previous_mesh[index])].positions||data.displacement_rest!=source_.meshes[size_t(previous_mesh[index])].displacement_rest||data.water_foam!=source_.meshes[size_t(previous_mesh[index])].water_foam;
-      array<Node *> used(key.second.size());for(size_t m=0;m<used.size();++m) used[m]=key.second[m];
       if(!data.triangles.empty()&&graft_bindings[size_t(&instance-source.instances.data())].group<0) {
         const bool rebuild=topology_changed[index]||!geometry.mesh;
         if(!geometry.mesh) geometry.mesh=scene_.create_node<Mesh>();auto *mesh=geometry.mesh;retired_geometry.erase(mesh);
@@ -175,7 +190,7 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
             std::copy(data.water_foam.begin(),data.water_foam.end(),foam);
           }
           for(auto attribute:{ATTR_STD_VERTEX_NORMAL,ATTR_STD_POSITION_UNDISPLACED,ATTR_STD_NORMAL_UNDISPLACED,ATTR_STD_UV_TANGENT_UNDISPLACED,ATTR_STD_UV_TANGENT_SIGN_UNDISPLACED}) mesh->attributes.remove(attribute);
-          mesh->set_used_shaders(used);mesh->tag_position_modified();mesh->compute_bounds();mesh->tag_update(&scene_,rebuild);if(loaded_) ++stats_.geometry_updates;changed=true;
+          bind_geometry_shaders(scene_,*mesh,key.second);mesh->tag_position_modified();mesh->compute_bounds();mesh->tag_update(&scene_,rebuild);if(loaded_) ++stats_.geometry_updates;changed=true;
         }
         meshes[index].push_back(mesh);++stats_.meshes;stats_.unique_triangles+=mesh->num_triangles();
       } else geometry.mesh=nullptr;
@@ -190,7 +205,7 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
             hair->get_curve_first_key()[c]=int(first);hair->get_curve_shader()[c]=int(curve.material_slot);uv[c]=make_float2(curve.uv.x,curve.uv.y);
             for(size_t k=0;k<curve.vertices.size();++k) {const float t=float(k)/float(curve.vertices.size()-1);positions[first]=vector(data.positions[curve.vertices[k]]);radii[first]=std::max(1e-8f,m.hair_root_radius*(1-t)+m.hair_tip_radius*t);intercept[first]=t;++first;}
           }
-          hair->set_used_shaders(used);hair->tag_position_modified();hair->compute_bounds();hair->tag_update(&scene_,true);if(loaded_) ++stats_.geometry_updates;changed=true;
+          bind_geometry_shaders(scene_,*hair,key.second);hair->tag_position_modified();hair->compute_bounds();hair->tag_update(&scene_,true);if(loaded_) ++stats_.geometry_updates;changed=true;
         }
         hairs[index].push_back(std::move(binding));stats_.curves+=data.curves.size();
       } else geometry.hair=nullptr;

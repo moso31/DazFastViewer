@@ -121,7 +121,12 @@ void PickingScene::prepare_delta(const ir::Scene &scene,const ir::Delta &delta,c
 }
 void PickingScene::swap_delta(PickingScene &p,const ir::Scene &scene,const ir::Delta &delta) {
   std::vector<uint8_t> dirty(instances_.size());
-  for(const auto &e:delta.meshes){std::swap(meshes_[e.index],p.meshes_[e.index]);for(size_t i=0;i<instances_.size();++i)if(scene.instances[i].mesh==e.index)dirty[i]=1;}
+  for(const auto &e:delta.meshes){
+    std::swap(meshes_[e.index],p.meshes_[e.index]);
+    // 不可选的对象在后台可以跳过建树，重新允许点选时必须补建。
+    std::swap(used_meshes_[e.index],p.used_meshes_[e.index]);
+    for(size_t i=0;i<instances_.size();++i)if(scene.instances[i].mesh==e.index)dirty[i]=1;
+  }
   for(const auto &e:delta.instances)dirty[e.index]=1;
   for(size_t i=0;i<dirty.size();++i)if(dirty[i])std::swap(instances_[i],p.instances_[i]);
   stats_.mesh_builds+=p.stats_.mesh_builds;stats_.instance_updates+=p.stats_.instance_updates;

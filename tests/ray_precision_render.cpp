@@ -67,6 +67,16 @@ int main(int argc,char **argv){const auto output=fs::absolute(argc>1?argv[1]:"ar
     const auto synced=scene.camera->get_matrix();check(std::max({std::abs(synced.x.w),std::abs(synced.y.w),std::abs(synced.z.w)})<=.50001f,"Full sync changed origin without updating camera");
     // 超过预览范围的瞬移及时重定位，防止无限积累坐标误差。
     move.camera->transform.value[3]+=1000;adapter.apply(move,true,4);check(adapter.stats().origin_updates==before+2,"Large navigation jump did not rebase");
+    move.camera->transform.value[3]+=100;adapter.apply(move,true,53);
+    check(adapter.stats().origin_updates==before+2,"Map orbit invalidated the scene during navigation");
+    // 模拟远景短拖动。可视距离内松手不应再标记全场景对象为脏。
+    move.camera=source.camera;move.camera->transform.value[3]+=3600;
+    adapter.apply(move,true,3600);const auto distant=adapter.stats().origin_updates;
+    for(int k=0;k<10;++k){move.camera->transform.value[3]+=50;adapter.apply(move,true,3600);}
+    adapter.apply({},false,3600);
+    check(adapter.stats().origin_updates==distant,"Distant orbit invalidated the scene on release");
+    move.camera->transform.value[3]+=2200;adapter.apply(move,true,3600);
+    check(adapter.stats().origin_updates>distant,"Distant navigation accumulated excessive drift");
     // 在预览状态回到眼球特写，再用空增量结束导航。
     move.camera=source.camera;adapter.apply(move,true,.0039f);const auto close=scene.camera->get_matrix();check(std::max({std::abs(close.x.w),std::abs(close.y.w),std::abs(close.z.w)})<=.50001f,"Close-up navigation lost precise origin");adapter.apply({});
   }

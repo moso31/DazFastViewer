@@ -7,6 +7,7 @@
 #include "editor/instance_ground.h"
 #include "daz/material_uv.h"
 #include "city/model.h"
+#include "crowd/model.h"
 #include "water/model.h"
 #include "liquid/model.h"
 #include "cloud/model.h"
@@ -36,6 +37,7 @@ struct Document {
   daz::FormulaCatalog formulas;
   std::vector<AttachmentBinding> attachments;
   city::Cities cities;
+  crowd::Libraries crowds;
   water::Waters waters;
   liquid::Systems liquids;
   cloud::Clouds clouds;
@@ -47,6 +49,7 @@ struct NodeProperties {
 struct Snapshot {
   std::optional<std::array<float,6>> view;
   city::Views city_views;
+  crowd::Groups crowds;
   // Parameter edits share the immutable scene and only retain changed water recipes.
   water::Waters water_overrides;
   liquid::Systems liquid_overrides;

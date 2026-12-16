@@ -23,6 +23,15 @@ static ir::Scene fixture(float scale,float size=.001f){
   auto &m=scene.instances[0].transform.value;m[0]=m[5]=m[10]=scale;return scene;
 }
 static void unit(){
+  {
+    auto scene=fixture(1);runtime::PickingScene picking,prepared;
+    picking.update(scene);picking.set_pickable(scene,{0});
+    ir::Delta delta;delta.meshes.push_back({0,{}});
+    prepared.prepare_delta(scene,delta,{0});picking.swap_delta(prepared,scene,delta);
+    check(picking.ray({0,0,2},{0,0,-1}).instance<0,"后台换网格后丢失不可选状态");
+    picking.set_pickable(scene,{1});
+    check(picking.ray({0,0,2},{0,0,-1}).instance==0,"后台换网格后重新点选失效");
+  }
   for(float scale:{.001f,1.f,10000.f,1000000.f,2250000.f,100000000.f,1.e13f}){
     auto scene=fixture(scale);runtime::PickingScene picking;picking.update(scene);
     auto hit=picking.ray({0,0,2},{0,0,-1});check(hit.instance==0&&std::abs(hit.distance-2)<1e-6f,"缩放改变了正面命中");

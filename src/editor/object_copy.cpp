@@ -51,6 +51,7 @@ std::vector<size_t> copy_selection(Document &d,Snapshot &s,const std::vector<siz
   for(const auto &b:original.attachments){auto copy=b;std::erase_if(copy.items,[&](const auto &v){return !nodes.contains(v.node);});if(copy.items.empty())continue;if(ids.contains(copy.host))copy.host=ids.at(copy.host);for(auto &v:copy.items){v.node=ids.at(v.node);rename(v.parent);rename(v.conform);rename(v.collision);rename(v.rigid);}std::erase_if(copy.nodes,[&](const auto &n){return !nodes.contains(n.id);});for(auto &n:copy.nodes){n.id=ids.at(n.id);rename(n.parent);}d.attachments.push_back(std::move(copy));}
   auto copy_map=[&](auto &to,const auto &from){for(const auto &[key,value]:from)if(ids.contains(key))to[ids.at(key)]=value;};
   copy_map(s.subdivision_levels,state.subdivision_levels);copy_map(s.material_overrides,state.material_overrides);copy_map(s.group_transforms,state.group_transforms);copy_map(s.node_properties,state.node_properties);copy_map(s.instance_ground,state.instance_ground);copy_map(s.parameter_settings,state.parameter_settings);copy_map(s.city_views,state.city_views);
+  copy_map(d.crowds,original.crowds);copy_map(s.crowds,state.crowds);
   for(const auto &[key,archive]:original.material_archives)if(ids.contains(key.first))d.material_archives[{ids.at(key.first),key.second}]=archive;
   for(const auto &pin:state.pose_pins)if(skins.contains(pin.skin)){auto copy=pin;copy.skin=skins.at(pin.skin);s.pose_pins.push_back(std::move(copy));}
   for(const auto &city:original.cities)if(nodes.contains(city->id))d.cities.push_back(city::prefixed(*city,prefix));

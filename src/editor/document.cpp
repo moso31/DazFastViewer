@@ -173,6 +173,8 @@ static size_t remove_nodes(Document &document,Snapshot &snapshot,std::set<std::s
   std::erase_if(snapshot.node_properties,[&](const auto &p){return removed.contains(p.first);});
   std::erase_if(document.cities,[&](const auto &c){return removed.contains(c->id);});
   std::erase_if(snapshot.city_views,[&](const auto &p){return removed.contains(p.first);});
+  std::erase_if(document.crowds,[&](const auto &p){return removed.contains(p.first);});
+  std::erase_if(snapshot.crowds,[&](const auto &p){return removed.contains(p.first);});
   std::erase_if(document.waters,[&](const auto &w){return removed.contains(w->id);});
   for(auto *systems:{&document.liquids,&snapshot.liquid_overrides}) {
     std::erase_if(*systems,[&](const auto &v){return removed.contains(v.first);});
@@ -344,6 +346,7 @@ bool reset_material_uv(Document &d,const std::vector<MaterialSurface> &surfaces)
 }
 Snapshot initial_snapshot(const Document &document) {
   Snapshot result;result.options=document.loaded.scene.options;result.generation=document.generation;result.revision=1;
+  for(const auto &[id,library]:document.crowds)result.crowds.try_emplace(id);
   for(const auto &skin:document.skeletons.skins) result.poses.push_back(skin.initial);
   for(const auto &target:document.catalog.targets) {
     runtime::Properties p;p.extension=target.native_extension;for(const auto &m:target.morphs) p.morphs.push_back(m.evaluable||m.unsupported.empty()?m.initial:0);
@@ -372,6 +375,7 @@ void append_document(Document &destination,Document source,const std::string &id
   const auto path=source.source_file.generic_u8string();destination.operations.push_back({{"op","append"},{"prefix",prefix},{"file",std::string(path.begin(),path.end())},{"operations",source.operations},{"archive",retain_archive(destination,source.loaded.archive)}});
   for(const auto &[surface,archive]:source.material_archives)destination.material_archives[{prefix+surface.first,surface.second}]=archive;
   for(const auto &city:source.cities)destination.cities.push_back(city::prefixed(*city,prefix));
+  for(const auto &[id,library]:source.crowds)destination.crowds.emplace(prefix+id,library);
   for(const auto &water:source.waters)destination.waters.push_back(water::prefixed(*water,prefix));
   for(auto &[id,system]:source.liquids) {
     system.id=prefix+id;for(auto &ref:system.colliders)ref=prefix+ref;

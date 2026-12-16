@@ -66,7 +66,7 @@ size_t prepare_prop_copy(Document &d,Snapshot &s,size_t selected){
   J operation={{"op","prop_draft"},{"root",root},{"targets",J::array()}};
   for(auto t:copies){const auto &id=d.catalog.targets[t].id;
     const bool city_part=std::any_of(d.cities.begin(),d.cities.end(),[&](const auto &city){return id==city->id||id.starts_with(city->id+"/");});
-    if(water::find(d.waters,id)||cloud::find(d.clouds,id)||city_part)throw std::runtime_error("请选择普通模型，程序化水体、云或城市不能转换为 Prop");
+    if(water::find(d.waters,id)||cloud::find(d.clouds,id)||city_part||d.crowds.contains(id))throw std::runtime_error("请选择普通模型，程序化水体、云、人群或城市不能转换为 Prop");
     operation["targets"].push_back(id);
   }
   restore_prop_draft(d,operation);return target_index(d,root);
