@@ -15,6 +15,7 @@
 #include "viewport/display.h"
 #include "viewport/overlay.h"
 #include "runtime/picking.h"
+#include "skin/micro_surface.h"
 #include "bench/fixtures.h"
 #include "device/device.h"
 #include "scene/scene.h"
@@ -32,6 +33,13 @@ namespace dfv::editor {
 Renderer::Renderer(HWND host,int width,int height,const std::filesystem::path &output,SamplingSettings sampling):output_(output),sampling_(sampling),telemetry_(output) {
   requested_render_quality_=sampling;
   window_=std::make_unique<Window>(width,height,false,&telemetry_,0,host);
+  window_->micro_focus=[this]{
+    std::lock_guard lock(mutex_);
+    if(status_.micro_distance<=0||status_.camera.epoch!=window_->camera.epoch||
+       status_.pointer_x!=window_->pointer_x||status_.pointer_y!=window_->pointer_y)return;
+    const auto &p=status_.micro_point;
+    window_->camera.level();window_->camera.target={p.x,p.y,p.z};window_->camera.distance=status_.micro_distance;window_->publish();
+  };
   thread_=std::jthread([this](std::stop_token stop) {run(stop);});
 }
 Renderer::~Renderer() {window_->overlay_input={};thread_.request_stop();if(thread_.joinable()) thread_.join();}
@@ -61,13 +69,16 @@ void Renderer::pointer(int x,int y,bool click,bool toggle) {
   PostMessageW(window_->hwnd,WM_MOUSEMOVE,toggle?MK_CONTROL:0,MAKELPARAM(x,y));
   if(click) PostMessageW(window_->hwnd,WM_LBUTTONUP,toggle?MK_CONTROL:0,MAKELPARAM(x,y));
 }
-void Renderer::frame(const ir::Bounds &bounds) {
+void Renderer::frame(const ir::Bounds &bounds,float yaw,float pitch_offset) {
   if(bounds.empty) return;const auto c=bounds.center();
-  window_->camera.target={c.x,c.y,c.z};window_->camera.distance=std::max(bounds.extent()*1.6f,.35f);window_->camera.yaw=.3f;
-  window_->camera.pitch=bounds.maximum.z-bounds.minimum.z<bounds.extent()*.5f?.7f:.08f;window_->publish();
+  window_->camera.target={c.x,c.y,c.z};window_->camera.distance=std::max(bounds.extent()*1.6f,.35f);window_->camera.yaw=yaw;
+  window_->camera.pitch=(bounds.maximum.z-bounds.minimum.z<bounds.extent()*.5f?.7f:.08f)+pitch_offset;
+  window_->camera.roll=0;window_->publish();
 }
 void Renderer::focus(const ir::Bounds &bounds) {
-  if(bounds.empty) return;const auto c=bounds.center();window_->camera.target={c.x,c.y,c.z};
+  window_->camera.level();
+  if(bounds.empty){window_->publish();return;}
+  const auto c=bounds.center();window_->camera.target={c.x,c.y,c.z};
   const auto dx=bounds.maximum.x-bounds.minimum.x,dy=bounds.maximum.y-bounds.minimum.y,dz=bounds.maximum.z-bounds.minimum.z;
   window_->camera.distance=std::max(.025f,.55f*std::sqrt(dx*dx+dy*dy+dz*dz)/std::sin(.4f));window_->publish();
 }
@@ -117,12 +128,13 @@ void Renderer::capture_frame(uint64_t generation,uint64_t revision,const CameraS
     result.width=layer==CaptureLayer::scene_thumbnail?n:w;result.height=layer==CaptureLayer::scene_thumbnail?n:h;
     result.rgba.resize(size_t(result.width)*result.height*4);
     result.view={camera.target.x,camera.target.y,camera.target.z,camera.distance,camera.yaw,camera.pitch};
+    result.roll=camera.roll;
     GLint alignment=4,buffer=GL_BACK;glGetIntegerv(GL_PACK_ALIGNMENT,&alignment);glGetIntegerv(GL_READ_BUFFER,&buffer);glPixelStorei(GL_PACK_ALIGNMENT,1);glReadBuffer(GL_BACK);
     glReadPixels((w-result.width)/2,(h-result.height)/2,result.width,result.height,GL_RGBA,GL_UNSIGNED_BYTE,result.rgba.data());glPixelStorei(GL_PACK_ALIGNMENT,alignment);glReadBuffer(buffer);
     if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("视口图像读取失败");request->result.set_value(std::move(result));
   }catch(...){request->result.set_exception(std::current_exception());}
 }
-void Renderer::camera_view(const std::array<float,6> &v) {window_->camera.target={v[0],v[1],v[2]};window_->camera.distance=v[3];window_->camera.yaw=v[4];window_->camera.pitch=v[5];window_->publish();}
+void Renderer::camera_view(const std::array<float,6> &v,float roll) {window_->camera.target={v[0],v[1],v[2]};window_->camera.distance=v[3];window_->camera.yaw=v[4];window_->camera.pitch=v[5];window_->camera.roll=roll;window_->publish();}
 void Renderer::keyboard(int key,bool pressed) {if(!window_->automated_pointer)SetFocus(window_->hwnd);PostMessageW(window_->hwnd,pressed?WM_KEYDOWN:WM_KEYUP,WPARAM(key),0);}
 void Renderer::orbit(float x,float y) {window_->camera.orbit(x,y);window_->publish();}
 void Renderer::run(std::stop_token stop) {
@@ -267,6 +279,17 @@ void Renderer::run(std::stop_token stop) {
     params.dfv_update_interval=sampling_.update_interval_seconds;
     BufferParams buffers;buffers.width=buffers.full_width=window_->width;buffers.height=buffers.full_height=window_->height;
     bool preview=false;
+    double skin_idle_after=0,skin_start=0;
+    uint64_t skin_revision=0;
+    skin::Profiles active_skin;
+    auto skin_profiles=[](const Document &doc,const Snapshot &values){
+      skin::Profiles result;
+      for(size_t i=0;i<doc.catalog.targets.size();++i){
+        const auto &p=values.values.at(i).micro_skin;
+        if(p.enabled)result[doc.catalog.targets[i].instance]=p;
+      }
+      return result;
+    };
     ViewportQuality quality;int applied_percent=0;
     int camera_width=0,camera_height=0;
     auto set_quality=[&](bool moving) {
@@ -432,6 +455,7 @@ void Renderer::run(std::stop_token stop) {
         applied_view=shown_view=camera;crowd_motion_view=crowd_view;crowd_supplement.clear();
         set_quality(camera.navigating||now()<camera.preview_until);
         const bool defer_scene_sync=session&&ragdoll_clay;
+        active_skin=skin_profiles(*document,desired);skin_revision=desired.revision;window_->micro_skin=!active_skin.empty();
         if(!session) {
         SceneParams scene_params;scene_params.background=false;scene_params.bvh_type=BVH_TYPE_DYNAMIC;
         scene_params.use_texture_cache=false;scene_params.auto_texture_cache=false;
@@ -455,12 +479,14 @@ void Renderer::run(std::stop_token stop) {
           Frame frame;frame.epoch=epoch;frame.samples=session->dfv_render_samples.load();telemetry_.event(name,frame,ms);
           if(std::string_view(name)=="path_trace") {const auto *gpu=static_cast<GPUDevice *>(session->device.get());gpu_device_bytes=gpu->dfv_device_bytes();gpu_host_bytes=gpu->dfv_host_bytes();}
         };
-          const auto begin=now();adapter=std::make_unique<CyclesAdapter>(*session->scene,false,sampling_.prune_hidden,sampling_);adapter->load(*pending_scene);timing("adapter_load",begin);
+          const auto begin=now();adapter=std::make_unique<CyclesAdapter>(*session->scene,false,sampling_.prune_hidden,sampling_);
+          adapter->defer_skin();adapter->skin_reference(document->loaded.scene,active_skin);adapter->load(*pending_scene);timing("adapter_load",begin);
           auto driver=std::make_unique<Display>(*window_,telemetry_,session->dfv_render_epoch,session->dfv_render_samples,false);
           display=driver.get();display->set_options(desired.options);session->set_display_driver(std::move(driver));
           session->set_pause(ragdoll_clay);session->dfv_requested_epoch=++epoch;session->reset(params,buffers);session->start();
         } else if(!defer_scene_sync) {
           const auto begin=now();thread_scoped_lock lock(session->scene->mutex);
+          adapter->skin_reference(document->loaded.scene,active_skin);
           const bool changed=adapter->synchronize(*pending_scene);timing("scene_incremental_sync",begin,desired.revision);display->set_options(desired.options);
           if(changed) {session->dfv_requested_epoch=++epoch;session->reset(params,buffers);}
         }
@@ -940,6 +966,48 @@ void Renderer::run(std::stop_token stop) {
         }
       };
       if(!first_clay_pending)submit_geometry();
+      // 物理提交期间适配器由提交线程独占。只消费最新成功应用的角色参数。
+      if(!physics_commit.valid()&&skin_revision!=applied_revision&&applied_revision==desired.revision){
+        auto profiles=skin_profiles(*current,desired);
+        if(profiles!=active_skin){
+          active_skin=std::move(profiles);window_->micro_skin=!active_skin.empty();
+          adapter->skin_options(active_skin,current->loaded.scene);
+          skin_idle_after=now()+.12;skin_start=0;telemetry_.event("micro_settings");
+        }
+        skin_revision=applied_revision;
+      }
+      // 停稳后与首帧渲染并行准备几何。挂载仍等完整分辨率首帧呈现，
+      // 移动时立即取消旧任务，细分和采样不会持有 Cycles 场景锁。
+      if(!physics_commit.valid()&&adapter->skin_pending()){
+        const bool input=navigation_preview||edit_pending||editing||pose_drag.active||powerpose_drag.active||
+          gizmo_drag.active||camera.epoch!=window_->mailbox.latest().epoch;
+        if(input){
+          adapter->cancel_skin();skin_start=0;
+        }else if(!ragdoll_clay&&!clay_wait&&!refine_pending&&!pose_recovery.active&&!preview&&!queued.pending&&
+                 camera_epoch==camera.epoch&&applied_revision==desired.revision&&
+                 now()>=std::max(skin_idle_after,camera.input_seconds+.19)){
+          if(!skin_start){skin_start=now();telemetry_.event("micro_prepare");}
+          if(adapter->prepare_skin()&&telemetry_.displayed_epoch.load()>=epoch){
+            thread_scoped_lock lock(session->scene->mutex,std::try_to_lock);
+            if(lock.owns_lock()){
+              bool stale=window_->mailbox.latest().epoch!=camera.epoch;
+              {std::lock_guard guard(mutex_);stale|=document_!=group_source||snapshot_.revision!=applied_revision||
+                requested_render_quality_!=static_cast<const RenderQuality &>(sampling_);}
+              if(stale)adapter->cancel_skin();
+              else{
+                timing("micro_ready",skin_start,applied_revision);
+                const auto begin=now();
+                if(adapter->commit_skin()){
+                  session->dfv_requested_epoch=++epoch;session->reset(params,buffers);
+                  timing("micro_commit",begin,applied_revision);
+                }
+              }
+            }
+          }
+        }
+      }
+      state.skin_pending=physics_commit.valid()||adapter->skin_pending();
+      if(!state.skin_pending)skin_start=0;
       RenderProbe probe;{std::lock_guard lock(mutex_);probe=probe_;}
       if(!refine_pending) {
         std::deque<RagdollRequest> actors;
@@ -1084,7 +1152,7 @@ void Renderer::run(std::stop_token stop) {
         overlay.draw_crowd(shown_view,window_->width,window_->height,beauty.width,beauty.height,
                            crowd_motion_view.epoch,crowd_supplement);
       if(!ragdoll_clay&&beauty.id&&beauty.epoch>=epoch&&camera.epoch==camera_epoch&&!queued.pending&&!editing&&!pose_recovery.active&&!clay_wait&&applied_revision==desired.revision){
-        if(!preview&&!state.crowds_pending)capture_frame(current->generation,applied_revision,camera);
+        if(!preview&&!state.crowds_pending&&!state.skin_pending)capture_frame(current->generation,applied_revision,camera);
         else if(preview&&window_->automated_pointer)capture_frame(current->generation,applied_revision,camera,CaptureLayer::crowd_preview);
       }
       if(pose_recovery.active&&desired.revision>pose_recovery.revision&&applied_revision==desired.revision)pose_recovery.active=false;
@@ -1110,7 +1178,15 @@ void Renderer::run(std::stop_token stop) {
         } else overlay.draw_pose(pose_drag.camera(),window_->width,window_->height,pose_drag.proxy,pose_drag.world(),pose_drag.bones,pose_drag.world().point(pose_drag.goal.position),proxy_excluded(pose_drag.target));
       }
       state.camera=camera;state.pointer_x=window_->pointer_x;state.pointer_y=window_->pointer_y;
-      auto hover=preview&&!clay_wait&&!ragdoll_clay?runtime::PickHit{}:picking.screen(camera,state.pointer_x,state.pointer_y,window_->width,window_->height);
+      auto hover=preview&&!clay_wait&&!ragdoll_clay?runtime::PickHit{}:picking.screen(camera,state.pointer_x,state.pointer_y,window_->width,window_->height,&state.micro_point);
+      state.micro_distance=0;
+      if(!active_skin.empty()&&hover.instance>=0&&hover.triangle>=0&&active_skin.contains(runtime::graft_root(render_scene,uint32_t(hover.instance)))){
+        const auto &instance=render_scene.instances.at(hover.instance);
+        const auto &mesh=render_scene.meshes.at(instance.mesh);
+        const auto &face=mesh.triangles.at(hover.triangle);
+        if(instance.shell_source<0&&(skin::figure(mesh)||instance.graft_source>=0)&&skin::region(mesh,face.material_slot,face.polygon_group)!=skin::Zone::none)
+          state.micro_distance=std::max(.00015f,.012f*float(std::cbrt(std::abs(ir::linear_determinant(instance.transform)))));
+      }
       bool editable=hover.instance>=0&&render_scene.instances.at(size_t(hover.instance)).prototype>=0;for(const auto &target:current->catalog.targets) if(int(target.instance)==hover.instance) editable=true;
       if(!editable) hover={};
       state.hovered_detail_joint=hover.instance>=0&&hover.triangle>=0&&size_t(hover.triangle)<regions[size_t(hover.instance)].detail.size()?regions[size_t(hover.instance)].detail[size_t(hover.triangle)]:-1;
@@ -1246,7 +1322,8 @@ void Renderer::run(std::stop_token stop) {
       if(sampling_.rebuild_probe&&(shown.id==0)!=blank_presented) {blank_presented=shown.id==0;telemetry_.event(blank_presented?"blank_present_begin":"blank_present_end");}
       state.present_time=telemetry_.last_present_time;state.sessions=sessions;
       state.preview=preview;state.quality=quality;state.render_width=shown.width;state.render_height=shown.height;
-      if(shown.id&&shown.width==std::max(1,window_->width.load()/4)&&shown.height==std::max(1,window_->height.load()/4)) state.last_preview_frame=shown.id;
+      const auto preview_size=render_size(window_->width.load(),window_->height.load(),quality.percent,true);
+      if(shown.id&&shown.width==preview_size.first&&shown.height==preview_size.second)state.last_preview_frame=shown.id;
       if(!state.crowds_pending&&!ragdoll_clay&&!queued.pending&&!clay_wait&&telemetry_.displayed_epoch.load()>=epoch){
         state.presented_revision=applied_revision;
         if(shown.id&&shown.epoch>=epoch)ragdoll_return_frame=false;
@@ -1267,6 +1344,7 @@ void Renderer::run(std::stop_token stop) {
           {"triangles",state.adapter.triangles},{"curves",state.adapter.curves},
           {"sampling",{{"adaptive_threshold",sampling_.adaptive_threshold},{"samples",sampling_.samples},{"prune_hidden",sampling_.prune_hidden},
             {"texture_limit",sampling_.texture_limit},{"subsurface",sampling_.subsurface},{"bump_and_normal",sampling_.bump_and_normal},{"transparent_bounces",sampling_.transparent_bounces},
+            {"micro_skin",window_->micro_skin.load()},{"micro_pending",state.skin_pending},{"micro_triangles",state.adapter.micro_triangles},{"micro_hairs",state.adapter.micro_hairs},
             {"update_interval_seconds",sampling_.update_interval_seconds},{"denoise",false}}}};
         std::ofstream(output_/"render-state.json")<<report.dump(2);
         telemetry_.flush();
@@ -1332,6 +1410,7 @@ void Renderer::run(std::stop_token stop) {
   nlohmann::json report={{"generation",state.generation},{"applied_revision",state.applied_revision},{"presented_revision",state.presented_revision},
     {"mesh_creations",state.adapter.meshes},{"instances",state.adapter.instances},{"unique_triangles",state.adapter.unique_triangles},{"instanced_triangles",state.adapter.triangles},{"curves",state.adapter.curves},{"geometry_updates",state.adapter.geometry_updates},{"instance_updates",state.adapter.instance_updates},
     {"camera_updates",state.adapter.camera_updates},{"morph_evaluations",state.evaluation.morph_evaluations},{"offsets_visited",state.evaluation.offsets_visited},
+    {"micro_skin",window_->micro_skin.load()},{"micro_triangles",state.adapter.micro_triangles},{"micro_hairs",state.adapter.micro_hairs},
     {"skin_evaluations",state.skinning.evaluations},{"skin_vertices",state.skinning.vertices},
     {"conform_bound_vertices",state.conform.bindings},{"conform_authored_morphs",state.conform.authored_morphs},{"conform_evaluations",state.conform.evaluations},
     {"collision_evaluations",state.collision.evaluations},{"collision_corrected_vertices",state.collision.corrected_vertices},{"collision_cache_hits",state.collision.cache_hits},

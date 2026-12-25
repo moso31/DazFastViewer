@@ -5,6 +5,9 @@
 #include "editor/renderer.h"
 #include "editor/project.h"
 #include "editor/parameters.h"
+#include "editor/micro_skin_controls.h"
+#include "editor/fly_speed.h"
+#include "skin/micro_surface.h"
 #include "editor/material_panel.h"
 #include "editor/content_browser.h"
 #include "editor/content_catalog.h"
@@ -380,6 +383,9 @@ class Editor final:public EditorWindow {
   nlohmann::json navigation_checks_=nlohmann::json::array();
   bool attachment_test_=false;std::vector<std::array<int,3>> attachment_cases_;nlohmann::json attachment_report_=nlohmann::json::array();
   bool capture_test_=false;
+  bool micro_navigation_test_=false;
+  uint64_t micro_session_=0,micro_preview_=0;
+  int micro_target_=-1;
   QStringList selection_test_labels_;bool focus_only_test_=false;size_t selection_test_case_=0;
   int selection_test_key_=-1,selection_test_instance_=-1,selection_probe_=0;
   uint64_t selection_test_epoch_=0,selection_test_clicks_=0;QPoint selection_probe_point_;
@@ -1208,6 +1214,13 @@ class Editor final:public EditorWindow {
     const float saved[]={asset?asset->translation_cm.x:0,asset?asset->translation_cm.y:0,asset?asset->translation_cm.z:0,asset?asset->rotation_degrees.x:0,asset?asset->rotation_degrees.y:0,asset?asset->rotation_degrees.z:0,asset?asset->scale.x:1,asset?asset->scale.y:1,asset?asset->scale.z:1};
     if(joint<0) {
       append_node_controls(controls,index);
+      const auto &scene=document_->loaded.scene;
+      if(skin::figure(scene.meshes.at(scene.instances.at(target.instance).mesh)))
+        append_skin_controls(controls,[this,index]{return snapshot_.values.at(size_t(index)).micro_skin;},
+          [this,index](const skin::Profile &p,const std::string &name){
+            auto &value=snapshot_.values.at(size_t(index)).micro_skin;if(value==p)return;
+            auto edit=history_edit(QStringLiteral("调整皮肤微观细节 · ")+text(name));value=p;send();
+          });
       controls.push_back(local_shadow_control([this,index]{return double(snapshot_.values.at(size_t(index)).local_shadow);},[this,index](double v){auto edit=history_edit(QStringLiteral("修改局部阴影查询"));snapshot_.values.at(size_t(index)).local_shadow=v!=0;send();}));
       if(growth_character(*document_,size_t(index)))for(bool torso:{false,true})controls.push_back(garment_iterations_control(torso,
         [this,index,torso]{const auto &v=snapshot_.values.at(size_t(index));return double(torso?v.torso_correction_iterations:v.follow_smoothing_iterations);},
@@ -1245,6 +1258,7 @@ class Editor final:public EditorWindow {
     if(selected_<0) return;
     auto &value=snapshot_.values[size_t(selected_)];value.transform={};value.unlimited_morphs.clear();
     const auto extension_kind=value.extension.kind;value.extension={};value.extension.kind=extension_kind;value.physics={};value.graft_enabled=true;value.local_shadow=false;value.forefoot_uniformity=0;value.disabled_deformation_regions.clear();
+    value.micro_skin={};
     const auto &target=document_->catalog.targets[size_t(selected_)];
     std::erase_if(pending_parameters_,[&](const auto &p){return p.first.first==target.id;});apply_parameters_->setEnabled(!pending_parameters_.empty());
     for(size_t m=0;m<value.morphs.size();++m) value.morphs[m]=target.morphs[m].evaluable||target.morphs[m].unsupported.empty()?target.morphs[m].initial:0;
@@ -1346,7 +1360,11 @@ class Editor final:public EditorWindow {
     if(test_stage_==1) {
       if(state.selected_target!=selection_test_key_||state.selection_bounds.empty) return;
       selection_test_epoch_=state.camera.epoch;options_geometry_=state.adapter.geometry_updates;
-      if(focus_only_test_) {SendMessageW(hwnd,WM_KEYDOWN,'F',0);SendMessageW(hwnd,WM_KEYUP,'F',0);test_stage_=5;return;}
+      if(focus_only_test_) {
+        const auto &c=state.camera;
+        renderer_->camera_view({c.target.x,c.target.y,c.target.z,c.distance,c.yaw+3.14159265f,3.14159265f-c.pitch},.63f);
+        test_stage_=8;return;
+      }
       const auto center=state.selection_bounds.center();const auto &m=scene.instances.at(size_t(selection_test_instance_)).transform.value;
       renderer_->camera_view({center.x,center.y,center.z,std::max(.01f,state.selection_bounds.extent()*2),std::atan2(-m[1],m[5]),.15f});choose(-1);selection_probe_=0;test_stage_=2;return;
     }
@@ -1366,15 +1384,22 @@ class Editor final:public EditorWindow {
       if(state.adapter.geometry_updates!=options_geometry_) {finish_test(false,"选择对象触发了网格重建");return;}
       if(++selection_test_case_<size_t(selection_test_labels_.size())) {test_stage_=0;return;}finish_test(true);return;
     }
+    if(test_stage_==8&&state.camera.epoch>selection_test_epoch_){
+      selection_test_epoch_=state.camera.epoch;
+      SendMessageW(hwnd,WM_KEYDOWN,'F',0);SendMessageW(hwnd,WM_KEYUP,'F',0);test_stage_=5;return;
+    }
     if(test_stage_==5||test_stage_==6) {
       if(state.camera.epoch<=selection_test_epoch_) return;
+      if(state.camera.roll!=0||std::cos(state.camera.pitch)<-1.e-6f){finish_test(false,"F 或侧键聚焦未回正");return;}
       if(state.camera.distance<100000||state.adapter.geometry_updates!=options_geometry_) {finish_test(false,"大型对象聚焦距离错误或触发几何更新");return;}
       const auto pixmap=screen()->grabWindow(winId());const auto origin=host_->mapTo(this,QPoint{});const auto pixels=pixmap.copy(QRect(origin,QSize(state.width,state.height))).toImage();
       int colored=0;for(int y=0;y<pixels.height();y+=4) for(int x=0;x<pixels.width();x+=4) {const auto c=pixels.pixelColor(x,y);colored+=std::max({c.red(),c.green(),c.blue()})>30;}
       if(colored<100) {finish_test(false,"超远距离聚焦得到黑图");return;}
       selection_checks_.push_back({{"input",test_stage_==5?"F":"XBUTTON1"},{"distance_m",state.camera.distance},{"nonblack_probes",colored},{"geometry_updates",state.adapter.geometry_updates}});save(test_stage_==5?"focus-F":"focus-side");
       if(test_stage_==6) {finish_test(true);return;}
-      renderer_->orbit(10,0);selection_test_epoch_=state.camera.epoch;test_stage_=7;return;
+      const auto &c=state.camera;
+      renderer_->camera_view({c.target.x,c.target.y,c.target.z,c.distance,c.yaw+3.14159265f,3.14159265f-c.pitch},-.47f);
+      selection_test_epoch_=state.camera.epoch;test_stage_=7;return;
     }
     if(test_stage_==7&&state.camera.epoch>selection_test_epoch_) {
       selection_test_epoch_=state.camera.epoch;const auto point=MAKELPARAM(200,200);
@@ -1411,9 +1436,9 @@ class Editor final:public EditorWindow {
       if(head_test_joint_<0||eye_test_joint_<0||lip_test_joint_<0) {finish_test(false,"头部分级测试缺少头 / 眼 / 唇节点");return;}
       // 保存的场景可含坐姿和体型；从渲染器求值后的区域定位，不能用未变形的绑定网格。
       if(head_test_positions_.empty()) {choose(workflow_target_,head_test_joint_);test_stage_=100;return;}
-      choose(-1);auto c=position(head_test_joint_);ir::Bounds face;face.add({c.x-.14f,c.y-.14f,c.z-.19f});face.add({c.x+.14f,c.y+.14f,c.z+.19f});head_test_epoch_=state.camera.epoch;renderer_->frame(face);
+      choose(-1);auto c=position(head_test_joint_);ir::Bounds face;face.add({c.x-.14f,c.y-.14f,c.z-.19f});face.add({c.x+.14f,c.y+.14f,c.z+.19f});head_test_epoch_=state.camera.epoch;
       const auto mouth=position(lip_test_joint_);
-      renderer_->orbit((.3f-std::atan2(mouth.x-c.x,c.y-mouth.y))/.005f,0); // 由求值后的面部确定朝向，包含 Hip / Head 的保存姿势。
+      renderer_->frame(face,std::atan2(mouth.x-c.x,c.y-mouth.y)); // 由求值后的面部确定朝向，包含 Hip / Head 的保存姿势。
       test_evaluations_=state.evaluation.morph_evaluations;test_skin_evaluations_=state.skinning.evaluations;test_stage_=1;
     } else if(test_stage_==1) {
       if(state.camera.epoch==head_test_epoch_||state.selected_target!=-1) return;probe_center_=project(position(eye_test_joint_));probe_index_=0;move_probe();test_stage_=2;
@@ -1789,7 +1814,7 @@ class Editor final:public EditorWindow {
         if(!parent||parent->data(0,Qt::UserRole).toInt()!=item[1]||parent->data(0,Qt::UserRole+1).toInt()!=item[2]) {finish_test(false,"眼镜没有挂在所属角色的 Head 下");return;}
         auto transform=document_->loaded.scene.instances[owner.instance].transform;
         for(size_t s=0;s<document_->skeletons.skins.size();++s) if(document_->skeletons.skins[s].instance==owner.instance) transform=transform*runtime::joint_transforms(document_->skeletons.skins[s],snapshot_.poses[s]).at(size_t(item[2]));
-        const float yaw=std::atan2(-transform.value[1],transform.value[5]);renderer_->frame(state.head_bounds.at(size_t(item[1])));renderer_->orbit((.3f-yaw)/.005f,20);
+        const float yaw=std::atan2(-transform.value[1],transform.value[5]);renderer_->frame(state.head_bounds.at(size_t(item[1])),yaw,.1f);
         attachment_report_.push_back({{"attachment",document_->catalog.targets[size_t(item[0])].id},{"owner",owner.id},{"parent",parent->text(0).toStdString()},{"tree_parent_verified",true}});++test_stage_;return;
       }
       screen()->grabWindow(winId()).save(QString::fromStdWString((output_/std::filesystem::u8path(owner.label+"-head-attachment.png")).wstring()));
@@ -2017,15 +2042,76 @@ class Editor final:public EditorWindow {
     }
     if(capture_test_) {
       if(QDateTime::currentMSecsSinceEpoch()-test_started_>900000) {finish_test(false,"场景显示验证超时");return;}
+      if(micro_navigation_test_&&test_stage_==2){
+        // 从相机接口连续输入，途中停顿一次。不要触碰桌面鼠标。
+        const auto elapsed=QDateTime::currentMSecsSinceEpoch()-capture_started_;
+        if(elapsed<1550){if(elapsed<500||elapsed>=1020)renderer_->orbit(.7f,0);return;}
+        if(state.last_preview_frame<=micro_preview_){finish_test(false,"移动期间没有呈现新预览");return;}
+        renderer_->camera_view(*capture_view_);test_stage_=3;return;
+      }
       // 切换镜头后不能用上一视角的完成状态通过截图验收。
       if(state.camera.epoch!=renderer_->input_camera().epoch||state.preview||state.crowds_pending)return;
-      if(document_&&state.generation==document_->generation&&state.presented_revision==snapshot_.revision&&state.presented_epoch==state.requested_epoch&&state.samples>=(capture_seconds_>0?1:capture_samples_)) {
-        if(test_stage_==0&&capture_view_) {choose(-1);renderer_->camera_view(*capture_view_);capture_started_=QDateTime::currentMSecsSinceEpoch();test_stage_=1;return;}
+      if(document_&&!state.skin_pending&&state.generation==document_->generation&&state.presented_revision==snapshot_.revision&&state.presented_epoch==state.requested_epoch&&state.samples>=(capture_seconds_>0?1:capture_samples_)) {
+        if(test_stage_==0&&capture_view_){
+          choose(-1);auto first=*capture_view_;
+          // 让最后的镜头落到尚未缓存的位置，测到实际重建时间。
+          if(micro_navigation_test_)first[0]+=.08f*first[3];
+          renderer_->camera_view(first);
+          if(micro_navigation_test_){
+            const auto &s=document_->loaded.scene;
+            for(const auto &t:document_->catalog.targets)if(skin::figure(s.meshes.at(s.instances.at(t.instance).mesh))){
+              micro_target_=int(&t-document_->catalog.targets.data());break;
+            }
+            if(micro_target_<0){finish_test(false,"测试场景没有可用的皮肤对象");return;}
+            choose(micro_target_);micro_session_=state.sessions;
+            if(!parameters_->edit_control("micro_skin/enabled",1)){finish_test(false,"找不到角色微观参数");return;}
+          }
+          capture_started_=QDateTime::currentMSecsSinceEpoch();test_stage_=1;return;
+        }
+        if(micro_navigation_test_){
+          if(!capture_view_){finish_test(false,"微观导航验证需要 --capture-view");return;}
+          if(state.sessions!=micro_session_){finish_test(false,"微观设置触发会话重建");return;}
+          const auto &p=snapshot_.values.at(size_t(micro_target_)).micro_skin;
+          if(test_stage_==1){
+            if(!state.adapter.micro_triangles){finish_test(false,"初始镜头没有微观几何");return;}
+            micro_preview_=state.last_preview_frame;
+            capture_started_=QDateTime::currentMSecsSinceEpoch();test_stage_=2;return;
+          }
+          auto set=[&](const char *key,double value){
+            if(!parameters_->edit_control(std::string("micro_skin/")+key,value)){
+              finish_test(false,std::string("无法设置微观参数 ")+key);return false;
+            }
+            return true;
+          };
+          if(test_stage_==3){if(set("enabled",0))++test_stage_;return;}
+          if(test_stage_==4){
+            if(p.enabled||state.adapter.micro_triangles){finish_test(false,"关闭后仍有微观几何");return;}
+            const auto frame=crowd_test_image();if(frame.isNull())return;
+            if(!frame.save(QString::fromStdWString((output_/"viewport-off.png").wstring()))){finish_test(false,"微观对照帧保存失败");return;}
+            if(set("enabled",1)&&set("hair",0)&&set("pore_depth",4.25)&&set("ridge_warp",1.35))++test_stage_;
+            return;
+          }
+          if(test_stage_==5){
+            if(p.hair||p.pore_depth!=4.25||!state.adapter.micro_triangles||state.adapter.micro_hairs){finish_test(false,"角色毛孔或细毛设置失败");return;}
+            if(set("hair",1)&&set("pore_depth",1)&&set("ridge_warp",1))++test_stage_;
+            return;
+          }
+          if(!p.hair||!state.adapter.micro_triangles){finish_test(false,"恢复微观几何失败");return;}
+        }
         if(test_stage_==0&&!capture_targets_.empty()) {
           ir::Bounds bounds;size_t matched=0;
           for(size_t t=0;t<document_->catalog.targets.size();++t) if(capture_targets_.contains(text(document_->catalog.targets[t].label))) {const auto &b=capture_head_?state.head_bounds.at(t):state.bounds.at(t);if(b.empty) continue;bounds.add(b.minimum);bounds.add(b.maximum);++matched;}
           if(matched!=size_t(capture_targets_.size())) {finish_test(false,"截图目标未唯一匹配");return;}
-          choose(-1);renderer_->frame(bounds);if(capture_front_) {float yaw=3.14159265f;for(const auto &t:document_->catalog.targets) if(capture_targets_.contains(text(t.label))) {const auto &m=document_->loaded.scene.instances[t.instance].transform.value;yaw=std::atan2(-m[1],m[5]);break;}renderer_->orbit((.3f-yaw)/.005f,24.f);}capture_started_=QDateTime::currentMSecsSinceEpoch();test_stage_=1;return;
+          choose(-1);
+          if(capture_front_) {
+            float yaw=3.14159265f;
+            for(const auto &t:document_->catalog.targets)if(capture_targets_.contains(text(t.label))){
+              const auto &m=document_->loaded.scene.instances[t.instance].transform.value;
+              yaw=std::atan2(-m[1],m[5]);break;
+            }
+            renderer_->frame(bounds,yaw,.12f);
+          }else renderer_->frame(bounds);
+          capture_started_=QDateTime::currentMSecsSinceEpoch();test_stage_=1;return;
         }
         if(capture_seconds_>0) {
           if(!capture_started_) capture_started_=QDateTime::currentMSecsSinceEpoch();
@@ -2042,9 +2128,11 @@ class Editor final:public EditorWindow {
           if(state.samples<capture_samples_&&elapsed<capture_seconds_*4) return;
           save("reference");
         }
-        if(!snapshot_.crowds.empty()){
+        // 独立桌面的窗口截图可能不含 OpenGL 子窗口，微观渲染对照直接读取呈现帧。
+        if(!snapshot_.crowds.empty()||micro_navigation_test_){
           const auto image=crowd_test_image();if(image.isNull())return;
-          if(!image.save(QString::fromStdWString((output_/"crowd-viewport.png").wstring()))){finish_test(false,"人群视口保存失败");return;}
+          const auto path=output_/(snapshot_.crowds.empty()?"viewport.png":"crowd-viewport.png");
+          if(!image.save(QString::fromStdWString(path.wstring()))){finish_test(false,"视口保存失败");return;}
         }
         screen()->grabWindow(winId()).save(QString::fromStdWString((output_/"scene.png").wstring()));finish_test(true);
       }return;
@@ -2221,12 +2309,12 @@ public:
   void joint_selection_test() {joint_selection_test_=self_test_=true;renderer_->automated_pointer();GetCursorPos(&workflow_cursor_);}
   void workflow_test() {workflow_test_=true;self_test_=true;GetCursorPos(&workflow_cursor_);}
   void head_selection_test() {workflow_test();head_selection_test_=true;}
-  void capture_test(QStringList targets={},bool front=false,bool head=false,int samples=16,double seconds=0) {capture_test_=true;self_test_=true;capture_targets_=std::move(targets);capture_front_=front;capture_head_=head;capture_samples_=std::clamp(samples,1,1<<20);capture_seconds_=seconds;}
+  void capture_test(QStringList targets={},bool front=false,bool head=false,int samples=16,double seconds=0,bool micro_navigation=false) {capture_test_=true;micro_navigation_test_=micro_navigation;self_test_=true;capture_targets_=std::move(targets);capture_front_=front;capture_head_=head;capture_samples_=std::clamp(samples,1,1<<20);capture_seconds_=seconds;}
   void render_profile(const std::filesystem::path &file) {std::ifstream(file)>>render_plan_;if(!render_plan_.is_array()||render_plan_.empty()) throw std::runtime_error("性能实验计划必须是非空数组");self_test_=true;}
   void selection_test(QStringList labels,bool focus_only=false) {self_test_=true;selection_test_labels_=std::move(labels);focus_only_test_=focus_only;}
   void capture_view(const QString &value) {const auto parts=value.split(',');if(parts.size()!=6) throw std::runtime_error("capture-view 需要 x,y,z,distance,yaw,pitch 六个数值（米/弧度）");std::array<float,6> view;
     for(int i=0;i<6;++i) {bool ok=false;view[i]=parts[i].toFloat(&ok);if(!ok||!std::isfinite(view[i])) throw std::runtime_error("capture-view 数值无效");}
-    if(view[3]<=0||std::abs(view[5])>=1.56f) throw std::runtime_error("capture-view 距离或俯仰无效");capture_view_=view;
+    if(view[3]<=0) throw std::runtime_error("capture-view 距离无效");capture_view_=view;
   }
   void visibility_test(QStringList labels) {visibility_labels_=std::move(labels);visibility_label_=visibility_labels_.front();self_test_=true;}
   void lifecycle_test(const std::filesystem::path &first,const std::filesystem::path &second,int rounds) {if(rounds<1||rounds>100) throw std::runtime_error("生命周期验证轮数应为 1 到 100");lifecycle_rounds_=rounds;lifecycle_test_=true;self_test_=true;lifecycle_first_=first;lifecycle_second_=second;}
@@ -2239,6 +2327,7 @@ public:
     auto *layout=new QGridLayout(central);layout->setContentsMargins(4,4,4,4);
     host_=new QWidget;host_->setAttribute(Qt::WA_NativeWindow);host_->setAttribute(Qt::WA_DontCreateNativeAncestors);host_->setMinimumSize(160,120);host_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
     layout->addWidget(host_,0,0);auto *viewport_dock=dock(QStringLiteral("视口"),central,Qt::RightDockWidgetArea);viewport_dock->setObjectName("Viewport");
+    auto *fly=new FlySpeed(central,!self_test_);layout->addWidget(fly,1,0);
     browser_=new ContentBrowser;browser_->open_asset=[this](const QString &file){open_asset(file_path(file),QApplication::keyboardModifiers().testFlag(Qt::ControlModifier));};browser_->apply_pose=[this](const QString &file,bool partial){open_asset(file_path(file),partial);};update_libraries();
     browser_->open_assets=[this](const QStringList &entries){open_assets(entries);};
     auto *explorer_dock=dock(QStringLiteral("内容浏览器"),browser_,Qt::LeftDockWidgetArea);
@@ -2474,6 +2563,7 @@ public:
     renderer_=std::make_unique<Renderer>(reinterpret_cast<HWND>(host_->winId()),qRound(host_->width()*host_->devicePixelRatioF()),qRound(host_->height()*host_->devicePixelRatioF()),output_,sampling);
     renderer_->physics_options(project_.physics);
     renderer_->quality(viewport_settings_->value());
+    fly->bind([this](float speed){renderer_->fly_speed(speed);});
     if(!self_test_){try{measurement_scale_=runtime::measurement_scale(QSettings().value("measurement/scale","1").toString().toStdString());}catch(...){measurement_scale_="1";}}
     extension_panel_->measurement_scale(measurement_scale_);
     renderer_->overlay_input([this](HWND hwnd,UINT msg,WPARAM w,LPARAM l){return ragdoll_nodes_->input(hwnd,msg,w,l);});
@@ -2489,7 +2579,7 @@ public:
   bool save_shutdown() {
     saving_extension_=true;struct SavingGuard{bool &saving;~SavingGuard(){saving=false;}} guard{saving_extension_};
     apply_parameters();initialize_favorites();auto saved=snapshot_;saved.pose_pins=pose_pins_;
-    if(renderer_){const auto camera=renderer_->input_camera();saved.view={camera.target.x,camera.target.y,camera.target.z,camera.distance,camera.yaw,camera.pitch};}
+    if(renderer_){const auto camera=renderer_->input_camera();saved.view={camera.target.x,camera.target.y,camera.target.z,camera.distance,camera.yaw,camera.pitch};saved.view_roll=camera.roll;}
     // 与打开场景或手动保存后的内容比较；只有未保存的场景修改才进入自动保存队列。
     if(const auto baseline=saved_scene_contents_.find(scene_identity_);baseline!=saved_scene_contents_.end()&&baseline->second==scene_content(saved))return false;
     QImage thumbnail;
@@ -2648,6 +2738,7 @@ public:
           for(const auto &target:document_->catalog.targets) {
             auto values=loaded_snapshot.values.at(snapshot_.values.size());
             if((preserve||previous_document) && old) for(size_t t=0;t<old->catalog.targets.size();++t) if(old->catalog.targets[t].id==target.id) {
+              values.micro_skin=previous.values[t].micro_skin;
               values.favorites=previous.values[t].favorites;values.extension=previous.values[t].extension;values.unlimited_morphs=previous.values[t].unlimited_morphs;values.transform=previous.values[t].transform;values.visible=previous.values[t].visible;values.graft_enabled=previous.values[t].graft_enabled;values.local_shadow=previous.values[t].local_shadow;values.forefoot_uniformity=previous.values[t].forefoot_uniformity;values.disabled_deformation_regions=previous.values[t].disabled_deformation_regions;values.ground_alignment_ratio=previous.values[t].ground_alignment_ratio;values.ground_alignment_offset_cm=previous.values[t].ground_alignment_offset_cm;values.ground_alignment_body_only=previous.values[t].ground_alignment_body_only;std::map<std::string,float> weights;
               values.growth_morph_inputs=previous.values[t].growth_morph_inputs;
               for(size_t m=0;m<old->catalog.targets[t].morphs.size();++m) weights[old->catalog.targets[t].morphs[m].id]=previous.values[t].morphs[m];
@@ -2660,7 +2751,7 @@ public:
           pose_pins_=snapshot_.pose_pins;pins_generation_=document_->generation;renderer_->pose_pins(pose_pins_);
           // 首次准备几何时就使用存档视角，避免先按整个场景的远景生成一批人。
           const auto initial_view=capture_view_?capture_view_:(previous_document?std::nullopt:snapshot_.view);
-          if(initial_view)renderer_->camera_view(*initial_view);
+          if(initial_view)renderer_->camera_view(*initial_view,capture_view_?0:snapshot_.view_roll);
           renderer_->set_document(document_,submitted_snapshot(),!previous_document&&!initial_view);select(-1);
           const auto first=previous_document?previous_document->catalog.targets.size():0;
           if(first<document_->catalog.targets.size()) choose(int(first));else if(hierarchy_->topLevelItemCount()) hierarchy_->setCurrentItem(hierarchy_->topLevelItem(0));
@@ -2706,6 +2797,7 @@ int main(int argc,char **argv) {
   parser.addOption({"keep-open-after-test",QStringLiteral("导航验收完成后保留客户端供手动体验")});
   parser.addOption({"attachment-test",QStringLiteral("逐一验证 Head 附件的场景树父节点并截图")});
   parser.addOption({"capture-test",QStringLiteral("场景显示验证后截图退出")});
+  parser.addOption({"micro-navigation-test",QStringLiteral("验证微观近景移动、停稳与渲染设置切换")});
   parser.addOption({"render-profile",QStringLiteral("头部特写与材质消融实验计划 JSON"),"file"});
   parser.addOption({"render-profile-start-empty",QStringLiteral("性能诊断先渲染空场景，再按普通打开流程加载文件")});
   parser.addOption({"selection-test",QStringLiteral("验证指定标签或实例 ID 的射线点击与树选择，可重复"),"label"});
@@ -2832,7 +2924,7 @@ int main(int argc,char **argv) {
     if(parser.isSet("lazy-test")) editor.lazy_test();
     if(parser.isSet("workflow-test")) editor.workflow_test();
     if(parser.isSet("head-selection-test")) editor.head_selection_test();
-    if(parser.isSet("capture-test")) editor.capture_test(parser.values("capture-target"),parser.isSet("capture-front"),parser.isSet("capture-head"),parser.value("capture-samples").toInt(),capture_seconds);
+    if(parser.isSet("capture-test")||parser.isSet("micro-navigation-test")) editor.capture_test(parser.values("capture-target"),parser.isSet("capture-front"),parser.isSet("capture-head"),parser.value("capture-samples").toInt(),capture_seconds,parser.isSet("micro-navigation-test"));
     if(parser.isSet("ground-test")) editor.ground_test();
     if(parser.isSet("render-profile")) editor.render_profile(file_path(parser.value("render-profile")));
     if(parser.isSet("selection-test")) editor.selection_test(parser.values("selection-test"));

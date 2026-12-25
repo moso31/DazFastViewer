@@ -1,0 +1,598 @@
+#include "skin/relief.h"
+#include <atomic>
+#include <limits>
+#include <map>
+#include <numeric>
+#include <unordered_map>
+#include <cctype>
+#include <numbers>
+#include <thread>
+
+namespace dfv::skin {
+namespace {
+std::string lower(std::string s){
+  for(char &c:s)c=char(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+bool contains(const std::string &s,std::initializer_list<const char *> words){
+  for(auto w:words)if(s.find(w)!=std::string::npos)return true;
+  return false;
+}
+}
+bool figure(const ir::Mesh &mesh){
+  if(mesh.graft_target_vertices||mesh.dynamic_palette||!mesh.curves.empty())return false;
+  auto has=[&](const char *slot){return std::find(mesh.material_slots.begin(),mesh.material_slots.end(),slot)!=mesh.material_slots.end();};
+  return has("Arms")&&has("Legs")&&(has("Body")||has("Torso"))&&has("Fingernails")&&has("Toenails");
+}
+Zone region(const ir::Mesh &mesh,uint32_t slot,uint32_t group){
+  if(slot>=mesh.material_slots.size())return Zone::none;
+  const auto m=lower(mesh.material_slots[slot]);
+  const auto g=group<mesh.polygon_groups.size()?lower(mesh.polygon_groups[group]):std::string{};
+  // 明确的部位名优先于 “Skin” 等通用后缀。独立槽和共用躯干材质的面组都可分区。
+  if(contains(m,{"inner","rectum","vagina","mucosa","urethra","moisture","cavity","hair","shell"}))return Zone::none;
+  if(contains(m,{"areola","nipple"}))return Zone::areola;
+  if(contains(m,{"breast","chest"}))return Zone::chest;
+  if(contains(m,{"genital","labia","pubic","shaft","scrot","glans","penis","foreskin"}))return Zone::genital;
+  if(mesh.graft_target_vertices||m=="torso"||m=="body"){
+    if(contains(g,{"areola","nipple"}))return Zone::areola;
+    if(contains(g,{"breast","pectoral","chest"}))return Zone::chest;
+    if(contains(g,{"genital","labia","pubic","scrot","glans","penis","foreskin"}))return Zone::genital;
+  }
+  if(mesh.graft_target_vertices){
+    if(contains(m,{"torso","body","skin","arms","legs"}))return Zone::body;
+    return Zone::none;
+  }
+  if(m=="fingernails")return Zone::fingernail;
+  if(m=="toenails")return Zone::toenail;
+  if(m=="arms"||m=="legs"){
+    if(contains(g,{"hand","carpal"}))return Zone::palm;
+    if(contains(g,{"thumb","index","mid","ring","pinky","finger"}))return Zone::finger;
+    if(contains(g,{"toe"}))return Zone::toe;
+    if(contains(g,{"foot","metatarsal"}))return Zone::sole;
+    return Zone::limb;
+  }
+  if(m=="torso"||m=="body"){
+    if(contains(g,{"abdomen"}))return Zone::abdomen;
+    return Zone::body;
+  }
+  if(m=="face"||m=="head"||m=="ears")return Zone::body;
+  return Zone::none;
+}
+void Surface::append(const ir::Mesh &mesh,std::span<const ir::Triangle> triangles,std::span<const uint32_t> vertices,uint32_t offset){
+  std::map<std::pair<uint32_t,uint32_t>,Zone> zones;
+  for(const auto &t:triangles){
+    if(!mesh.draws(t))continue;
+    auto [it,inserted]=zones.try_emplace({t.material_slot,t.polygon_group});
+    if(inserted)it->second=region(mesh,t.material_slot,t.polygon_group);
+    Face f{t.vertices,t.uv,t.material_slot+offset,it->second,mesh.smooth||it->second!=Zone::none};
+    if(!vertices.empty())for(auto &v:f.vertices)v=vertices[v];
+    faces.push_back(f);
+  }
+}
+
+namespace {
+// 以画面短边覆盖的基型毫米数分档，长焦和放大实例在相同构图下采用同一档。
+constexpr float blend_start=76,blend_end=156,fade_start=285,fade_end=448;
+struct Quality {float grid,samples,min_step;size_t budget;float mid_grid;size_t mid_budget;};
+constexpr Quality levels[]={{388,1,.0015f,235000,160,28000},{620,1.25f,.0011f,510000,228,54000},
+                            {960,1.72f,.00078f,1100000,340,105000},{1450,2.6f,.00055f,2150000,462,180000}};
+struct View {
+  const ir::Transform &placement;
+  const ir::Camera &camera;
+  Quality quality;
+  float scale,hx,hy,pitch,span_per_mm,mid_pitch;
+  View(const ir::Transform &xf,const ir::Camera &c,double lod=2):placement(xf),camera(c),
+    quality(levels[int(std::round(std::clamp(lod,0.,3.)))]){
+    scale=float(std::cbrt(std::abs(ir::linear_determinant(xf))));
+    const int small=std::min(c.width,c.height);
+    const float pixel=std::tan(.5f*c.fov)/small;
+    hx=pixel*c.width;hy=pixel*c.height;
+    pitch=2*std::max(pixel/quality.samples,std::max(hx,hy)/quality.grid);
+    span_per_mm=2*std::min(hx,hy);
+    mid_pitch=std::max({pitch,3*pixel,span_per_mm/quality.mid_grid});
+  }
+  // 先用双精度抵消大世界坐标和实例缩放，后续距离均按局部毫米计算。
+  Vec3 project(Vec3 p)const{
+    const auto &a=placement.value,&c=camera.transform.value;
+    auto component=[&](int i){
+      return double(a[i])*p.x+double(a[i+1])*p.y+double(a[i+2])*p.z+(double(a[i+3])-c[i+3]);
+    };
+    const double x=component(0),y=component(4),z=component(8);
+    auto axis=[&](int i){return float((x*c[i]+y*c[i+4]+z*c[i+8])*1000/scale);};
+    return {axis(0),axis(1),axis(2)};
+  }
+  Vec3 direction(Vec3 p)const{
+    const auto &a=placement.value,&c=camera.transform.value;
+    auto component=[&](int i){return a[i]*p.x+a[i+1]*p.y+a[i+2]*p.z;};
+    const float x=component(0),y=component(4),z=component(8);
+    auto axis=[&](int i){return (x*c[i]+y*c[i+4]+z*c[i+8])*1000/scale;};
+    return {axis(0),axis(1),axis(2)};
+  }
+  float span(float z)const{return z*span_per_mm;}
+  float middle(float z)const{return smooth(blend_start,blend_end,span(z));}
+  bool sees(Vec3 p,float r)const{
+    return p.z+r>0&&span(p.z-r)<fade_end&&std::abs(p.x)<(p.z+r)*hx+r&&std::abs(p.y)<(p.z+r)*hy+r;
+  }
+  // 只有三点都在同一裁剪面外才排除。大三角形可能横跨整个画面。
+  unsigned outside(Vec3 p)const{
+    const float r=.25f+std::max(0.f,p.z)*.05f;
+    return (p.x>p.z*hx+r)|((p.x< -p.z*hx-r)<<1)|((p.y>p.z*hy+r)<<2)|
+           ((p.y< -p.z*hy-r)<<3)|((p.z<-.2f)<<4)|((span(p.z)>=fade_end)<<5);
+  }
+  float step(Vec3 p)const{
+    return std::max(quality.min_step,p.z*std::lerp(pitch,mid_pitch,middle(p.z)));
+  }
+  float back_scale(Vec3 p,Vec3 normal)const{
+    const float mix=middle(p.z);
+    if(mix==0)return 1;
+    const float facing=dot(unit(direction(normal)),unit(p));
+    return 1+2.5f*mix*smooth(.04f,.46f,facing);
+  }
+  float fade(Vec3 p)const{
+    const float side=std::max(std::abs(p.x)-hx*p.z,std::abs(p.y)-hy*p.z);
+    return (1-smooth(fade_start,fade_end,span(p.z)))*(1-smooth(.02f,.12f+std::max(0.f,p.z)*.05f,side));
+  }
+};
+
+// 找甲板的连通岛。即使五趾共用同一个面组，也各有独立的纹心。
+std::vector<Vec3> nails(const Surface &s){
+  std::unordered_map<uint32_t,uint32_t> parent;
+  auto root=[&](uint32_t i){while(parent.at(i)!=i)i=parent.at(i);return i;};
+  for(const auto &f:s.faces)if(f.zone==Zone::fingernail||f.zone==Zone::toenail){
+    for(auto v:f.vertices)parent.try_emplace(v,v);
+    for(auto v:f.vertices)parent[root(v)]=root(f.vertices[0]);
+  }
+  std::map<uint32_t,std::pair<Vec3,unsigned>> islands;
+  for(auto [v,_]:parent){auto &[centre,n]=islands[root(v)];centre=centre+s.rest[v];++n;}
+  std::vector<Vec3> result;
+  for(auto &[key,data]:islands)result.push_back(data.first*(1000.f/data.second));
+  return result;
+}
+struct Vertex {
+  Vec3 rest,normal,deformed,view;
+  std::array<float,size_t(Zone::count)> weight{};
+  float compression=0,height=0;
+};
+struct Root {
+  Vec3 rest,position,normal,direction,axis;
+  float radius,diameter,length;
+  uint32_t seed;
+  bool hair;
+};
+using Key=std::array<int,3>;
+struct Hash {
+  size_t operator()(const Key &k)const{return uint32_t(k[0])*73856093u^uint32_t(k[1])*19349663u^uint32_t(k[2])*83492791u;}
+};
+Key bin(Vec3 p){return {int(std::floor(p.x*4)),int(std::floor(p.y*4)),int(std::floor(p.z*4))};}
+struct Follicles {
+  std::vector<Root> roots;
+  std::unordered_multimap<Key,size_t,Hash> nearby;
+  void add(const Root &root){
+    const float r=root.radius*3.5f;const Vec3 span{r,r,r};
+    const auto lo=bin(root.rest-span),hi=bin(root.rest+span);
+    for(int x=lo[0];x<=hi[0];++x)for(int y=lo[1];y<=hi[1];++y)for(int z=lo[2];z<=hi[2];++z)
+      nearby.emplace(Key{x,y,z},roots.size());
+    roots.push_back(root);
+  }
+  float pits(Vec3 p,float d,const Profile &profile)const{
+    if(d>.18f||nearby.empty()||profile.pore_depth==0)return 0;
+    const auto [first,end]=nearby.equal_range(bin(p));float h=0;
+    for(auto it=first;it!=end;++it){
+      const auto &f=roots[it->second];
+      const Vec3 v=p-f.rest;const float l=length(v);
+      if(l>3.5f*f.radius||f.radius<.0001f)continue;
+      const float a=dot(v,f.axis)/std::max(l,.0001f);
+      const float w=std::min(2.f,float(profile.pore_warp));
+      const float shape=1+w*(.12f*(a*a-.45f)+.038f*std::sin(a*12+f.radius*41));
+      // 狭窄孔口向外渐变成浅漏斗，周边细纹朝开口收束。
+      const float ring=smooth(.6f,1.12f,l/f.radius)*(1-smooth(1.12f,3.4f,l/f.radius));
+      h+=follicle_depth_mm(f.radius,l*shape)-.055f*w*f.radius*ring*std::pow(.5f+.5f*std::cos(21*a+f.radius*75),3.f);
+    }
+    return std::clamp(h*float(profile.pore_depth),-.48f,.06f)*(1-smooth(.024f,.18f,d));
+  }
+};
+
+// 先确定整根毛干的层距，再生成可见的搭接面。沿轴累计并归一化，
+// 所以调随机度不会改变总长度、片数或根部位置。每圈可有数个错位的鳞片尖。
+constexpr int rim_size=32;
+struct Rim {
+  std::array<float,rim_size> arc{},lift{},overlap{};
+};
+std::vector<Rim> cuticles(int count,uint32_t seed,const Profile &p){
+  const float jitter=std::min(2.f,float(p.scale_jitter));
+  const float warp=std::min(2.f,float(p.scale_warp));
+  std::vector<float> s(count+1);
+  for(int i=1;i<=count;++i){
+    const float variation=2*random01(seed+137u*i)-1;
+    s[i]=s[i-1]+std::exp2(.82f*jitter*variation);
+  }
+  for(float &v:s)v/=s.back();
+  std::vector<Rim> rims(count+1);
+  rims.back().arc.fill(1);
+  for(int i=1;i<count;++i){
+    const auto key=mix_bits(seed+113u*i);
+    const float theta=2*std::numbers::pi_v<float>*random01(key),lean=6.28f*random01(key+1);
+    const float gap=std::min(s[i]-s[i-1],s[i+1]-s[i]);
+    const int plates=3+int(3*random01(key+2));
+    auto &rim=rims[i];
+    for(int j=0;j<rim_size;++j){
+      const float a=2*std::numbers::pi_v<float>*j/rim_size;
+      const float skew=std::sin(a+lean),wobble=std::sin(2*a-theta);
+      const float phase=plates*a+theta+.87f*skew+.32f*wobble;
+      const float scallop=2*std::abs(std::sin(.5f*phase))-1;
+      // 相邻边沿的偏移均小于各自较短层距的一半，最强扭曲下仍有正的片距。
+      const float shift=.21f*skew+.115f*wobble+.145f*scallop+.035f*std::cos(7*a+lean);
+      rim.arc[j]=s[i]+gap*.45f*std::tanh(3*warp*shift);
+      rim.lift[j]=std::clamp(1+warp*(.39f*scallop+.16f*wobble+.24f*(random01(key+3)-.5f)),.23f,1.45f);
+      rim.overlap[j]=std::clamp(.27f+warp*(.14f*scallop+.08f*skew),.085f,.42f);
+    }
+  }
+  return rims;
+}
+
+// Houdini 参考模型由相互搭接的锥台组成。极近处每圈 32 个采样点，
+// 采用回折的内唇封住翘边。远处仅保留渐细的弯曲毛干。
+void strand(Detail &out,const Root &root,Vec3 base,const View &view,uint32_t slot,const Profile &p){
+  // 按未置换的毛囊位置筛选候选，避免单独调整凹陷深度使画幅边缘的毛发增减。
+  const auto eye=view.project(root.position);
+  if(!view.sees(eye,root.length+.2f)||eye.z>44.f||root.length<.01f||root.diameter<.0005f)return;
+  const Vec3 n=unit(root.normal),along=unit(root.direction-n*dot(n,root.direction)),side=unit(cross(n,along));
+  if(length(side)<.9f)return;
+  const float tilt=.28f+.45f*random01(root.seed+8),curl=(random01(root.seed+9)-.5f)*.42f;
+  const float bend=float(p.hair_curl);
+  auto curve=[&](float t){return along*t+n*(tilt*t+bend*.24f*t*(1-t))+side*(bend*curl*t*t*(1.6f-.6f*t));};
+  // 长度按弯曲后的中轴计量，调整弯曲不会顺带拉长毛干。
+  std::array<float,13> distances{};
+  for(int i=1;i<=12;++i)distances[i]=distances[i-1]+length(curve(i/12.f)-curve((i-1)/12.f));
+  const float arc=distances.back();
+  auto point=[&](float t){return base+curve(t)*(root.length*.001f/arc);};
+  // 只给穿过近景视锥的毛干添加鳞片。根部在画外时也按实际毛干距离判断。
+  bool scales=false;
+  if(p.scale_lip>0&&out.cuticle_steps<4000){
+    for(int i=0;i<=12;++i){
+      const auto sample=view.project(point(i/12.f)+out.origin);
+      if(view.step(sample)<.005f&&view.sees(sample,root.length*.09f+root.diameter)){scales=true;break;}
+    }
+  }
+  const float period=(.005f+.0024f*random01(root.seed+10))*std::max(.18f,float(p.scale_spacing));
+  const int sides=scales?rim_size:eye.z<10?12:6;
+  const int segments=scales?std::clamp(int(std::ceil(root.length/period)),12,890):16;
+  const float lip=.09f*std::min(3.f,float(p.scale_lip));
+  const auto rims=scales?cuticles(segments,root.seed,p):std::vector<Rim>{};
+  auto parameter=[&](float s){
+    if(s<=0||s>=1)return s;
+    const float d=s*arc;
+    const int i=int(std::lower_bound(distances.begin()+1,distances.end(),d)-distances.begin());
+    return (i-1+(d-distances[i-1])/(distances[i]-distances[i-1]))/12;
+  };
+  struct Section {float arc,lift;};
+  uint32_t previous=0;bool first=true;
+  auto ring=[&](auto section,bool bevel=false){
+    const uint32_t start=uint32_t(out.positions.size());
+    for(int j=0;j<sides;++j){
+      const auto [s,raise]=section(j);
+      const float t=parameter(s),q=std::clamp(s,0.f,1.f);
+      const Vec3 tangent=unit(along+n*(tilt+bend*.24f*(1-2*t))+side*(bend*curl*t*(3.2f-1.8f*t)));
+      const Vec3 up=unit(cross(tangent,side)),right=cross(up,tangent);
+      const float radius=(root.diameter*.5f)*(1-lip+lip*raise)*(1-.64f*q-.345f*q*q*q);
+      const float angle=2*std::numbers::pi_v<float>*j/sides;
+      out.positions.push_back(point(t)+(right*std::cos(angle)+up*std::sin(angle))*(radius*.001f));
+    }
+    if(!first)for(int j=0;j<sides;++j){
+      const uint32_t k=(j+1)%sides;
+      out.faces.push_back({{previous+j,previous+k,start+j},{},slot,Zone::none,!bevel});
+      out.faces.push_back({{previous+k,start+k,start+j},{},slot,Zone::none,!bevel});
+    }
+    first=false;previous=start;
+  };
+  ring([](int){return Section{-.09f,0};});
+  ring([](int){return Section{0,0};});
+  for(int i=1;i<=segments;++i){
+    if(scales&&i<segments){
+      const auto &a=rims[i-1],&b=rims[i],&c=rims[i+1];
+      const auto centre=view.project(point(parameter(b.arc[0]))+out.origin);
+      if(view.sees(centre,root.diameter+4*period)&&view.step(centre)<.005f){
+        // 每个角度按到下一片的实际距离搭接。翘起的外唇折回内侧，下一片从其下方长出。
+        ring([&](int j){return Section{std::lerp(a.arc[j],b.arc[j],.55f),.32f*a.lift[j]};});
+        ring([&](int j){return Section{std::lerp(b.arc[j],c.arc[j],b.overlap[j]),b.lift[j]};});
+        ring([&](int j){return Section{std::lerp(b.arc[j],c.arc[j],.82f*b.overlap[j]),.62f*b.lift[j]};},true);
+        ring([&](int j){return Section{b.arc[j],0};},true);
+        ++out.cuticle_steps;continue;
+      }
+    }
+    ring([&](int j){return Section{scales?rims[i].arc[j]:float(i)/segments,.5f};});
+  }
+  for(int j=1;j+1<sides;++j)out.faces.push_back({{previous,previous+j,previous+j+1},{},slot,Zone::none,true});
+  ++out.hairs;
+}
+// 边总是挂到编号较大的端点。每个新增顶点自身就是一条二分边的记录，
+// 大多数顶点只需检查几条相邻边，避免逐边分配、哈希和销毁数百万个节点。
+struct EdgeLink {
+  uint32_t head=0,other=0,next=0;
+};
+struct Builder {
+  const Surface &s;const View &view;Settings settings;std::stop_token stop;
+  std::vector<Vertex> vertices;
+  std::vector<Vec3> centres;
+  std::vector<EdgeLink> edges;
+  Follicles follicles;
+  Detail out;
+  float spacing=1;
+  size_t budget=0;
+  float nearest=std::numeric_limits<float>::infinity();
+  void normals(){
+    vertices.resize(s.positions.size());
+    for(size_t i=0;i<vertices.size();++i){
+      if((i&4095)==0&&stop.stop_requested())return;
+      auto &v=vertices[i];v.rest=s.rest[i]*1000;v.view=view.project(s.positions[i]);
+    }
+    for(const auto &f:s.faces){
+      if(stop.stop_requested())return;
+      const auto [a,b,c]=f.vertices;
+      if(f.zone!=Zone::none&&view.span(nearest)>blend_start){
+        const auto x=vertices[a].view,y=vertices[b].view,z=vertices[c].view;
+        const auto depth=std::min({x.z,y.z,z.z});
+        if(depth<nearest&&!(view.outside(x)&view.outside(y)&view.outside(z)))nearest=depth;
+      }
+      const auto rest=cross(vertices[b].rest-vertices[a].rest,vertices[c].rest-vertices[a].rest);
+      const auto normal=cross(s.positions[b]-s.positions[a],s.positions[c]-s.positions[a]);
+      const float compression=1-smooth(.54f,.975f,length(normal)*1e6f/std::max(length(rest),1.e-9f));
+      const auto rn=unit(rest),dn=unit(normal);
+      for(auto i:f.vertices){
+        auto &v=vertices[i];v.normal=v.normal+rn;v.deformed=v.deformed+dn;
+        v.weight[size_t(f.zone)]+=1;v.compression+=compression;
+      }
+    }
+    for(auto &v:vertices){
+      v.normal=unit(v.normal);v.deformed=unit(v.deformed);
+      const auto total=std::max(1.f,std::accumulate(v.weight.begin(),v.weight.end(),0.f));
+      for(float &w:v.weight)w/=total;
+      v.compression/=total;
+    }
+  }
+  void pores(const Face &f){
+    const float density=f.zone==Zone::limb?.50f:f.zone==Zone::abdomen?.115f:
+                        f.zone==Zone::body||f.zone==Zone::chest?.21f:0;
+    const auto &profile=settings.profile;
+    if(!density||profile.pore_density<=0)return;
+    const auto [i,j,k]=f.vertices;const auto &a=vertices[i],&b=vertices[j],&c=vertices[k];
+    if(view.span(std::min({a.view.z,b.view.z,c.view.z}))>=blend_end)return;
+    const auto mid=(a.view+b.view+c.view)*(1.f/3);
+    const float margin=std::max(2.f,2.f*float(profile.hair_length));
+    if(!view.sees(mid,margin+std::max({length(a.view-mid),length(b.view-mid),length(c.view-mid)})))return;
+    const uint32_t key=mix_bits(i^mix_bits(j)^mix_bits(k+3)^mix_bits(uint32_t(std::abs(profile.seed))));
+    const float expected=.5f*length(cross(b.rest-a.rest,c.rest-a.rest))*density*float(profile.pore_density);
+    const int count=int(std::min(4096.f,expected+random01(key)));
+    for(int n=0;n<count;++n){
+      const auto seed=mix_bits(key+11*n+1);const float u=std::sqrt(random01(seed)),v=random01(seed+1);
+      auto blend=[&](Vec3 x,Vec3 y,Vec3 z){return x+((y-x)*(1-v)+(z-x)*v)*u;};
+      const auto eye=blend(a.view,b.view,c.view);
+      if(view.span(eye.z)>=blend_end||!view.sees(eye,margin))continue;
+      const auto direction=s.positions[j]-s.positions[i],other=s.positions[k]-s.positions[i];
+      const auto tangent=unit(direction)*(.22f+.6f*random01(seed+4))+unit(other)*(.22f+.6f*random01(seed+5));
+      follicles.add({blend(a.rest,b.rest,c.rest),blend(s.positions[i],s.positions[j],s.positions[k]),
+        unit(blend(a.deformed,b.deformed,c.deformed)),tangent,unit(b.rest-a.rest),
+        (.033f+.023f*random01(seed+2))*float(profile.pore_width),
+        (.012f+.014f*random01(seed+3))*float(profile.hair_diameter),
+        (.55f+1.14f*random01(seed+6))*float(profile.hair_length),seed,
+        profile.hair&&f.zone==Zone::limb&&random01(seed+7)<float(.85*profile.hair_density)});
+    }
+  }
+  uint32_t find_midpoint(uint32_t a,uint32_t b)const{
+    const auto other=std::min(a,b);
+    for(auto i=edges[std::max(a,b)].head;i;i=edges[i].next)if(edges[i].other==other)return i;
+    return 0;
+  }
+  uint32_t midpoint(uint32_t a,uint32_t b){
+    if(const auto index=find_midpoint(a,b))return index;
+    const uint32_t index=uint32_t(vertices.size());
+    const auto hi=std::max(a,b);
+    edges.push_back({0,std::min(a,b),edges[hi].head});edges[hi].head=index;
+    const auto &p=vertices[a],&q=vertices[b];Vertex m;
+    m.rest=(p.rest+q.rest)*.5f;m.view=(p.view+q.view)*.5f;
+    m.normal=(p.normal+q.normal)*.5f;m.deformed=(p.deformed+q.deformed)*.5f;
+    m.compression=(p.compression+q.compression)*.5f;
+    for(size_t z=0;z<m.weight.size();++z)m.weight[z]=.5f*(p.weight[z]+q.weight[z]);
+    // 线性二分会把基面每一条三角边留在高光里。用端点切平面估计弦高，
+    // 两侧仍只共享一个中点，限制高曲率及非皮肤边界的偏移。
+    const auto chord=out.positions[b]-out.positions[a];
+    const auto na=unit(p.deformed),nb=unit(q.deformed);
+    const float bow=.125f*dot(chord,nb-na)*smooth(.5f,.92f,dot(na,nb))*(1-m.weight[0]);
+    const auto correction=unit(m.deformed)*bow;
+    const auto point=out.positions[a]+chord*.5f+correction;
+    if(bow!=0)m.view=m.view+view.direction(correction);
+    vertices.push_back(m);
+    out.positions.push_back(point);
+    return index;
+  }
+  static std::array<Face,2> divide(Face f,int side,uint32_t m){
+    const int end=(side+1)%3;const auto a=f.uv[side],b=f.uv[end];
+    Face g=f;f.vertices[end]=g.vertices[side]=m;
+    f.uv[end]=g.uv[side]={(a.x+b.x)*.5f,(a.y+b.y)*.5f};
+    return {f,g};
+  }
+  // 最长边二分。第一遍只看镜头，第二遍把同一条边的所有分点带给另一侧，包括 UV 缝和附件。
+  bool split(const Face &f,int depth,float factor=1){
+    if(stop.stop_requested())return false;
+    if(f.zone!=Zone::none&&depth<38){
+      const auto &ids=f.vertices;
+      const auto centre=(vertices[ids[0]].view+vertices[ids[1]].view+vertices[ids[2]].view)*(1.f/3);
+      if(!depth&&view.span(centre.z)>blend_start){
+        // 迎向镜头的手背和轮廓优先。背面的共边仍会在 stitch 中补齐。
+        const auto n=vertices[ids[0]].deformed+vertices[ids[1]].deformed+vertices[ids[2]].deformed;
+        factor=view.back_scale(centre,n);
+      }
+      int side=0;float longest=0;
+      for(int j=0;j<3;++j){
+        const auto d=vertices[ids[j]].view-vertices[ids[(j+1)%3]].view;
+        const auto r=dot(d,d);if(r>longest){longest=r;side=j;}
+      }
+      const float size=std::sqrt(longest);
+      if(view.sees(centre,.75f*size+.04f+.032f*std::max(0.f,centre.z))&&size>view.step(centre)*spacing*factor){
+        if(vertices.size()-s.positions.size()>=budget)return false;
+        const auto m=midpoint(ids[side],ids[(side+1)%3]);
+        for(auto child:divide(f,side,m))if(!split(child,depth+1,factor))return false;
+        return true;
+      }
+    }
+    out.faces.push_back(f);return true;
+  }
+  void stitch(){
+    // 只改写存在悬挂顶点的少数叶片。追加的另一半也会在同一轮被检查。
+    for(size_t i=0;i<out.faces.size();++i){
+      if((i&4095)==0&&stop.stop_requested())return;
+      for(int j=0;j<3;){
+        const auto &f=out.faces[i];
+        if(const auto m=find_midpoint(f.vertices[j],f.vertices[(j+1)%3])){
+          const auto children=divide(f,j,m);
+          out.faces[i]=children[0];out.faces.push_back(children[1]);j=0;
+        }else ++j;
+      }
+    }
+  }
+  // 只平滑微观位移，不收缩基面或改变接缝。着色法线在原有平滑法线上
+  // 叠加位移带来的方向变化，避免把细分前的三角面法线重新印在高光上。
+  void shade(){
+    struct Neighbours {float sum=0,weight=0;};
+    std::vector<Neighbours> adjacent(vertices.size());
+    for(const auto &f:out.faces){
+      if(stop.stop_requested())return;
+      for(int j=0;j<3;++j){
+        const auto a=f.vertices[j],b=f.vertices[(j+1)%3];
+        auto &v=adjacent[a];v.sum+=vertices[b].height;++v.weight;
+      }
+    }
+    for(size_t i=0;i<vertices.size();++i){
+      auto &v=vertices[i];auto &a=adjacent[i];
+      if(a.weight&&v.weight[0]<1){
+        const float t=.19f+.24f*smooth(.009f,.072f,view.step(v.view)*spacing);
+        v.height=std::lerp(v.height,a.sum/a.weight,t);
+      }
+      a.weight=0;
+    }
+    out.normals.resize(vertices.size());
+    for(const auto &f:out.faces){
+      if(stop.stop_requested())return;
+      const auto [a,b,c]=f.vertices;
+      if(vertices[a].height==0&&vertices[b].height==0&&vertices[c].height==0)continue;
+      auto offset=[&](uint32_t i){return unit(vertices[i].deformed)*vertices[i].height;};
+      const auto e=out.positions[b]-out.positions[a],g=out.positions[c]-out.positions[a],o=offset(a);
+      const auto before=cross(e,g),after=cross(e+(offset(b)-o),g+(offset(c)-o));
+      const auto area=length(before);
+      if(area<1.e-19f)continue;
+      const auto delta=unit(after)*area-before;
+      for(auto id:f.vertices){out.normals[id]=out.normals[id]+delta;adjacent[id].weight+=area;}
+    }
+    for(size_t i=0;i<vertices.size();++i){
+      const auto &v=vertices[i];const auto normal=unit(v.deformed);
+      out.normals[i]=unit(normal+out.normals[i]*(1/std::max(adjacent[i].weight,1.e-19f)));
+      out.positions[i]=out.positions[i]+normal*v.height;
+    }
+  }
+  Detail build(){
+    normals();if(stop.stop_requested()||!std::isfinite(nearest))return {};
+    const auto &q=view.quality;
+    const float middle=view.middle(nearest);
+    // 纯中景的边缘渐隐带足以容纳毫米级微移。含近景时继续按微米检查。
+    if(middle==1)out.reuse_mm=std::clamp(nearest*.006f,.005f,1.5f);
+    budget=size_t(std::lerp(double(q.budget),double(q.mid_budget),double(middle)));
+    const auto capacity=s.positions.size()+budget;
+    vertices.reserve(capacity);edges.reserve(capacity);out.positions.reserve(capacity);
+    out.faces.reserve(s.faces.size()+2*budget);
+    centres=nails(s);
+    if(middle<1)for(const auto &f:s.faces){if(stop.stop_requested())return {};pores(f);}
+    if(settings.local_origin){
+      const auto &c=view.camera.transform.value;
+      const auto origin=ir::inverse(view.placement).point({c[3],c[7],c[11]});
+      auto snap=[](float x){return std::round(x*64)/64;};
+      out.origin={snap(origin.x),snap(origin.y),snap(origin.z)};
+    }
+    // 超预算时整块降级，避免遍历顺序导致半个视野没有细节。
+    for(;;){
+      out.positions=s.positions;for(auto &v:out.positions)v=v-out.origin;
+      vertices.resize(s.positions.size());out.faces.clear();edges.assign(s.positions.size(),{});
+      bool done=true;
+      for(const auto &f:s.faces)if(!split(f,0)){done=false;break;}
+      if(stop.stop_requested())return {};
+      if(done)break;
+      spacing*=1.38f;
+    }
+    if(vertices.size()!=s.positions.size())stitch();
+    if(stop.stop_requested())return {};
+    std::vector<EdgeLink>().swap(edges);
+    const auto &profile=settings.profile;
+    const float amount=float(profile.strength);
+    if(settings.need_base_normals)out.base_normals.resize(vertices.size());
+    // Cycles 的 Normal 插口使用世界空间。只转换存在的法线，避免普通网格将缺省零向量归一化。
+    const auto inv=settings.need_base_normals?ir::inverse(view.placement).value:ir::Transform{}.value;
+    auto sample_vertex=[&](size_t i){
+      auto &v=vertices[i];const float fade=view.fade(v.view);
+      if(settings.need_base_normals){
+        auto axis=[&](int j){return inv[j]*v.deformed.x+inv[j+4]*v.deformed.y+inv[j+8]*v.deformed.z;};
+        out.base_normals[i]=unit({axis(0),axis(1),axis(2)});
+      }
+      if(fade<=0||v.view.z<-.2f||v.weight[0]==1)return;
+      const float mix=view.middle(v.view.z);
+      const float d=view.step(v.view)*spacing*view.back_scale(v.view,v.deformed);
+      const Sample sample{v.rest,unit(v.normal),d,v.compression,centres,profile};
+      float h=0;
+      for(size_t z=1;z<v.weight.size();++z)if(v.weight[z]>0){
+        const float close=mix<1?height_mm(Zone(z),sample):0;
+        const float broad=mix>0?mid_height_mm(Zone(z),sample):0;
+        h+=v.weight[z]*std::lerp(close,broad,mix);
+      }
+      if(mix<1)h+=(1-mix)*follicles.pits(v.rest,sample.d,profile);
+      v.height=.001f*h*amount*fade;
+    };
+    // 重采样只读固定的几何及毛囊表，分块取消，不阻塞相机输入线程。
+    {
+      std::atomic_size_t next=0;
+      auto sample_block=[&]{
+        while(!stop.stop_requested()){
+          const size_t begin=next.fetch_add(512,std::memory_order_relaxed);
+          if(begin>=vertices.size())return;
+          for(size_t i=begin;i<std::min(begin+512,vertices.size());++i)sample_vertex(i);
+        }
+      };
+      std::vector<std::jthread> pool;
+      const unsigned threads=vertices.size()<64000?1:std::clamp(std::thread::hardware_concurrency()/2,1u,6u);
+      for(unsigned i=1;i<threads;++i)pool.emplace_back(sample_block);
+      sample_block();
+    }
+    if(stop.stop_requested())return {};
+    shade();if(stop.stop_requested())return {};
+    const auto skin_faces=out.faces.size();
+    for(const auto &r:follicles.roots)if(r.hair){
+      if(stop.stop_requested())return {};
+      const float d=view.step(view.project(r.position))*spacing;
+      const float h=height_mm(Zone::limb,{r.rest,{},d,0,{},profile})+follicles.pits(r.rest,d,profile);
+      strand(out,r,r.position-out.origin+r.normal*(.001f*h*amount),view,settings.hair_slot,profile);
+    }
+    out.normals.resize(out.positions.size());
+    for(size_t i=skin_faces;i<out.faces.size();++i){
+      const auto &f=out.faces[i];const auto [a,b,c]=f.vertices;
+      const auto n=unit(cross(out.positions[b]-out.positions[a],out.positions[c]-out.positions[a]));
+      for(auto j:f.vertices)out.normals[j]=out.normals[j]+n;
+    }
+    for(size_t i=vertices.size();i<out.normals.size();++i)out.normals[i]=unit(out.normals[i]);
+    return std::move(out);
+  }
+};
+}
+bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera){
+  const View view(placement,camera);
+  if(!(view.scale>1.e-8f))return false;
+  for(auto p:positions)if(view.sees(view.project(p),40))return true;
+  return false;
+}
+Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Camera &camera,Settings settings,std::stop_token stop){
+  if(stop.stop_requested()||surface.rest.size()!=surface.positions.size()||!near_surface(surface.positions,placement,camera))return {};
+  // 仅对求值副本设置数值安全界限，保留文件中和参数面板内的原值。
+  for(const auto &field:fields){
+    double &v=settings.profile.*field.value;
+    v=field.value==&Profile::seed?std::round(std::fmod(v,1.e8)):std::clamp(v,0.,5.);
+  }
+  const View view(placement,camera,settings.profile.lod);
+  return Builder{surface,view,settings,stop}.build();
+}
+}

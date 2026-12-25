@@ -40,6 +40,60 @@ static void require(bool value,const char *message) {if(!value) throw std::runti
 #include "matte_fog_panel.inl"
 #include "night_sky_panel.inl"
 #include "parameter_settings.inl"
+#include "editor/micro_skin_controls.h"
+#include "editor/fly_speed.h"
+static void skin_controls(QApplication &app){
+  using namespace dfv::editor;
+  {
+    FlySpeed bar(nullptr,false);float speed=0;bar.bind([&](float v){speed=v;});
+    bar.resize(410,40);bar.show();app.processEvents();
+    auto *spin=bar.findChild<QDoubleSpinBox *>("FlySpeed");
+    auto wheel=[&]{auto pos=spin->rect().center();QWheelEvent e(pos,spin->mapToGlobal(pos),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(spin,&e);};
+    wheel();require(speed==1,"移速未点击时截获滚轮");
+    const auto style=spin->styleSheet();QTest::mouseClick(spin,Qt::LeftButton);
+    spin->setValue(.0001);require(speed==.0001f&&style==spin->styleSheet(),"万分位移速或数值框样式错误");
+    wheel();require(speed>.0001f,"移速点击后滚轮无效");
+    const float saved=speed;bar.hide();wheel();require(speed==saved,"隐藏后仍修改移速");
+  }
+  ParameterPanel panel;panel.resize(540,620);
+  dfv::skin::Profile first,second;
+  auto bind=[&](dfv::skin::Profile &profile,const std::string &id){
+    std::vector<ParameterControl> controls;
+    append_skin_controls(controls,[&profile]{return profile;},[&profile](const auto &p,const auto &){profile=p;});
+    parameter_widgets::context(&panel)->bind(id);panel.bind_controls(std::move(controls));
+    panel.show();app.processEvents();
+  };
+  bind(first,"A");
+  require(panel.edit_control("micro_skin/enabled",1)&&first.enabled,"微观主开关不可用");
+  require(panel.edit_control("micro_skin/lod",3)&&first.lod==3,"细分档位没有写入");
+  require(panel.edit_control("micro_skin/chest_depth",4.25)&&panel.edit_control("micro_skin/genital_warp",1.65)&&
+          first.chest_depth==4.25&&first.genital_warp==1.65&&first.coarse==1&&first.chest_warp==1&&first.genital_depth==1,
+          "胸部和外生殖部位的深度、扭曲未独立保存");
+  require(panel.edit_control("micro_skin/pore_depth",4.25)&&first.pore_depth==4.25,"毛孔深度被建议范围截断");
+  require(panel.edit_control("micro_skin/hair_density",100)&&std::abs(first.hair_density*85-100)<1.e-5,"100% 生毛比例换算错误");
+  require(panel.edit_control("micro_skin/hair_diameter",38)&&first.hair_diameter==2,"毛根直径单位换算错误");
+  require(panel.edit_control("micro_skin/hair_length",2.24)&&first.hair_length==2,"毛发长度单位换算错误");
+  require(panel.edit_control("micro_skin/scale_jitter",1.65)&&first.scale_jitter==1.65&&first.scale_warp==1,"层距随机度与边缘扭曲串值");
+  require(panel.edit_control("micro_skin/hair",0)&&!first.hair&&!panel.edit_control("micro_skin/scale_warp",2),"细毛开关没有联动鳞片参数");
+  bind(second,"B");
+  require(second.chest_depth==1&&second.genital_warp==1,"局部沟槽参数影响到其他角色");
+  require(!second.enabled&&panel.edit_control("micro_skin/enabled",1)&&panel.edit_control("micro_skin/ridge_warp",1.75),"第二个角色参数不可用");
+  require(second.ridge_warp==1.75&&first.ridge_warp==1&&second.pore_depth==1&&second.hair,"皮肤参数串到了其他角色");
+  bind(first,"A");
+  require(first.pore_depth==4.25&&!first.hair&&first.scale_jitter==1.65&&second.scale_jitter==1,"切换角色后皮肤参数丢失");
+  dfv::runtime::Target target;dfv::runtime::Properties values;
+  std::vector<ParameterControl> controls;
+  append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;});
+  for(const auto *id:{"node","transform/general_scale","transform/0","transform/3","transform/6"}){
+    ParameterControl c;c.id=c.label=id;c.read=[](){return 0.;};c.write=[](double){};controls.push_back(c);
+  }
+  target.morphs.resize(1);target.morphs.front().id="demo";values.morphs.resize(1);
+  panel.set_extra(std::move(controls));panel.bind(&target,&values,{});app.processEvents();
+  auto *tree=panel.findChild<QTreeWidget *>("parameterRows");
+  int i=0;for(const auto *id:{"transform/0","transform/3","transform/6","transform/general_scale","micro_skin/enabled","node","#demo","micro_skin/lod"}){
+    const auto *item=tree->topLevelItem(i++);require(item&&item->data(0,Qt::UserRole+1).toString()==id,"变换或皮肤参数顺序错误");
+  }
+}
 #include "environment_texture_panel.inl"
 int main(int argc,char **argv) {
   std::cout<<std::unitbuf;
@@ -147,6 +201,7 @@ int main(int argc,char **argv) {
     }
     parameter_favorites(app);
     parameter_settings(app);
+    skin_controls(app);
     parameter_wheel(app);
     matte_fog_panel(app);
     night_sky_panel(app);

@@ -139,6 +139,7 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
   if(s.generation!=d.generation||s.values.size()!=d.catalog.targets.size()||s.poses.size()!=d.skeletons.skins.size())throw std::runtime_error("保存快照与场景不匹配");
   J j={{"objects",J::object()},{"poses",J::object()},{"subdivision",s.subdivision_levels},{"options",ir::options_json(s.options)},{"lights",J::array()}};
   if(s.view){for(float v:*s.view)if(!std::isfinite(v))throw std::runtime_error("观察相机数值无效");if((*s.view)[3]<=0)throw std::runtime_error("观察相机距离无效");j["view"]=*s.view;}
+  if(s.view&&s.view_roll!=0){if(!std::isfinite(s.view_roll))throw std::runtime_error("观察相机滚转无效");j["view_roll"]=s.view_roll;}
   for(size_t t=0;t<s.values.size();++t){const auto &v=s.values[t];const auto &target=d.catalog.targets[t];runtime::validate_transform(v.transform);J m=J::object();
     for(size_t i=0;i<target.morphs.size();++i){const auto &p=target.morphs[i];if(p.alias_morph>=0||runtime::legacy_extension_channel(p.label)||(!p.evaluable&&!p.unsupported.empty()))continue;const auto value=v.morphs.at(i);if(!std::isfinite(value))throw std::runtime_error("Morph 值无效");if(value!=p.initial)m[p.id]=value;}
     if(!std::isfinite(v.forefoot_uniformity)||v.forefoot_uniformity<0||v.forefoot_uniformity>1)throw std::runtime_error("前掌统一权重必须在 0–100% 之间");
@@ -149,6 +150,15 @@ J snapshot_json(const Document &d,const Snapshot &s,bool water_state){
       for(const auto &[label,input]:v.growth_morph_inputs)inputs[label]={input.base,input.applied};
     }
     if(v.ragdoll!=runtime::RagdollSettings{})j["objects"][target.id]["ragdoll"]=runtime::ragdoll_json(v.ragdoll);
+    if(v.micro_skin!=skin::defaults){
+      auto &profile=j["objects"][target.id]["micro_skin"];
+      profile={{"enabled",v.micro_skin.enabled},{"hair",v.micro_skin.hair}};
+      for(const auto &field:skin::fields){
+        const auto value=v.micro_skin.*field.value;
+        if(!std::isfinite(value))throw std::runtime_error("皮肤微观参数必须是有限数");
+        profile[field.key]=value;
+      }
+    }
     const auto &hd=v.hd_nipples;
     if(hd!=runtime::HdNippleSettings{}){
       runtime::validate_hd_nipples(hd);
@@ -196,6 +206,8 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
   }
   next.parameter_settings=j.value("parameter_settings",J::object()).get<runtime::ParameterSettingsState>();next.city_views=city::views_from_json(j.value("cities",J::object()));for(const auto &[id,v]:next.city_views)if(std::none_of(d.cities.begin(),d.cities.end(),[&](const auto &c){return c->id==id;}))throw std::runtime_error("城市视图引用无效");
   next.view.reset();if(j.contains("view")){next.view=j.at("view").get<std::array<float,6>>();for(float v:*next.view)if(!std::isfinite(v))throw std::runtime_error("观察相机数值无效");if((*next.view)[3]<=0)throw std::runtime_error("观察相机距离无效");}
+  next.view_roll=next.view?j.value("view_roll",0.f):0.f;
+  if(!std::isfinite(next.view_roll))throw std::runtime_error("观察相机滚转无效");
   next.group_transforms.clear();const auto groups=j.value("groups",J::object());for(const auto &[id,value]:groups.items())read_transform(next.group_transforms[id],value);validate_group_transforms(d,next.group_transforms);
   next.node_properties.clear();const auto node_states=j.value("node_properties",J::object());for(const auto &[id,v]:node_states.items())next.node_properties[id]={v.value("visible",true),v.value("selectable",true)};validate_node_properties(d,next.node_properties);
   for(const auto &[id,o]:j.at("objects").items()){const auto t=target_index(d,id);auto &v=next.values.at(t);const auto &target=d.catalog.targets[t];read_transform(v.transform,o.at("transform"));runtime::validate_transform(v.transform);v.visible=o.at("visible");v.extension=read_extension(o.at("extension"));v.ground_alignment_ratio=o.at("ground_ratio");if(!std::isfinite(v.ground_alignment_ratio))throw std::runtime_error("地面对齐比例无效");
@@ -220,6 +232,16 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
     v.selectable=o.value("selectable",true);
     v.physics=runtime::physics_object_from_json(o.value("physics",J{}));
     v.ragdoll=runtime::ragdoll_from_json(o.value("ragdoll",J{}));
+    v.micro_skin={};
+    if(o.contains("micro_skin")){
+      const auto &profile=o.at("micro_skin");
+      v.micro_skin.enabled=profile.value("enabled",false);v.micro_skin.hair=profile.value("hair",true);
+      for(const auto &field:skin::fields){
+        auto &value=v.micro_skin.*field.value;
+        value=profile.value(field.key,field.legacy?v.micro_skin.*field.legacy:value);
+        if(!std::isfinite(value))throw std::runtime_error("无效的皮肤微观参数");
+      }
+    }
     v.hd_nipples={};
     v.hd_graft_shape={};
     if(o.contains("hd_graft_offsets_m")){

@@ -8,7 +8,7 @@
   std::filesystem::path extension_file_;
   std::map<uint64_t,nlohmann::json> saved_scene_contents_;
   nlohmann::json scene_content(const Snapshot &snapshot) const {
-    auto state=snapshot_json(*document_,snapshot);state.erase("view");
+    auto state=snapshot_json(*document_,snapshot);state.erase("view");state.erase("view_roll");
     // 资源操作记录覆盖穿戴、材质预设等结构修改；运行时文档副本和视口导航不算修改。
     return {{"scene",scene_identity_},{"operations",document_->operations},{"state",std::move(state)}};
   }
@@ -188,7 +188,7 @@
       else if(QDateTime::currentMSecsSinceEpoch()>=deadline){error=QStringLiteral("等待视口缩略图超时，请在场景显示完成后重试。");loop.quit();}
     });poll.start();loop.exec();poll.stop();progress.hide();
     if(progress.wasCanceled()){renderer_->cancel_capture();return {};}if(!error.isEmpty()){renderer_->cancel_capture();throw std::runtime_error(error.toUtf8().toStdString());}
-    auto frame=capture.get();saved.view=frame.view;
+    auto frame=capture.get();saved.view=frame.view;saved.view_roll=frame.roll;
     QImage pixels(frame.rgba.data(),frame.width,frame.height,QImage::Format_RGBA8888);return pixels.mirrored().scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
   }
   void save_extension(bool save_as=false) {
@@ -204,7 +204,7 @@
       const auto thumbnail=scene_thumbnail(saved);if(thumbnail.isNull())return;
       QSaveFile png(QString::fromStdWString(path.wstring())+".png");if(!png.open(QIODevice::WriteOnly)||!thumbnail.save(&png,"PNG"))throw std::runtime_error("场景缩略图写入失败，场景未保存");
       save_scene_extension(path,*document_,saved);if(!png.commit())throw std::runtime_error("场景已保存，但缩略图提交失败，请重新保存");
-      snapshot_.view=saved.view;extension_file_=path;
+      snapshot_.view=saved.view;snapshot_.view_roll=saved.view_roll;extension_file_=path;
       saved_scene_contents_[scene_identity_]=scene_content(saved);
       if(history_)history_->mark_saved();checkpoint();if(!self_test_)browser_->saved_scene(QString::fromStdWString(path.wstring()));
       statusBar()->showMessage((legacy_scene_extension(*document_)?QStringLiteral("场景含城市 PCG，沿用旧版格式保存："):QStringLiteral("DUFEX v2 场景和缩略图已保存："))+QString::fromStdWString(path.wstring()),8000);

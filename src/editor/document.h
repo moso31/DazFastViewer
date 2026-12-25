@@ -48,6 +48,7 @@ struct NodeProperties {
 };
 struct Snapshot {
   std::optional<std::array<float,6>> view;
+  float view_roll=0;
   city::Views city_views;
   crowd::Groups crowds;
   // Parameter edits share the immutable scene and only retain changed water recipes.

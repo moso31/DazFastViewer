@@ -17,7 +17,7 @@
         if(document_->source_file.parent_path()!=output_||snapshot_.values.empty())throw std::runtime_error("验证需要输出目录内的测试场景");
         shutdown_directory_=QString::fromStdWString((output_/"autosave").wstring());const auto before=files();
         if(save_shutdown()||files()!=before)throw std::runtime_error("打开场景但未修改时不应自动保存");
-        auto c=renderer_->input_camera();renderer_->camera_view({c.target.x+.1f,c.target.y,c.target.z,c.distance*.9f,c.yaw+.2f,c.pitch+.1f});
+        auto c=renderer_->input_camera();renderer_->camera_view({c.target.x+.1f,c.target.y,c.target.z,c.distance*.9f,c.yaw+.2f,c.pitch+.1f},2.91f);
         choose(-1);if(save_shutdown()||files()!=before)throw std::runtime_error("打开场景后仅导航或选择不应自动保存");
         choose(0);
         dufex_native_=document_->source_file;dufex_original_transform_=snapshot_.values[0].transform;snapshot_.values[0].transform.translation_cm.x+=12;
@@ -42,7 +42,7 @@
         min=255;max=0;for(int y=0;y<automatic.height();++y)for(int x=0;x<automatic.width();++x){const auto v=qGray(automatic.pixel(x,y));min=std::min(min,v);max=std::max(max,v);}if(max-min<10)throw std::runtime_error("自动保存截图为空白");
         if(!save_shutdown()||QImage(QDir(shutdown_directory_).filePath("temp0.dufex.png"))!=automatic)throw std::runtime_error("自动保存轮转没有保留对应截图");
         auto autosaved=load_scene_extension(output_/"autosave/temp.dufex",roots_,document_->generation);
-        auto expected=snapshot_json(*document_,snapshot_);expected["view"]=moved;
+        auto expected=snapshot_json(*document_,snapshot_);expected["view"]=moved;expected.erase("view_roll");
         if(snapshot_json(*autosaved.document,autosaved.snapshot)!=expected)throw std::runtime_error("自动保存未保留最新场景内容和视口");
         snapshot_.values[0].transform=saved_transform;send();const auto rotated=files();
         if(save_shutdown()||files()!=rotated)throw std::runtime_error("还原已保存内容后不应改动已有自动保存队列及截图");
@@ -55,7 +55,7 @@
       if(test_stage_==3){
         if(snapshot_json(*document_,snapshot_)!=dufex_expected_)throw std::runtime_error("界面保存重开参数不一致");
         const auto before=files();if(save_shutdown()||files()!=before)throw std::runtime_error("重新打开 DUFEX 后未修改不应自动保存");
-        const auto c=renderer_->input_camera();const std::array<float,6> view={c.target.x,c.target.y,c.target.z,c.distance,c.yaw,c.pitch};if(!snapshot_.view||view!=*snapshot_.view)throw std::runtime_error("观察相机未恢复");
+        const auto c=renderer_->input_camera();const std::array<float,6> view={c.target.x,c.target.y,c.target.z,c.distance,c.yaw,c.pitch};if(!snapshot_.view||view!=*snapshot_.view||c.roll!=2.91f||snapshot_.view_roll!=c.roll)throw std::runtime_error("观察相机未恢复");
         snapshot_.values[0].transform.translation_cm.y+=7;send();++test_stage_;return;
       }
       if(test_stage_==4){

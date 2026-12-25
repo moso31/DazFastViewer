@@ -3,12 +3,16 @@
 #include "runtime/subdivision.h"
 #include "runtime/graft_surface.h"
 #include "viewport/render_quality.h"
+#include "skin/profile.h"
 #include <cstddef>
 #include <vector>
+#include <map>
 
 namespace ccl {class Scene;class Shader;class Mesh;class Hair;class Object;class Light;class BackgroundLight;}
 namespace dfv {
-struct AdapterStats {size_t meshes=0,instances=0,materials=0,textures=0,unique_triangles=0,triangles=0,camera_updates=0,material_updates=0,geometry_updates=0,instance_updates=0,curves=0,topology_updates=0,scene_updates=0,origin_updates=0;};
+struct AdapterStats {size_t meshes=0,instances=0,materials=0,textures=0,unique_triangles=0,triangles=0,camera_updates=0,material_updates=0,geometry_updates=0,instance_updates=0,curves=0,topology_updates=0,scene_updates=0,origin_updates=0;
+  size_t micro_triangles=0,micro_hairs=0;
+};
 class CyclesAdapter {
   ccl::Scene &scene_;
   std::vector<ccl::Shader *> shaders_;
@@ -33,6 +37,23 @@ class CyclesAdapter {
     ccl::Object *object=nullptr;
   };
   std::vector<GraftRender> graft_renders_;
+  std::map<std::string,std::vector<ir::Vec3>> skin_reference_;
+  skin::Profiles skin_profiles_;
+  struct SkinView {
+    ccl::Object *object,*holder;
+    ccl::Mesh *base,*detail;
+    ir::Transform placement;
+    ir::Vec3 anchor;
+    float reuse_mm;
+  };
+  std::vector<SkinView> skin_views_;
+  std::optional<ir::Camera> skin_camera_;
+  struct SkinWork;
+  std::shared_ptr<SkinWork> skin_work_;
+  bool deferred_skin_=false,skin_dirty_=false;
+  ccl::Shader *vellus_shader_=nullptr;
+  bool clear_skin();
+  void update_skin(bool camera_only=false);
   bool final_render_=false;
   bool prune_hidden_=false;
   RenderQuality render_quality_;
@@ -62,6 +83,15 @@ class CyclesAdapter {
 public:
   explicit CyclesAdapter(ccl::Scene &scene,bool final_render=false,bool prune_hidden=false,RenderQuality quality={}):scene_(scene),final_render_(final_render),prune_hidden_(prune_hidden),render_quality_(quality) {}
   void load(const ir::Scene &scene);
+  void skin_reference(const ir::Scene &rest,skin::Profiles profiles);
+  // 编辑器只在镜头停稳后启动后台求值。只有提交需要持有 Cycles 场景锁。
+  void defer_skin(){deferred_skin_=true;}
+  bool skin_options(skin::Profiles profiles,const ir::Scene &rest);
+  bool skin_enabled()const{return !skin_profiles_.empty();}
+  void cancel_skin();
+  bool skin_pending() const {return skin_dirty_||bool(skin_work_);}
+  bool prepare_skin();
+  bool commit_skin();
   // 稳定 ID 匹配资源，保留未变化的节点、纹理与设备状态；调用者持有 Scene 锁。
   bool synchronize(const ir::Scene &scene);
   // 只替换水面和人群的动态网格，保留其余场景的几何与材质缓存。

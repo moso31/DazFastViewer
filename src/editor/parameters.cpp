@@ -187,7 +187,12 @@ void ParameterPanel::bind(const runtime::Target *target,const runtime::Propertie
     auto favorite_owner=[&](const runtime::Morph &m) {return node_.empty()?m.kind!="alias":m.owner==node_;};
     std::set<std::string> scene_names;
     for(const auto &m:target_->morphs) if(m.scene_channel&&favorite_owner(m)) {if(!m.channel_name.empty()) scene_names.insert(m.channel_name);if(!m.channel_id.empty()) scene_names.insert(m.channel_id);}
-    controls_=extra_;morph_rows_.resize(target_->morphs.size(),-1);
+    // 变换行固定在最前，皮肤只前置主开关。细节项在 Morph 后面，保持 Morph 行索引稳定。
+    for(const auto &c:extra_)if(c.id.starts_with("transform/")&&c.id!="transform/general_scale")controls_.push_back(c);
+    for(const auto &c:extra_)if(c.id=="transform/general_scale")controls_.push_back(c);
+    for(const auto &c:extra_)if(c.id=="micro_skin/enabled")controls_.push_back(c);
+    for(const auto &c:extra_)if(!c.id.starts_with("transform/")&&!c.id.starts_with("micro_skin/"))controls_.push_back(c);
+    morph_rows_.resize(target_->morphs.size(),-1);
     for(auto &c:controls_) c.favorite=saved_favorite(c.favorite_name);
     for(size_t i=0;i<target_->morphs.size();++i) {
       const auto &m=target_->morphs[i];if(runtime::legacy_extension_channel(m.label)||!runtime::parameter_on_node(m.owner,m.group,node_)) continue;
@@ -202,6 +207,7 @@ void ParameterPanel::bind(const runtime::Target *target,const runtime::Propertie
       c.settings=runtime::ParameterSettings{m.clamped,decimal_float(m.minimum),decimal_float(m.maximum),std::max(1e-9,decimal_float(m.step))};
       if(m.value_type=="bool") c.choices={"关闭","开启"};morph_rows_[i]=int(controls_.size());controls_.push_back(std::move(c));
     }
+    for(const auto &c:extra_)if(c.id.starts_with("micro_skin/")&&c.id!="micro_skin/enabled")controls_.push_back(c);
   }
   rebuild();
   if(!selected.empty())for(size_t i=0;i<controls_.size();++i)if(controls_[i].id==selected&&!items_[i]->isHidden()){wheel_selection(int(i));tree_->setCurrentItem(items_[i]);break;}
@@ -433,6 +439,7 @@ bool ParameterPanel::edit_control(const std::string &id,double value) {
   auto found=std::find_if(controls_.begin(),controls_.end(),[&](const auto &c){return c.id==id;});if(found==controls_.end()||!found->enabled) return false;
   hidden_->setChecked(true);search_->clear();groups_->setCurrentItem(groups_->topLevelItem(0));filter();current_=int(found-controls_.begin());tree_->setCurrentItem(items_[current_]);show_item(items_[current_]);mount();
   const auto row=mounted_.find(current_);if(row==mounted_.end()) return false;
+  if(auto *check=row->second->findChild<QCheckBox *>("valueCheck")) {check->setChecked(value!=0);return true;}
   if(auto *spin=row->second->findChild<QDoubleSpinBox *>("valueSpin")) {spin->setValue(value);return true;}
   if(auto *combo=row->second->findChild<QComboBox *>("valueChoice")) {combo->setCurrentIndex(int(value));return true;}return false;
 }

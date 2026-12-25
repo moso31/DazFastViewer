@@ -1,0 +1,60 @@
+#pragma once
+#include "editor/parameters.h"
+#include "skin/profile.h"
+
+namespace dfv::editor {
+inline void append_skin_controls(std::vector<ParameterControl> &controls,
+    std::function<skin::Profile()> read,std::function<void(const skin::Profile &,const std::string &)> write){
+  const std::string prefix="/皮肤微观细节/";
+  auto checkbox=[&](const char *key,const char *group,const char *label,bool skin::Profile::*member){
+    ParameterControl c;c.id=std::string("micro_skin/")+key;c.group=prefix+group;c.label=label;
+    c.format=ParameterControl::Format::checkbox;c.initial=skin::defaults.*member;
+    c.read=[=]{return double(read().*member);};
+    c.write=[=](double v){auto p=read();p.*member=v!=0;write(p,label);};
+    if(member==&skin::Profile::hair){
+      c.read_enabled=[=]{return read().enabled;};c.enabled=c.read_enabled();
+      c.detail="关闭时保留毛囊口。掌跖、指趾和甲面不生成体毛。";
+    }else c.detail="只影响这个角色和配套 GeoGraft。悬停在皮肤上，按 Shift+F 聚焦，镜头停稳后加载局部几何。";
+    controls.push_back(std::move(c));
+  };
+  checkbox("enabled","整体","启用皮肤微观细节",&skin::Profile::enabled);
+  for(const auto &field:skin::fields){
+    if(field.value==&skin::Profile::hair_density)checkbox("hair","四肢细毛","显示细毛与毛鳞片",&skin::Profile::hair);
+    ParameterControl c;c.id=std::string("micro_skin/")+field.key;c.group=prefix+field.group;c.label=field.label;
+    c.slider_minimum=0;c.slider_maximum=field.high;c.step=field.step;
+    double unit=1;
+    if(field.value==&skin::Profile::hair_density){
+      unit=85;c.label="毛囊生毛比例（%）";c.minimum=0;c.maximum=100;c.enforce_limits=true;c.slider_maximum=100;c.step=1;
+    }else if(field.value==&skin::Profile::hair_length){
+      unit=1.12;c.label="平均毛干长度（毫米）";c.slider_maximum=4;
+    }else if(field.value==&skin::Profile::hair_diameter){
+      unit=19;c.label="平均毛根直径（微米）";c.slider_maximum=80;c.step=1;
+    }
+    c.initial=(skin::defaults.*field.value)*unit;
+    if(field.value==&skin::Profile::lod){
+      c.choices={"0 · 轻量","1 · 标准","2 · 精细","3 · 超精细"};
+      c.minimum=0;c.maximum=3;c.enforce_limits=true;
+    }
+    const bool hair=c.group==prefix+"四肢细毛"||c.group==prefix+"毛鳞片";
+    c.read_enabled=[=]{auto p=read();return p.enabled&&(!hair||p.hair);};c.enabled=c.read_enabled();
+    c.read=[=]{return (read().*field.value)*unit;};
+    c.write=[=,label=c.label](double v){auto p=read();p.*field.value=v/unit;write(p,label);};
+    c.detail="按当前部位的基础值乘以此倍率，1 为默认效果。改变纹路时毛囊根部保持在原处。";
+    if(c.group==prefix+"胸部与乳晕")c.detail="仅调整胸部及对应 GeoGraft 的表面纹理。1 为默认效果，与四肢、腹部和外生殖部位独立。";
+    if(c.group==prefix+"外生殖部位")c.detail="仅调整已识别的外部 GeoGraft 表面。1 为默认效果，不影响内层、躯干和胸部。";
+    if(field.value==&skin::Profile::seed)c.detail="更换稳定的纹路、孔位和毛发分布，按整数取样。";
+    if(field.value==&skin::Profile::lod)c.detail="镜头停稳后按画幅和距离细分。越高越能保留沟壁、汗孔和高光细节，也需要更多内存与加载时间。";
+    if(field.value==&skin::Profile::secondary)c.detail="控制主褶旁较短的支线和横向细褶。主褶经过时，中纹会逐渐让开。";
+    if(field.value==&skin::Profile::ridge_breaks)c.detail="控制细脊在褶皱边缘的转向、分支和间断。0 为连续纹脊。";
+    if(field.value==&skin::Profile::pore_depth)c.detail="同时调整毛囊开口和脊上汗孔的深度。0 可抹平凹陷，2 以上用于突出漏斗形轮廓。";
+    if(field.value==&skin::Profile::pore_density)c.detail="改变孔口数量。四肢细毛从这些孔口生长，毛发数量也会随之变化。";
+    if(field.value==&skin::Profile::hair_density)c.detail="只改变带毛的四肢毛囊占比。100% 时每个毛囊长一根，0% 时只保留孔口。";
+    if(field.value==&skin::Profile::hair_length)c.detail="单位为毫米。按弯曲后的毛干中轴计量，每根毛发长短略有变化。";
+    if(field.value==&skin::Profile::hair_diameter)c.detail="单位为微米。控制毛根的平均直径，沿毛干逐渐收细。";
+    if(field.value==&skin::Profile::scale_spacing)c.detail="极近距离时改变相邻鳞片间距。增大间距会减少片数。";
+    if(field.value==&skin::Profile::scale_jitter)c.detail="调节同一根毛干上各层间距的变化幅度，片数和总长度保持不变。0 为等距，2 为最大变化。";
+    if(field.value==&skin::Profile::scale_warp)c.detail="调节每层翘边的倾斜、缺口与搭接变化。0 为平齐边缘，2 为最大扭曲。";
+    controls.push_back(std::move(c));
+  }
+}
+}

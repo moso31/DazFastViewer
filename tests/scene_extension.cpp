@@ -50,11 +50,29 @@ static void inactive_scene_morphs(const fs::path &folder){
     s.values[t].transform.translation_cm.x=double(t)*125;
     for(size_t m=0;m<target.morphs.size();++m)if(target.morphs[m].id==(t==0?first_id:second_id))s.values[t].morphs[m]=t==0?0.f:.6f;
   }
+  s.values[0].micro_skin.enabled=true;s.values[0].micro_skin.pore_depth=4.25;
+  s.values[0].micro_skin.scale_jitter=1.72;s.values[0].micro_skin.scale_warp=.67;
+  s.view=std::array<float,6>{.2f,0,1,.005f,.4f,2.6f};s.view_roll=-2.36f;
+  s.values[0].micro_skin.lod=3;s.values[0].micro_skin.secondary=1.42;s.values[0].micro_skin.ridge_breaks=.52;
+  s.values[0].micro_skin.chest_depth=3.85;s.values[0].micro_skin.genital_warp=1.7;
+  s.values[0].micro_skin.chest_fine=.44;s.values[0].micro_skin.genital_grain_warp=2.4;
+  s.values[1].micro_skin.enabled=true;s.values[1].micro_skin.hair=false;s.values[1].micro_skin.ridge_warp=.23;
+  s.parameter_settings[d.catalog.targets[1].id]["parameters//micro_skin/ridge_warp"]={true,0,2,.01};
   auto expected=snapshot_json(d,s);auto legacy=expected;
+  check(!expected["objects"][d.catalog.targets[2].id].contains("micro_skin"),"默认对象写入了不必要的微观参数");
   for(size_t t=0;t<4;++t)legacy["objects"][d.catalog.targets[t].id]["morphs"][t==0?second_id:first_id]=0;
   auto restored=initial_snapshot(d);J compatibility;apply_snapshot_json(d,restored,legacy,&compatibility);
   check(snapshot_json(d,restored)==expected&&compatibility.size()==4,"旧存档的零值重复 Morph 未兼容或覆盖了有效编辑");
   const auto object=d.catalog.targets[0].id;
+  {
+    auto old=expected;auto &p=old["objects"][object]["micro_skin"];
+    for(const auto &field:skin::fields)if(field.legacy)p.erase(field.key);
+    p["coarse"]=2.7;p["fine_warp"]=.31;p["grain"]=1.27;
+    auto before=initial_snapshot(d);apply_snapshot_json(d,before,old);
+    const auto &skin=before.values[0].micro_skin;
+    check(skin.chest_depth==2.7&&skin.genital_depth==2.7&&skin.chest_fine_warp==.31&&skin.genital_grain==1.27,
+          "旧场景未保留原有身体沟槽设置");
+  }
   for(double value:{.5,1e-100}){auto bad=legacy;bad["objects"][object]["transform"]["translation_cm"][0]=999;bad["objects"][object]["morphs"][second_id]=value;rejects([&]{apply_snapshot_json(d,restored,bad);});check(snapshot_json(d,restored)==expected,"失败恢复留下部分修改");}
   {auto bad=legacy;bad["objects"][object]["morphs"]["missing"]=0;rejects([&]{apply_snapshot_json(d,restored,bad);});}
   {auto bad=legacy;bad["objects"][d.catalog.targets[1].id]["morphs"][daz::source_key(file)+"#controller"]=0;rejects([&]{apply_snapshot_json(d,restored,bad);});}
@@ -63,6 +81,8 @@ static void inactive_scene_morphs(const fs::path &folder){
   fs::remove(file);auto old=restore_scene_extension(encoded,folder,{folder},3);
   check(snapshot_json(*old.document,old.snapshot)==expected,"冻结底稿的旧参数兼容失败");equal_geometry(evaluate(d,s),evaluate(*old.document,old.snapshot));
   save_scene_extension(saved,*old.document,old.snapshot);auto again=load_scene_extension(saved,{folder},4);
+  for(size_t t=0;t<4;++t)check(again.snapshot.values.at(t).micro_skin==s.values[t].micro_skin,"重开 DUFEX 后角色微观参数错位");
+  check(again.snapshot.parameter_settings==s.parameter_settings,"重开 DUFEX 后微观编辑规则丢失");
   check(snapshot_json(*again.document,again.snapshot)==expected,"兼容后的再次保存与加载改变状态");
 }
 static void roundtrip(const fs::path &folder){

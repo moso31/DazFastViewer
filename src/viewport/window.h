@@ -78,6 +78,7 @@ public:
   std::function<void(bool)> history_requested;
   std::function<void()> delete_requested;
   std::function<void()> save_requested;
+  std::function<void()> micro_focus;
   std::function<bool(HWND,UINT,WPARAM,LPARAM)> overlay_input;
   void cancel_edit() {cancel_pose();++pose_selection;}
   std::atomic<bool> automated_pointer{false}; // 仅诊断入口：不抢占用户系统光标。
@@ -90,6 +91,8 @@ public:
   std::atomic<bool> click_toggle{false},pointer_toggle{false};
   std::atomic<uint64_t> clicks{0},focus_requests{0},ground_requests{0};
   CameraState camera;
+  float fly_speed=1;
+  std::atomic<bool> micro_skin{false};
   CameraMailbox mailbox;
   std::atomic<int> width,height;
   int monitor_index=0;

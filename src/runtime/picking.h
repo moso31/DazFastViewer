@@ -29,7 +29,7 @@ public:
   void swap_delta(PickingScene &prepared,const ir::Scene &scene,const ir::Delta &delta);
   const auto &stats() const {return stats_;}
   PickHit ray(ir::Vec3 origin,ir::Vec3 direction) const;
-  PickHit screen(const CameraState &camera,int x,int y,int width,int height) const;
+  PickHit screen(const CameraState &camera,int x,int y,int width,int height,ir::Vec3 *point=nullptr) const;
 };
 int hit_joint(const ir::Mesh &mesh,int triangle,const Skin &skin);
 struct JointRegions {

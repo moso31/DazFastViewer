@@ -24,6 +24,8 @@ public:
   const std::vector<uint32_t> &vertices(size_t part) const;
   const std::vector<ir::Vec3> &positions() const;
   const std::vector<ir::Vec3> &normals() const;
+  // 参考坐标也按宿主顶点对焊接，并使用与当前曲面相同的细分权重。
+  std::vector<ir::Vec3> interpolate(const std::vector<std::span<const ir::Vec3>> &parts) const;
   ir::Transform transform(const ir::Scene &scene,uint32_t instance) const;
 };
 }

@@ -1,4 +1,5 @@
 #include "cycles/adapter.h"
+#include "skin/micro_surface.h"
 #include "render_ir/material_quality.h"
 #include "render_ir/emission.h"
 #include "diagnostics/load_profile.h"
@@ -25,20 +26,31 @@
 #include <stdexcept>
 #include <cmath>
 #include <cfloat>
+#include <future>
 #include <ppl.h>
 #include "cycles/night_sky.inl"
 
 namespace dfv {
+static constexpr char skin_base_normal[]="dfv_skin_base_normal";
 static ccl::float3 vector(ir::Vec3 v) {return ccl::make_float3(v.x,v.y,v.z);}
 static ccl::Transform transform(const ir::Transform &t,ir::Vec3 origin) {
   ccl::Transform out;const auto &v=t.value;
   out.x=ccl::make_float4(v[0],v[1],v[2],v[3]-origin.x);out.y=ccl::make_float4(v[4],v[5],v[6],v[7]-origin.y);out.z=ccl::make_float4(v[8],v[9],v[10],v[11]-origin.z);return out;
 }
+// 微观网格以局部锚点为原点。先在双精度中抵消场景平移，再传给 Cycles。
+static ccl::Transform skin_transform(const ir::Transform &t,ir::Vec3 origin,ir::Vec3 anchor){
+  auto out=transform(t,origin);const auto &a=t.value;
+  auto offset=[&](int i,float o){
+    return float(double(a[i])*anchor.x+double(a[i+1])*anchor.y+double(a[i+2])*anchor.z+(double(a[i+3])-o));
+  };
+  out.x.w=offset(0,origin.x);out.y.w=offset(4,origin.y);out.z.w=offset(8,origin.z);
+  return out;
+}
 bool CyclesAdapter::set_render_origin(const ir::Camera &camera) {
-  // Metre cells keep the camera within half a metre of zero without refitting
-  // every object for each mouse event. At hundreds of metres, float ray-hit
-  // reconstruction and its ULP-based offset otherwise exceed eye-layer gaps.
-  const auto &v=camera.transform.value;const ir::Vec3 origin{std::round(v[3]),std::round(v[7]),std::round(v[11])};
+  // 停稳后微观模式缩小原点网格，减少掠射光线在微米尺度的自相交。
+  const float cells=skin_enabled()?64.f:1.f;
+  auto snap=[&](float x){return std::round(x*cells)/cells;};
+  const auto &v=camera.transform.value;const ir::Vec3 origin{snap(v[3]),snap(v[7]),snap(v[11])};
   if(origin==render_origin_)return false;render_origin_=origin;return true;
 }
 #include "water/shader.inl"
@@ -134,6 +146,16 @@ void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,floa
       graph->connect(xyz->output("Vector"),node->input("Vector"));graph->connect(node->output("Displacement"),graph->output()->input("Displacement"));
     }else{
       auto *node=graph->create_node<DisplacementNode>();node->set_space(NODE_NORMAL_MAP_OBJECT);node->set_midlevel(0);node->set_scale(m.displacement_strength);
+      // 用原皮面的插值法线推移整条沟，避免贴图高度大于细纹宽度时将两壁推到对侧。
+      // 同一材质也能用于普通网格。缺少该属性时沿用 Cycles 的着色法线。
+      auto *base=graph->create_node<AttributeNode>();base->set_attribute(ustring(skin_base_normal));
+      auto *length=graph->create_node<VectorMathNode>();length->set_math_type(NODE_VECTOR_MATH_LENGTH);
+      graph->connect(base->output("Vector"),length->input("Vector1"));
+      auto *direction=graph->create_node<MixNode>();direction->set_mix_type(NODE_MIX_BLEND);
+      graph->connect(math(NODE_MATH_GREATER_THAN,length->output("Value"),.5f),direction->input("Fac"));
+      graph->connect(graph->create_node<GeometryNode>()->output("Normal"),direction->input("Color1"));
+      graph->connect(base->output("Vector"),direction->input("Color2"));
+      graph->connect(direction->output("Color"),node->input("Normal"));
       graph->connect(height->output("Value"),node->input("Height"));graph->connect(node->output("Displacement"),graph->output()->input("Displacement"));
     }
   }
@@ -345,6 +367,7 @@ static void bind_geometry_shaders(ccl::Scene &scene,ccl::Geometry &geometry,cons
   geometry.set_used_shaders(used);
 }
 #include "cycles/graft_geometry.inl"
+#include "skin/cycles.inl"
 #include "cycles/synchronize.inl"
 void CyclesAdapter::rebase(const ir::Camera &camera,float navigation_radius) {
   // 允许的相对偏移由取景距离决定，跨越范围时才重定位所有实例和加速结构。
@@ -354,6 +377,10 @@ void CyclesAdapter::rebase(const ir::Camera &camera,float navigation_radius) {
   ++stats_.origin_updates;
   for(size_t i=0;i<objects_.size();++i)for(auto *object:objects_[i]){object->set_tfm(transform(source_.instances[i].transform,render_origin_));object->tag_update(&scene_);}
   for(auto &render:graft_renders_){render.object->set_tfm(transform(graft_transform(grafts_[render.group],source_,render.parts),render_origin_));render.object->tag_update(&scene_);}
+  for(const auto &v:skin_views_){
+    v.holder->set_tfm(transform(v.placement,render_origin_));v.holder->tag_update(&scene_);
+    v.object->set_tfm(skin_transform(v.placement,render_origin_,v.anchor));v.object->tag_update(&scene_);
+  }
   for(size_t i=0;i<light_objects_.size();++i){light_objects_[i]->set_tfm(transform(source_.lights[i].transform,render_origin_));light_objects_[i]->tag_update(&scene_);}
   const auto fog=ir::matte_fog(options_);scene_.background->set_dfv_fog_distances(ccl::make_float3(fog.start,fog.base_height-render_origin_.z,fog.scale_height));scene_.background->tag_update(&scene_);
 }
@@ -400,6 +427,10 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
     for(const auto &e:delta.masks) next.meshes[e.index].hidden_polygons=e.hidden_polygons;
     synchronize(next);return;
   }
+  const bool skin_geometry=!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.materials.empty();
+  const bool skin_changed=skin_enabled()&&(skin_geometry||delta.camera||(!navigating&&camera_navigation_));
+  if(skin_geometry&&(!skin_views_.empty()||skin_work_))clear_skin();
+  else if(skin_changed)cancel_skin();
   if(delta.options) {environment(*delta.options);source_.options=*delta.options;}
   if(delta.camera||(camera_navigation_&&!navigating)) {
     const auto c=delta.camera?*delta.camera:source_.camera;auto &camera=*scene_.camera;
@@ -489,5 +520,6 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
     }
     if(!delta.instances.empty()) {const auto matrix=transform(graft_transform(grafts_[render.group],source_,render.parts),render_origin_);if(render.object->get_tfm()!=matrix) {render.object->set_tfm(matrix);render.object->tag_update(&scene_);}}
   }
+  if(skin_changed&&!navigating)update_skin(!skin_geometry);
 }
 }

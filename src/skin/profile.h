@@ -1,0 +1,73 @@
+#pragma once
+#include <cstdint>
+#include <map>
+
+namespace dfv::skin {
+// 数值用原始单位保存。滑条的建议范围和实际计算的安全上限分别管理。
+struct Profile {
+  bool enabled=false,hair=true;
+  double strength=1,seed=0,lod=2;
+  double folds=1,fold_warp=1;
+  double secondary=1,secondary_warp=1,ridge_breaks=1;
+  double ridges=1,ridge_warp=1,ridge_spacing=1;
+  double coarse=1,coarse_warp=1,fine=1,fine_warp=1,grain=1,grain_warp=1;
+  double chest_depth=1,chest_warp=1,chest_fine=1,chest_fine_warp=1,chest_grain=1,chest_grain_warp=1;
+  double genital_depth=1,genital_warp=1,genital_fine=1,genital_fine_warp=1,genital_grain=1,genital_grain_warp=1;
+  double pore_depth=1,pore_width=1,pore_density=1,pore_warp=1;
+  double hair_density=1,hair_length=1,hair_diameter=1,hair_curl=1;
+  double scale_lip=1,scale_spacing=1,scale_jitter=1,scale_warp=1;
+  bool operator==(const Profile &)const=default;
+};
+using Profiles=std::map<uint32_t,Profile>;
+inline constexpr Profile defaults{};
+struct Field {
+  const char *key,*group,*label;
+  double Profile::*value;
+  double high=3,step=.05;
+  // 旧 DUFEX 的分区曾共用身体纹路，第一次读取沿用原倍率。
+  double Profile::*legacy=nullptr;
+};
+inline constexpr Field fields[]={
+  {"lod","整体","微观细分精度（LOD）",&Profile::lod,3,1},
+  {"strength","整体","表面起伏倍率",&Profile::strength},
+  {"seed","整体","纹理随机种子",&Profile::seed,1000,1},
+  {"folds","掌跖与关节褶皱","大褶深度",&Profile::folds},
+  {"fold_warp","掌跖与关节褶皱","大褶扭曲",&Profile::fold_warp},
+  {"secondary","掌跖中纹","中纹深度",&Profile::secondary},
+  {"secondary_warp","掌跖中纹","中纹扭曲",&Profile::secondary_warp},
+  {"ridges","指纹与掌跖纹","纹脊深度",&Profile::ridges},
+  {"ridge_spacing","指纹与掌跖纹","纹脊间距",&Profile::ridge_spacing,2},
+  {"ridge_warp","指纹与掌跖纹","纹脊扭曲",&Profile::ridge_warp},
+  {"ridge_breaks","指纹与掌跖纹","纹脊分叉与中断",&Profile::ridge_breaks},
+  {"coarse","粗纹","主沟深度",&Profile::coarse},
+  {"coarse_warp","粗纹","主沟扭曲",&Profile::coarse_warp},
+  {"fine","细纹","次沟深度",&Profile::fine},
+  {"fine_warp","细纹","次沟扭曲",&Profile::fine_warp},
+  {"grain","极细纹","表层细纹深度",&Profile::grain},
+  {"grain_warp","极细纹","表层细纹扭曲",&Profile::grain_warp},
+  {"chest_depth","胸部与乳晕","胸部沟槽深度",&Profile::chest_depth,3,.05,&Profile::coarse},
+  {"chest_warp","胸部与乳晕","胸部沟槽扭曲",&Profile::chest_warp,3,.05,&Profile::coarse_warp},
+  {"chest_fine","胸部与乳晕","胸部细纹深度",&Profile::chest_fine,3,.05,&Profile::fine},
+  {"chest_fine_warp","胸部与乳晕","胸部细纹扭曲",&Profile::chest_fine_warp,3,.05,&Profile::fine_warp},
+  {"chest_grain","胸部与乳晕","胸部极细纹深度",&Profile::chest_grain,3,.05,&Profile::grain},
+  {"chest_grain_warp","胸部与乳晕","胸部极细纹扭曲",&Profile::chest_grain_warp,3,.05,&Profile::grain_warp},
+  {"genital_depth","外生殖部位","外生殖部位沟槽深度",&Profile::genital_depth,3,.05,&Profile::coarse},
+  {"genital_warp","外生殖部位","外生殖部位沟槽扭曲",&Profile::genital_warp,3,.05,&Profile::coarse_warp},
+  {"genital_fine","外生殖部位","外生殖部位细纹深度",&Profile::genital_fine,3,.05,&Profile::fine},
+  {"genital_fine_warp","外生殖部位","外生殖部位细纹扭曲",&Profile::genital_fine_warp,3,.05,&Profile::fine_warp},
+  {"genital_grain","外生殖部位","外生殖部位极细纹深度",&Profile::genital_grain,3,.05,&Profile::grain},
+  {"genital_grain_warp","外生殖部位","外生殖部位极细纹扭曲",&Profile::genital_grain_warp,3,.05,&Profile::grain_warp},
+  {"pore_depth","毛孔与汗孔","毛孔凹陷深度",&Profile::pore_depth,4},
+  {"pore_width","毛孔与汗孔","孔口宽度",&Profile::pore_width},
+  {"pore_density","毛孔与汗孔","孔口密度",&Profile::pore_density},
+  {"pore_warp","毛孔与汗孔","孔口不规则度",&Profile::pore_warp},
+  {"hair_density","四肢细毛","毛囊生毛比例倍率",&Profile::hair_density,1.5},
+  {"hair_length","四肢细毛","毛干长度",&Profile::hair_length},
+  {"hair_diameter","四肢细毛","毛干直径",&Profile::hair_diameter},
+  {"hair_curl","四肢细毛","毛干弯曲",&Profile::hair_curl},
+  {"scale_lip","毛鳞片","鳞片翘起高度",&Profile::scale_lip},
+  {"scale_spacing","毛鳞片","鳞片间距",&Profile::scale_spacing},
+  {"scale_jitter","毛鳞片","层距随机度",&Profile::scale_jitter,2},
+  {"scale_warp","毛鳞片","鳞片边缘扭曲",&Profile::scale_warp,2}
+};
+}

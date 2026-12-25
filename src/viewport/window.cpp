@@ -235,7 +235,10 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
       self->back_click_=false;
       if(w==VK_CONTROL) {self->pointer_toggle=true;std::fill(std::begin(self->keys_),std::end(self->keys_),false);}
       if(w==VK_ESCAPE&&!self->embedded) self->close=true;
-      if(w=='F'&&!self->back_pressed_&&!(l&(1LL<<30))) ++self->focus_requests;
+      if(w=='F'&&!self->back_pressed_&&!(l&(1LL<<30))) {
+        if(self->micro_skin&&self->micro_focus&&(GetKeyState(VK_SHIFT)&0x8000))self->micro_focus();
+        else ++self->focus_requests;
+      }
       for(int i=0;i<6;++i) if(w=="WASDQE"[i]) self->keys_[i]=!self->pointer_toggle&&!(GetKeyState(VK_CONTROL)&0x8000);
       self->update_navigation();return 0;
     case WM_KEYUP:
@@ -262,7 +265,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     case WM_TIMER: {
       const auto now=GetTickCount64();const float seconds=std::min(float(now-self->moved_)*.001f,.1f);self->moved_=now;
       if((self->automated_pointer||GetFocus()==hwnd)&&!self->pointer_toggle&&!(GetKeyState(VK_CONTROL)&0x8000)&&std::any_of(std::begin(self->keys_),std::end(self->keys_),[](bool k){return k;})) {
-        self->camera.move(float(self->keys_[0])-self->keys_[2],float(self->keys_[3])-self->keys_[1],float(self->keys_[5])-self->keys_[4],seconds,(GetKeyState(VK_SHIFT)&0x8000)!=0);self->publish();
+        self->camera.move(float(self->keys_[0])-self->keys_[2],float(self->keys_[3])-self->keys_[1],float(self->keys_[5])-self->keys_[4],seconds,(GetKeyState(VK_SHIFT)&0x8000)!=0,self->fly_speed);self->publish();
       }return 0;
     }
     case WM_RBUTTONDOWN:
@@ -330,7 +333,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             return 0;
           }
         }
-        self->camera.dolly(float(GET_WHEEL_DELTA_WPARAM(w))/WHEEL_DELTA);self->publish();
+        self->camera.dolly(float(GET_WHEEL_DELTA_WPARAM(w))/WHEEL_DELTA,self->micro_skin.load());self->publish();
       }return 0;
     }
     case WM_SIZE:

@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/hd_nipple_settings.h"
+#include "skin/profile.h"
 #include "render_ir/scene.h"
 #include "runtime/morph_data.h"
 #include "runtime/rigid_follow.h"
@@ -83,6 +84,7 @@ struct GrowthMorphInput {
   bool operator==(const GrowthMorphInput &) const = default;
 };
 struct Properties {
+  skin::Profile micro_skin;
   PhysicsObjectSettings physics;
   std::optional<FavoriteState> favorites;
   ObjectExtension extension;

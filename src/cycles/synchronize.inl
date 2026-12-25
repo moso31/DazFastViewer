@@ -91,7 +91,7 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
   std::vector<std::vector<ir::Vec3>> refined(source.meshes.size());
   Concurrency::parallel_for(size_t(0),source.meshes.size(),[&](size_t i) {if(subdivisions[i].active()&&(topology_changed[i]||source.meshes[i].positions!=source_.meshes[size_t(previous_mesh[i])].positions)) refined[i]=subdivisions[i].evaluate(source.meshes[i].positions);});
   const bool origin_changed=set_render_origin(source.camera);
-  bool changed=!loaded_;
+  bool changed=clear_skin()||!loaded_;
   std::vector<int> texture_map;
   for(auto texture:source.textures) {
     texture.id.clear();auto found=std::find(textures_.begin(),textures_.end(),texture);
@@ -277,5 +277,6 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
   grafts_=std::move(grafts);graft_bindings_=std::move(graft_bindings);graft_renders_=std::move(graft_renders);
   stats_.instances=source.instances.size();stats_.materials=source.materials.size();stats_.textures=source.textures.size();++stats_.scene_updates;
   if(camera_changed) {ir::Delta delta;delta.camera=source.camera;apply(delta);changed=true;}
+  else if(skin_enabled()){update_skin();changed|=!skin_views_.empty();}
   return changed;
 }

@@ -155,11 +155,13 @@ PickHit PickingScene::ray(ir::Vec3 origin,ir::Vec3 direction) const {
     }
   }}return result;
 }
-PickHit PickingScene::screen(const CameraState &camera,int x,int y,int width,int height) const {
+PickHit PickingScene::screen(const CameraState &camera,int x,int y,int width,int height,ir::Vec3 *point) const {
   if(x<0||y<0||x>=width||y>=height||width<1||height<1) return {};
   const auto m=camera.matrix();const float extent=std::tan(.8f*.5f),sx=(2*(x+.5f)/width-1)*extent*std::max(1.f,float(width)/height),sy=(1-2*(y+.5f)/height)*extent*std::max(1.f,float(height)/width);
   const auto direction=normalized({m[0]*sx+m[1]*sy+m[2],m[4]*sx+m[5]*sy+m[6],m[8]*sx+m[9]*sy+m[10]});
-  return ray({m[3],m[7],m[11]},{direction.x,direction.y,direction.z});
+  const auto hit=ray({m[3],m[7],m[11]},{direction.x,direction.y,direction.z});
+  if(point&&hit.instance>=0)*point={std::fma(direction.x,hit.distance,m[3]),std::fma(direction.y,hit.distance,m[7]),std::fma(direction.z,hit.distance,m[11])};
+  return hit;
 }
 int hit_joint(const ir::Mesh &mesh,int triangle,const Skin &skin) {
   if(triangle<0||size_t(triangle)>=mesh.triangles.size()) return -1;

@@ -118,6 +118,14 @@ const std::vector<ir::Triangle> &GraftSurface::triangles(size_t part) const {ret
 const std::vector<uint32_t> &GraftSurface::vertices(size_t part) const {return topology_->parts.at(part).vertices;}
 const std::vector<ir::Vec3> &GraftSurface::positions() const {return evaluated_->positions;}
 const std::vector<ir::Vec3> &GraftSurface::normals() const {return evaluated_->normals;}
+std::vector<ir::Vec3> GraftSurface::interpolate(const std::vector<std::span<const ir::Vec3>> &parts) const {
+  std::vector<ir::Vec3> cage;cage.reserve(topology_->cage.size());
+  for(auto v:topology_->cage){
+    if(v.part>=parts.size()||v.index>=parts[v.part].size())return {};
+    cage.push_back(parts[v.part][v.index]);
+  }
+  return topology_->subdivision.evaluate(cage);
+}
 ir::Transform GraftSurface::transform(const ir::Scene &scene,uint32_t instance) const {
   const auto &object=scene.instances.at(instance),&root=scene.instances[members_[0]];
   if(object.prototype<0) return root.transform;

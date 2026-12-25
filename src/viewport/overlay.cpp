@@ -377,7 +377,7 @@ void HoverOverlay::draw_instance(size_t i,bool clay,int part) const {
   glPopClientAttrib();glPopMatrix();
 }
 void HoverOverlay::projection(const CameraState &camera,int width,int height,const ir::Mesh *proxy,const ir::Transform *world) const {
-  const auto eye=camera.eye(),forward=normalized(camera.target-eye);double closest=1e30,farthest=0;bool crossing=false;
+  const auto eye=camera.eye(),forward=camera.forward();double closest=1e30,farthest=0;bool crossing=false;
   auto add=[&](const ir::Bounds &b,const ir::Transform &transform){if(b.empty)return;double lo=1e30,hi=-1e30;
     for(float x:{b.minimum.x,b.maximum.x})for(float y:{b.minimum.y,b.maximum.y})for(float z:{b.minimum.z,b.maximum.z}) {
       const auto p=transform.point({x,y,z});const double d=(p.x-eye.x)*forward.x+(p.y-eye.y)*forward.y+(p.z-eye.z)*forward.z;lo=std::min(lo,d);hi=std::max(hi,d);

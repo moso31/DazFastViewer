@@ -22,7 +22,7 @@
 
 namespace dfv::editor {
 enum class CaptureLayer {scene_thumbnail,ragdoll_pins,crowd_preview};
-struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std::array<float,6> view{};};
+struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std::array<float,6> view{};float roll=0;};
 // 采样参数和可重建的视口画质；诊断可覆盖，降噪始终关闭。
 struct SamplingSettings : RenderQuality {
   int samples=4096,min_bounces=0,transparent_min_bounces=0;
@@ -49,6 +49,7 @@ struct RenderStatus {
   city::Stats city;
   crowd::Report crowds;
   bool crowds_pending=false;
+  bool skin_pending=false;
   uint64_t crowd_preview_epoch=0;
   bool physics_busy=false,physics_committing=false,physics_prepared=false;
   uint64_t physics_applied=0;
@@ -100,6 +101,8 @@ struct RenderStatus {
   std::vector<ir::Bounds> head_bounds;
   std::vector<bool> visible;
   uint64_t clicks=0,focus_requests=0,ground_requests=0;
+  ir::Vec3 micro_point;
+  float micro_distance=0;
   ir::Bounds selection_bounds;
   int hit_person=-1;
   int hit_target=-1,hit_joint=-1,hovered=-1,hovered_joint=-1,width=0,height=0;
@@ -188,7 +191,8 @@ public:
   void automated_pointer() {window_->automated_pointer=true;}
   void select(uint64_t generation,int target,int joint=-1,std::vector<Selection> selections={},bool ik_allowed=false,const std::string &group={});
   void hover_materials(uint64_t generation,const std::vector<MaterialSurface> &surfaces){std::lock_guard lock(mutex_);material_hover_generation_=generation;material_hover_.clear();for(auto s:surfaces)material_hover_.emplace_back(s.instance,s.slot);}
-  void camera_view(const std::array<float,6> &view);
+  void camera_view(const std::array<float,6> &view,float roll=0);
+  void fly_speed(float value){window_->fly_speed=value;}
   void edit(const Snapshot &snapshot);
   void interaction(bool active);
   void powerpose(runtime::PowerPoseInput input) {std::lock_guard lock(mutex_);powerpose_input_=std::move(input);}
@@ -220,7 +224,7 @@ public:
   void liquid_frame(uint64_t generation,const std::string &id,std::shared_ptr<const ir::Mesh> mesh);
   void orbit(float x,float y);
   void keyboard(int key,bool pressed);
-  void frame(const ir::Bounds &bounds);
+  void frame(const ir::Bounds &bounds,float yaw=.3f,float pitch_offset=0);
   void focus(const ir::Bounds &bounds);
   void trace(const char *event,double duration_ms=0) {telemetry_.event(event,{},duration_ms);}
 };
