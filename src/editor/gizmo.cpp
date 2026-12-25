@@ -108,7 +108,7 @@ runtime::TransformValues ground_aligned_transform(const runtime::Target &target,
   auto result=value;result.translation_cm=add(value.translation_cm,{delta.x*100,delta.z*100,-delta.y*100});
   runtime::validate_transform(result);return result;
 }
-GizmoShape gizmo_shape(const CameraState &camera,int w,int h,ir::Vec3 pivot,const ir::Transform &orientation,GizmoSettings settings,float dpi,std::array<bool,3> enabled) {
+GizmoShape gizmo_shape(const CameraState &camera,int w,int h,ir::Vec3 pivot,const ir::Transform &orientation,GizmoSettings settings,float dpi,std::array<bool,3> enabled,bool arcs_enabled) {
   GizmoShape out;out.pivot=pivot;out.pixels=90*dpi;
   if(settings.tool==GizmoTool::select||w<=0||h<=0||!project(camera,w,h,pivot,out.center)) return out;
   const auto m=camera.matrix();const auto d=sub(pivot,{m[3],m[7],m[11]});const float depth=d.x*m[2]+d.y*m[6]+d.z*m[10];
@@ -139,6 +139,21 @@ GizmoShape gizmo_shape(const CameraState &camera,int w,int h,ir::Vec3 pivot,cons
     float area=0;for(int k=0;k<4;++k) {const auto p=plane.corners[k],q=plane.corners[(k+1)%4];area+=p.x*q.y-p.y*q.x;}
     if(!visible||std::abs(area)<72*dpi*dpi) continue;
     out.planes.push_back(plane);for(int k=0;k<4;++k) out.lines.push_back({plane.corners[k],plane.corners[(k+1)%4],plane.handle});
+  }
+  if(settings.tool==GizmoTool::translate&&settings.rotation_arcs&&arcs_enabled) {
+    for(int i=0;i<3;++i) {
+      ir::Vec2 tip;
+      if(!project(camera,w,h,add(pivot,mul(out.axes[i],out.radius)),tip))continue;
+      const float dx=tip.x-out.center.x,dy=tip.y-out.center.y,len=std::hypot(dx,dy);
+      if(len<12*dpi)continue;
+      // 沿箭头内侧画短弧，投影较短时留出足够的拖动空间。
+      const float r=std::max(48*dpi,len*.72f);
+      auto at=[&](int k){
+        const float t=k*3*dpi/r,c=std::cos(t)*r/len,s=std::sin(t)*r/len;
+        return ir::Vec2{out.center.x+c*dx-s*dy,out.center.y+c*dy+s*dx};
+      };
+      for(int k=-6;k<6;++k)out.lines.push_back({at(k),at(k+1),first_rotation_arc+i});
+    }
   }
   // 中央方框仅用于整体等比缩放。
   if(settings.tool==GizmoTool::scale&&enabled[0]&&enabled[1]&&enabled[2]) {const auto p=out.center;const float r=6*dpi;const ir::Vec2 a[]={{p.x-r,p.y-r},{p.x+r,p.y-r},{p.x+r,p.y+r},{p.x-r,p.y+r}};for(int k=0;k<4;++k) out.lines.push_back({a[k],a[(k+1)%4],3});}
@@ -174,13 +189,19 @@ void GizmoDrag::layout(CameraState view,int w,int h,GizmoSettings mode,float dpi
   if(joint>=0) {const int offset=mode.tool==GizmoTool::translate?0:mode.tool==GizmoTool::rotate?3:6;for(int c=0;c<3;++c) enabled[c]=runtime::editable_channel(skin_,joint,offset+c);
     // 世界旋转可能需要同时写入多个本地通道，求解器始终保留锁定通道。
     if(mode.tool!=GizmoTool::scale) enabled.fill(enabled[0]||enabled[1]||enabled[2]);}
-  shape=gizmo_shape(camera,w,h,pivot(),orientation(),mode,dpi,enabled);
+  arcs_enabled=joint<0||runtime::editable_channel(skin_,joint,3)||runtime::editable_channel(skin_,joint,4)||runtime::editable_channel(skin_,joint,5);
+  shape=gizmo_shape(camera,w,h,pivot(),orientation(),mode,dpi,enabled,arcs_enabled);
 }
 bool GizmoDrag::begin(runtime::PosePointer pointer,CameraState view,int w,int h,GizmoSettings mode,float dpi,const ir::Mesh &mesh,const std::vector<ir::Vec3> *skin_source) {
   active=moved=false;event_=0;press=pointer;angle_=previous_angle_=0;layout(view,w,h,mode,dpi);
   initial_pivot_=pivot();initial_orientation_=orientation();
   handle=shape.hit(float(pointer.start_x),float(pointer.start_y),8*dpi);if(handle<0||pointer.cancelled||pointer.modified) return false;
-  if(mode.tool==GizmoTool::translate&&handle>=4&&!plane_point(camera,w,h,initial_pivot_,shape.axes[handle-4],float(pointer.start_x),float(pointer.start_y),plane_press_)) return false;
+  if(handle>=first_rotation_arc) {
+    ir::Vec2 tip;
+    if(!project(camera,w,h,add(initial_pivot_,mul(shape.axes[handle-first_rotation_arc],shape.radius)),tip))return false;
+    const float x=tip.x-shape.center.x,y=tip.y-shape.center.y,len=std::hypot(x,y);
+    arc_tangent_={-y/len,x/len};
+  } else if(mode.tool==GizmoTool::translate&&handle>=4&&!plane_point(camera,w,h,initial_pivot_,shape.axes[handle-4],float(pointer.start_x),float(pointer.start_y),plane_press_)) return false;
   if(mode.tool==GizmoTool::rotate) start_angle_=previous_angle_=ring_angle(camera,w,h,shape,handle,float(pointer.start_x),float(pointer.start_y));
   proxy={};proxy.positions=mesh.positions;proxy.curves=mesh.curves;
   for(const auto &triangle:mesh.triangles) if(mesh.draws(triangle)) proxy.triangles.push_back(triangle);
@@ -189,7 +210,7 @@ bool GizmoDrag::begin(runtime::PosePointer pointer,CameraState view,int w,int h,
 }
 // 三个通道的小型最小二乘求解；直接使用现有变换求值，支持六种欧拉顺序、父节点和自身轴心。
 void GizmoDrag::solve(const ir::Vec3 &position,const ir::Transform &orientation) {
-  const bool rotate=settings.tool==GizmoTool::rotate;const int offset=rotate?3:0;
+  const bool rotate=settings.tool==GizmoTool::rotate||handle>=first_rotation_arc;const int offset=rotate?3:0;
   if(!rotate&&joint<0){
     // Object translation is affine in its three authored channels, independent
     // of its own rotation/scale. Invert the parent/translation basis directly:
@@ -238,6 +259,9 @@ bool GizmoDrag::update(runtime::PosePointer pointer) {
   if(dx==0&&dy==0) {
     // 回到按下位置须精确还原，不能把数值求解的残差当作一次新编辑。
     transform=initial_;world=base_world_;poses=input_;solved_=effective_;angle_=0;previous_angle_=start_angle_;
+  } else if(handle>=first_rotation_arc) {
+    const float radians=(dx*arc_tangent_.x+dy*arc_tangent_.y)/shape.pixels;
+    solve(initial_pivot_,gizmo_rotation(shape.axes[handle-first_rotation_arc],radians)*initial_orientation_);
   } else if(settings.tool==GizmoTool::rotate) {
     // 沿实际旋转圆的切线累计角度，避免背向相机时反向以及跨越 ±180 度跳变。
     const auto axis=shape.axes[handle];const float next=ring_angle(camera,width,height,shape,handle,float(pointer.x),float(pointer.y));angle_+=std::remainder(next-previous_angle_,2*std::numbers::pi_v<float>);previous_angle_=next;

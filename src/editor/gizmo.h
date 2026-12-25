@@ -6,9 +6,11 @@
 namespace dfv::editor {
 enum class GizmoTool {select,translate,rotate,scale};
 enum class GizmoSpace {local,world};
+inline constexpr int first_rotation_arc=7; // 7～9 分别绕 X、Y、Z 旋转
 struct GizmoSettings {
   GizmoTool tool=GizmoTool::select;
   GizmoSpace space=GizmoSpace::world;
+  bool rotation_arcs=true;
   bool operator==(const GizmoSettings &) const = default;
 };
 struct GizmoSegment {ir::Vec2 a,b;int handle=-1;};
@@ -27,7 +29,7 @@ struct GizmoShape {
 // 绘制与命中共用投影几何，坐标为视口物理像素；DAZ 的 Y 轴对应 IR 的 Z 轴。
 bool viewport_project(const CameraState &camera,int width,int height,ir::Vec3 point,ir::Vec2 &pixel);
 GizmoShape gizmo_shape(const CameraState &camera,int width,int height,ir::Vec3 pivot,
-  const ir::Transform &orientation,GizmoSettings settings,float dpi=1,std::array<bool,3> enabled={true,true,true});
+  const ir::Transform &orientation,GizmoSettings settings,float dpi=1,std::array<bool,3> enabled={true,true,true},bool arcs_enabled=true);
 GizmoShape liquid_emitters(const liquid::System &,const ir::Transform &,const CameraState &,int width,int height);
 ir::Transform gizmo_rotation(ir::Vec3 axis,float radians);
 double ground_vertical_shift(const ir::Bounds &world_bounds,double ratio,double offset_cm=0);
@@ -41,6 +43,7 @@ class GizmoDrag {
   std::vector<ir::Vec3> source_;
   ir::Transform loaded_,prefix_,base_world_,initial_orientation_;
   ir::Vec3 initial_pivot_,plane_press_;
+  ir::Vec2 arc_tangent_;
   float start_angle_=0,previous_angle_=0,angle_=0;
   uint64_t event_=0;
   void solve(const ir::Vec3 &position,const ir::Transform &orientation);
@@ -57,6 +60,7 @@ public:
   std::vector<runtime::JointPose> poses;
   ir::Mesh proxy;
   ir::Transform world;
+  bool arcs_enabled=true;
   std::array<bool,3> enabled{true,true,true};
   void object(const runtime::Target &target,const runtime::TransformValues &value,const ir::Transform &loaded,const ir::Transform &current);
   void bone(const runtime::Skin &skeleton,int bone,const std::vector<runtime::JointPose> &input,const std::vector<runtime::JointPose> &effective,const ir::Transform &current);

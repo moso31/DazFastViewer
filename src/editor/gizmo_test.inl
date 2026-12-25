@@ -20,7 +20,8 @@
     if(loading_||!document_||state.generation!=document_->generation) return;
     const bool ready=state.applied_revision==snapshot_.revision&&state.presented_revision==snapshot_.revision&&state.presented_epoch==state.requested_epoch&&!state.preview&&state.samples>=4&&state.selections==tree_selection(hierarchy_);
     struct Case {GizmoTool tool;GizmoSpace space;bool bone=false;int cancel=0;bool light=false;bool plane=false;int axis=0;};
-    std::vector<Case> cases={{GizmoTool::translate,GizmoSpace::world},{GizmoTool::translate,GizmoSpace::local},
+    std::vector<Case> cases={{GizmoTool::translate,GizmoSpace::world,false,0,false,false,first_rotation_arc+1},
+      {GizmoTool::translate,GizmoSpace::world},{GizmoTool::translate,GizmoSpace::local},
       {GizmoTool::rotate,GizmoSpace::local},{GizmoTool::rotate,GizmoSpace::world},{GizmoTool::scale,GizmoSpace::local},
       {GizmoTool::rotate,GizmoSpace::world,true},{GizmoTool::rotate,GizmoSpace::local,true},
       {GizmoTool::translate,GizmoSpace::world,false,1},{GizmoTool::rotate,GizmoSpace::world,false,2},{GizmoTool::scale,GizmoSpace::local,false,3},
@@ -100,7 +101,7 @@
       else choose(gz_target_,c.bone?gz_joint_:-1);
       chrome->findChild<QAction *>("GizmoTool"+QString::number(int(c.tool)))->trigger();
       for(auto *a:chrome->findChild<QToolBar *>("TransformModule")->actions()) if(a->text()==(c.space==GizmoSpace::local?"Local":"World")) a->trigger();
-      renderer_->gizmo({c.tool,c.space});gz_at_=now();gz_phase_=1;return;
+      renderer_->gizmo(chrome->settings());gz_at_=now();gz_phase_=1;return;
     }
     if(gz_phase_==1&&ready&&now()-gz_at_>.2) {
       if(!state.gizmo_available||state.gizmo_shape.lines.empty()) {finish_test(false,"已选中节点却没有 Gizmo");return;}
@@ -112,7 +113,7 @@
       gz_index_=-1;for(size_t k=0;k<gz_lines_.size();++k) {const auto &l=gz_lines_[k];QPoint p(qRound((l.a.x+l.b.x)*.5),qRound((l.a.y+l.b.y)*.5));if(state.gizmo_shape.hit(float(p.x()),float(p.y()))==handle&&p.x()>15&&p.y()>15&&p.x()<state.width-15&&p.y()<state.height-15) {gz_index_=int(k);gz_point_=p;break;}}
       if(c.plane&&!state.gizmo_shape.planes.empty()) {ir::Vec2 center{};for(auto p:state.gizmo_shape.planes.front().corners) {center.x+=p.x/4;center.y+=p.y/4;}gz_point_={qRound(center.x),qRound(center.y)};gz_index_=state.gizmo_shape.hit(float(gz_point_.x()),float(gz_point_.y()))==handle?0:-1;}
       if(gz_index_<0) {finish_test(false,"没有可见手柄供实际命中");return;}
-      if(gz_case_==2||gz_case_==3) screen()->grabWindow(winId()).save(QString::fromStdWString((output_/("gizmo-"+std::to_string(gz_case_)+"-ready.png")).wstring()));
+      if(c.axis>=first_rotation_arc||(c.tool==GizmoTool::rotate&&!c.bone&&!c.light&&!c.cancel)) screen()->grabWindow(winId()).save(QString::fromStdWString((output_/("gizmo-"+std::to_string(gz_case_)+"-ready.png")).wstring()));
       gz_steps_=0;gz_at_=now();gz_drag_before_=state;gz_history_before_=capture_edit();gz_history_index_=history_->stack().index();mouse(WM_LBUTTONDOWN,gz_point_);gz_phase_=3;return;
     }
     if(gz_phase_==3&&now()-gz_at_>.08) {
@@ -129,6 +130,10 @@
     if(gz_phase_==4&&ready&&!state.pose_restoring&&now()-gz_at_>.3) {
       const auto base=gz_initial_.values[gz_target_].transform;auto expected=base;expected.rotation_degrees={15,25,35};if(gizmo_scale_test_)expected=gz_scaled_;
       const bool changed=c.light?snapshot_.lights!=gz_initial_.lights:c.bone?snapshot_.poses!=gz_initial_.poses:runtime::make_transform(snapshot_.values[gz_target_].transform)!=runtime::make_transform(expected);
+      if(c.axis>=first_rotation_arc){
+        const auto &v=snapshot_.values[gz_target_].transform;
+        if(v.translation_cm!=expected.translation_cm||v.rotation_degrees==expected.rotation_degrees){finish_test(false,"旋转短弧未单独提交旋转");return;}
+      }
       if(changed==bool(c.cancel)) {finish_test(false,c.cancel?"取消 Gizmo 后仍改写参数":"松手未提交 Gizmo 变换");return;}
       if(gizmo_scale_test_){
         const auto &shape=gz_drag_before_.gizmo_shape;ir::Vec2 end;for(const auto &line:shape.lines)if(line.handle==c.axis){end=line.b;break;}const float x=end.x-shape.center.x,y=end.y-shape.center.y,amount=shape.radius*(36*x-12*y)/(x*x+y*y);const auto a=shape.axes[c.axis],p=shape.pivot,q=state.gizmo_shape.pivot;
@@ -138,7 +143,7 @@
       }
       if(history_->stack().index()!=gz_history_index_+(c.cancel?0:1)){finish_test(false,"Gizmo 拖动未对应一条历史或取消仍入栈");return;}
       if(!c.cancel){const auto after=capture_edit();const auto camera=renderer_->input_camera();history_move(false);if(!same_edit(capture_edit(),*gz_history_before_)){finish_test(false,"真实 Gizmo 拖动无法撤销");return;}history_move(true);if(!same_edit(capture_edit(),after)||renderer_->input_camera().epoch!=camera.epoch){finish_test(false,"真实 Gizmo 拖动重做错误或改变相机");return;}}
-      gz_checks_.push_back({{"tool",int(c.tool)},{"space",int(c.space)},{"bone",c.bone},{"light",c.light},{"plane",c.plane},{"cancel",c.cancel},{"solve_ms",state.pose_solve_ms},{"input_to_present_ms",state.pose_latency_ms}});
+      gz_checks_.push_back({{"tool",int(c.tool)},{"space",int(c.space)},{"bone",c.bone},{"light",c.light},{"plane",c.plane},{"arc",c.axis>=first_rotation_arc},{"cancel",c.cancel},{"solve_ms",state.pose_solve_ms},{"input_to_present_ms",state.pose_latency_ms}});
       snapshot_.values=gz_initial_.values;snapshot_.values[gz_target_].transform.rotation_degrees={15,25,35};if(gizmo_scale_test_)snapshot_.values[gz_target_].transform=gz_scaled_;snapshot_.poses=gz_initial_.poses;snapshot_.lights=gz_initial_.lights;send();++gz_case_;gz_phase_=0;return;
     }
   }

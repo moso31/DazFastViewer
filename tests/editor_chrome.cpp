@@ -49,6 +49,12 @@ int main(int argc,char **argv) {
     auto tool=[&](int i){chrome->findChild<QAction *>("GizmoTool"+QString::number(i))->trigger();};auto space=[&](const char *name){for(auto *a:tools->actions()) if(a->text()==name) a->trigger();};
     tool(1);check(last.space==GizmoSpace::world,"平移默认不是 World");tool(3);check(last.space==GizmoSpace::local,"缩放没有使用本地轴");tool(2);check(last.space==GizmoSpace::world,"R 切换回来丢失世界模式");
     space("Local");tool(1);space("World");tool(0);tool(2);check(last.space==GizmoSpace::local,"R 没有独立记住本地模式");tool(1);check(last.space==GizmoSpace::world,"T 没有独立记住世界模式");
+    auto *move=tools->widgetForAction(chrome->findChild<QAction *>("GizmoTool1"));
+    check(move&&last.rotation_arcs,"首次平移未显示旋转弧");
+    for(bool arcs:{false,true}){
+      QTest::mouseClick(move,Qt::LeftButton);
+      check(last.tool==GizmoTool::translate&&last.space==GizmoSpace::world&&last.rotation_arcs==arcs,"点击平移按钮没有循环切换旋转弧");
+    }
     auto *functions=chrome->findChild<QToolBar *>("FunctionModule");auto *ratio=chrome->findChild<QDoubleSpinBox *>("GroundAlignmentRatio");check(functions&&!ratio&&functions->x()>tools->x()&&functions->y()==tools->y(),"角色功能组没有默认位于 Local / World 右侧");
     auto caption=[&](QWidget *widget,QPoint p){return chrome->caption_at(widget->mapTo(chrome,p));};
     check(caption(functions,toolbar_blank(functions)),"工具栏尾部空白不能拖动窗口");

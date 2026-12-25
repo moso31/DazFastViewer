@@ -1,5 +1,6 @@
 {
   "version": 1,
   "history_limit": 50,
+  "abdomen_compression": true,
   "content_roots": []
 }

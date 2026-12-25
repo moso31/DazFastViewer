@@ -4,6 +4,7 @@
 #include "runtime/skeleton.h"
 #include "runtime/pose_edit.h"
 #include "runtime/conform.h"
+#include "runtime/abdomen.h"
 #include "runtime/visibility.h"
 #include <memory>
 
@@ -18,6 +19,8 @@ class DeformationRuntime {
   MorphRuntime morph_;
   SkinningRuntime skin_;
   ConformRuntime conform_;
+  std::map<size_t,AbdomenCorrection> abdomens_;
+  void post_skin(ir::Delta &delta,const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,const std::vector<bool> &required);
   CollisionRuntime collision_;
   std::unique_ptr<CollisionRuntime> garment_collision_;
   std::vector<bool> garment_collision_active_;
@@ -77,7 +80,7 @@ public:
   DeformationRuntime(ir::Scene &scene,const std::vector<Target> &targets,const std::vector<Skin> &skins,const std::vector<FormulaGraph> &graphs,const DeformationRuntime *reuse=nullptr,ConformPreparation preparation=ConformPreparation::full);
   // 调用方同时复制当前 Scene；共享不可变资产，独立复制所有可变求值缓存。
   DeformationRuntime(const DeformationRuntime &source,ir::Scene &scene);
-  ir::Delta evaluate(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses);
+  ir::Delta evaluate(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,bool abdomen_compression=true);
   // One-way preview policy. A separate runtime supplies the fully corrected result;
   // its collision caches must never be fed our uncorrected preview geometry.
   void defer_collision() {collision_enabled_=false;}

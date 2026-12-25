@@ -68,6 +68,7 @@ public:
   SkinningRuntime(ir::Scene &scene,const std::vector<Skin> &skins);
   SkinningRuntime(const SkinningRuntime &s,ir::Scene &scene):scene_(scene),skins_(s.skins_),poses_(s.poses_),sources_(s.sources_),dirty_(s.dirty_),uniform_forefeet_(s.uniform_forefeet_),forefoot_strengths_(s.forefoot_strengths_),retargets_(s.retargets_),stats_(s.stats_) {}
   bool set_pose(size_t skin,const std::vector<JointPose> &pose);
+  void invalidate(size_t skin) {dirty_.insert(skin);}
   void set_forefoot(size_t skin,float strength,const ir::Mesh &reference);
   void retarget(size_t follower,size_t source,const std::vector<int> &mapping);
   // 接收 Morph 输出，缓存蒙皮前顶点；绝不以上一次蒙皮结果作为输入。

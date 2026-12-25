@@ -458,6 +458,7 @@ class Editor final:public EditorWindow {
   }
   Snapshot submitted_snapshot(bool previews=true) const {
     auto submitted=snapshot_;
+    submitted.abdomen_compression=project_.abdomen_compression;
     if(document_&&!pending_parameters_.empty()) for(size_t t=0;t<document_->catalog.targets.size();++t) {
       const auto &target=document_->catalog.targets[t];for(size_t m=0;m<target.morphs.size();++m)
         if(auto p=pending_parameters_.find({target.id,target.morphs[m].id});p!=pending_parameters_.end()) {submitted.values[t].morphs[m]=p->second.value;if(!p->second.unlimited) submitted.values[t].unlimited_morphs.erase(target.morphs[m].id);}
@@ -701,7 +702,7 @@ class Editor final:public EditorWindow {
     auto edit=history_edit(freeze?QStringLiteral("固定副本为 Prop"):QStringLiteral("创建 Prop 姿势副本"));
     try{
       accept_pose_commit(renderer_->status());apply_parameters();
-      auto next=std::make_shared<Document>(*document_);auto snapshot=snapshot_;snapshot.pose_pins=pose_pins_;const auto selected=size_t(selected_);
+      auto next=std::make_shared<Document>(*document_);auto snapshot=submitted_snapshot(false);snapshot.pose_pins=pose_pins_;const auto selected=size_t(selected_);
       loading_=true;struct LoadingGuard{bool &loading;~LoadingGuard(){loading=false;}} guard{loading_};
       auto job=std::async(std::launch::async,[next,snapshot=std::move(snapshot),selected,freeze]()mutable{
         const auto target=freeze?freeze_prop_copy(*next,snapshot,selected):prepare_prop_copy(*next,snapshot,selected);
@@ -992,6 +993,7 @@ class Editor final:public EditorWindow {
   void project_settings() {
     if(loading_) return;
     auto roots=project_.content_roots;auto render=application_settings_.render;
+    bool abdomen=project_.abdomen_compression;
     application_settings_.ui_percent=ui_scale_->percent();application_settings_.viewport=viewport_settings_->value();
     edit_project_settings(this,project_,application_settings_,{},!self_test_,[&](bool saved) {
       if(history_)history_->set_limit(project_.history_limit);
@@ -1001,6 +1003,10 @@ class Editor final:public EditorWindow {
       renderer_->render_quality(application_settings_.render);
       materials_->render_quality(application_settings_.render);
       renderer_->physics_options(project_.physics);
+      if(abdomen!=project_.abdomen_compression){
+        abdomen=project_.abdomen_compression;
+        if(document_){snapshot_.revision=next_revision();renderer_->edit(submitted_snapshot());}
+      }
       const auto message=saved?QStringLiteral("项目与应用设置已保存。"):QStringLiteral("设置已应用，尚未保存。");
       statusBar()->showMessage(message+(render!=application_settings_.render?QStringLiteral("正在释放旧渲染资源并应用新画质…"):QString{}));
       roots=project_.content_roots;render=application_settings_.render;

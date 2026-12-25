@@ -407,7 +407,7 @@ void Renderer::run(std::stop_token stop) {
             diagnostics::EventProfile profile(sampling_.rebuild_probe,[&](const char *name,double ms){telemetry_.event(name,{},ms);});
             if(!pending_runtime){diagnostics::Scope construction("runtime_construct");pending_runtime=std::make_unique<runtime::DeformationRuntime>(*pending_scene,document->catalog.targets,document->skeletons.skins,document->formulas.graphs,runtime.get());}
             for(;;){if(stop.stop_requested()||cancel_prepare)return;pending_resources=pending_runtime->prepare(snapshot.values,snapshot.poses,retry_payloads);if(!pending_resources.error.empty())return;if(!pending_resources.pending)break;std::this_thread::sleep_for(std::chrono::milliseconds(10));}
-            diagnostics::Scope scope("initial_evaluate");pending_runtime->evaluate(scene_properties(*document,snapshot),snapshot.poses);
+            diagnostics::Scope scope("initial_evaluate");pending_runtime->evaluate(scene_properties(*document,snapshot),snapshot.poses,snapshot.abdomen_compression);
             crowd_runtime={};crowd_ground=wanted_physics.ground_height;
             crowd_runtime.update(document->crowds,snapshot.crowds,*pending_scene,true,nullptr,crowd_ground);
             crowd_camera_epoch=initial_camera.epoch;crowd_view=initial_camera;crowd_preview_time=0;
@@ -574,6 +574,11 @@ void Renderer::run(std::stop_token stop) {
         gizmo_drag.generation=current->generation;gizmo_drag.revision=applied_revision;
       }
       state.gizmo_available=gizmo_valid&&gizmo_settings.tool!=GizmoTool::select;
+      auto drag_highlight=[&](const GizmoShape &shape){
+        const int handle=gizmo_drag.handle;
+        if(handle>=first_rotation_arc&&shape.hit(float(window_->pointer_x),float(window_->pointer_y),8*gizmo_dpi)!=handle)return -1;
+        return handle;
+      };
       if(gizmo_valid&&!gizmo_drag.active&&!pose_recovery.active) gizmo_drag.layout(input_camera,window_->width,window_->height,gizmo_settings,gizmo_dpi);
       if(pointer.serial!=gizmo_serial&&!pose_recovery.active&&desired.revision==applied_revision) {
         gizmo_serial=pointer.serial;
@@ -603,8 +608,8 @@ void Renderer::run(std::stop_token stop) {
           if(!pose_paused) {session->set_pause(true);pose_paused=true;}
           GLContext::Binding binding(window_->present_context);glViewport(0,0,window_->width,window_->height);
           overlay.draw_pose(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.proxy,gizmo_drag.world,{},gizmo_drag.pivot(),proxy_excluded(gizmo_drag.target));
-          const auto shape=gizmo_shape(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.pivot(),gizmo_drag.orientation(),gizmo_settings,gizmo_dpi,gizmo_drag.enabled);
-          overlay.draw_gizmo(shape,window_->width,window_->height,gizmo_drag.handle,gizmo_dpi);state.gizmo_shape=shape;state.gizmo_pointer=pointer;
+          const auto shape=gizmo_shape(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.pivot(),gizmo_drag.orientation(),gizmo_settings,gizmo_dpi,gizmo_drag.enabled,gizmo_drag.arcs_enabled);
+          overlay.draw_gizmo(shape,window_->width,window_->height,drag_highlight(shape),gizmo_dpi);state.gizmo_shape=shape;state.gizmo_pointer=pointer;
           swap_viewport();binding.release();window_->check_graphics();state.pose_dragging=true;
           if(updated) {state.pose_latency_ms=(now()-pointer.input_seconds)*1000;telemetry_.event("gizmo_proxy_present",{},state.pose_latency_ms);}
           publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;
@@ -783,7 +788,7 @@ void Renderer::run(std::stop_token stop) {
             for(const auto &mesh:render_scene.meshes) previous_subdivision.push_back(mesh.subdivision);
             subdivision_edit=apply_subdivision_levels(render_scene,desired.subdivision_levels);
             diagnostics::LoadProfile profile;diagnostics::active=&profile;
-            try {delta=runtime->evaluate(values,desired.poses);apply_instance_node_visibility(*current,desired,render_scene,group_frames->hierarchy,&delta);apply_local_shadow_groups(*current,desired,render_scene,&delta);} catch(...) {diagnostics::active=nullptr;throw;}
+            try {delta=runtime->evaluate(values,desired.poses,desired.abdomen_compression);apply_instance_node_visibility(*current,desired,render_scene,group_frames->hierarchy,&delta);apply_local_shadow_groups(*current,desired,render_scene,&delta);} catch(...) {diagnostics::active=nullptr;throw;}
             diagnostics::active=nullptr;timing("edit_evaluate",evaluate_begin,desired.revision);
             if(refine_enabled&&(refine_pending||runtime->needs_refinement(delta))) {
               refine_ticket=refiner.request(runtime_document,desired,refine_frames,&delta,editing,std::move(values),true);
@@ -1097,7 +1102,8 @@ void Renderer::run(std::stop_token stop) {
       if(pose_recovery.active) {
         if(pose_recovery.gizmo) {
           overlay.draw_pose(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.proxy,gizmo_drag.world,{},gizmo_drag.pivot(),proxy_excluded(gizmo_drag.target));
-          overlay.draw_gizmo(gizmo_shape(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.pivot(),gizmo_drag.orientation(),gizmo_drag.settings,gizmo_dpi,gizmo_drag.enabled),window_->width,window_->height,gizmo_drag.handle,gizmo_dpi);
+          const auto shape=gizmo_shape(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.pivot(),gizmo_drag.orientation(),gizmo_drag.settings,gizmo_dpi,gizmo_drag.enabled,gizmo_drag.arcs_enabled);
+          overlay.draw_gizmo(shape,window_->width,window_->height,drag_highlight(shape),gizmo_dpi);
         } else if(pose_recovery.powerpose) {
           const auto goal=powerpose_drag.bones.empty()?powerpose_drag.world.point({}):powerpose_drag.bones.front().second;
           overlay.draw_pose(powerpose_drag.camera,window_->width,window_->height,powerpose_drag.proxy,powerpose_drag.world,powerpose_drag.bones,goal,proxy_excluded(powerpose_drag.press.target));

@@ -29,6 +29,7 @@ private:
     std::vector<std::vector<runtime::JointPose>> poses;
     std::vector<ir::Transform> frames;
     std::unique_ptr<Seed> seed;
+    bool abdomen_compression=true;
     bool all_meshes=true;
     std::set<uint32_t> foreground;
     std::chrono::steady_clock::time_point not_before{};
@@ -73,7 +74,7 @@ private:
         if(!request.frames.empty()&&!runtime->reframe(request.frames))throw std::runtime_error("后台形变的组参考框架不一致");
         runtime::EvaluationCancellation cancellation([&]{return stop.stop_requested()||request.ticket!=ticket_.load(std::memory_order_relaxed);});
         auto changed=std::move(request.foreground);
-        for(const auto &edit:runtime->evaluate(request.values,request.poses).meshes)changed.insert(edit.index);
+        for(const auto &edit:runtime->evaluate(request.values,request.poses,request.abdomen_compression).meshes)changed.insert(edit.index);
         // 前台和后台变化的并集覆盖普通编辑。被取代的请求可能已经部分求值，须恢复全部绝对坐标。
         std::set<uint32_t> meshes;
         for(const auto &target:document->catalog.targets) {
@@ -103,6 +104,7 @@ public:
     auto seed=pending_&&pending_->document==document?std::move(pending_->seed):nullptr;
     if(values.empty())values=scene_properties(*document,snapshot);
     pending_=Request{ticket,std::move(document),std::move(values),snapshot.poses,frames,std::move(seed)};result_.reset();
+    pending_->abdomen_compression=snapshot.abdomen_compression;
     pending_->all_meshes=outstanding_||!foreground;
     pending_->wait_for_clay=wait_for_clay;
     if(editing||outstanding_)pending_->not_before=std::chrono::steady_clock::now()+std::chrono::milliseconds(60);

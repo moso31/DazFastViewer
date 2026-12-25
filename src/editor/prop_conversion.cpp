@@ -127,7 +127,7 @@ size_t freeze_prop_copy(Document &d,Snapshot &s,size_t selected){
   for(uint32_t i=0;i<hierarchy.instances.size();++i)if(nodes.contains(hierarchy.instances[i]))instances.insert(i);
   for(const auto &skin:d.skeletons.skins)if(instances.contains(skin.instance))for(const auto &joint:skin.joints)if(!joint.scene_id.empty())nodes.insert(joint.scene_id);
   auto source=transformed_groups(std::make_shared<Document>(d),s.group_transforms);auto scene=source->loaded.scene;
-  runtime::DeformationRuntime deformation(scene,source->catalog.targets,source->skeletons.skins,source->formulas.graphs);deformation.evaluate(scene_properties(*source,s),s.poses);
+  runtime::DeformationRuntime deformation(scene,source->catalog.targets,source->skeletons.skins,source->formulas.graphs);deformation.evaluate(scene_properties(*source,s),s.poses,s.abdomen_compression);
   apply_instance_node_visibility(*source,s,scene);apply_subdivision_levels(scene,s.subdivision_levels);
   const GroupFrames frames(d,s.group_transforms);const auto bases=group_instance_bases(d,scene,hierarchy,deformation.effective_poses(),&frames);
   apply_instance_ground(scene,d.loaded.scene,s.instance_ground,nullptr,&bases);

@@ -7,6 +7,19 @@ static void material_auto_match() {
     if(!parent.empty())target.ancestors={parent};else target.character=true;
     scene.meshes.push_back(mesh);scene.instances.push_back(instance);d.catalog.targets.push_back(target);
   };
+  {
+    add("copy-0/figure",{"Body","Head","Face"});
+    daz::AssetObject object;object.geometry_file="scene.duf";object.id="copy-0/figure";
+    d.loaded.objects.push_back(object);
+    daz::LoadedScene skin;ir::Material torso;torso.id="torso";torso.base_color={.8f,.4f,.2f};
+    skin.scene.materials={torso};skin.report={{"hierarchical_material",true},{"materials",J::array({{{"groups",{"Torso"}}}})}};
+    rejects([&]{editor::apply_materials(d,0,skin);},"无来源的同名表面误匹配躯干");
+    d.loaded.objects[0].geometry_sources={{"derived.duf","mesh"},{"Genesis8_1Female.dsf","Genesis81FemaleGeom"}};
+    require(editor::apply_materials(d,0,skin)==2,"内嵌 8.1 几何没有匹配躯干和后脑");
+    auto color=[&](size_t slot){return scene.materials[scene.instances[0].materials[slot]].base_color;};
+    require(color(0)==torso.base_color&&color(1)==torso.base_color&&color(2)==old.base_color,"派生角色躯干材质错误");
+    d={};scene.materials={old};
+  }
   add("body",{"Skin"});add("top",{"Shirt","Trim"},"#body");add("shorts",{"Shorts","Trim","Belt","Ribbon"},"#body");
   add("other-body",{"Skin"});add("other-top",{"Shirt","Trim"},"#other-body");
   daz::LoadedScene preset;ir::Material fresh;fresh.id="fresh";fresh.base_color={.2f,.3f,.4f};preset.scene.materials={fresh,fresh};

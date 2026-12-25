@@ -32,12 +32,19 @@ public:
     return isMovable()&&style()->subElementRect(QStyle::SE_ToolBarHandle,&option,this).contains(p);
   }
 };
-QIcon tool_icon(int kind) {
+QIcon tool_icon(int kind,bool arcs=false) {
   const QSize size=kind==9?QSize(56,48):(kind==10||kind==11)?QSize(48,36):QSize(48,48);
   QPixmap pix(size);pix.fill(Qt::transparent);QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::TextAntialiasing);p.scale(2,2);
   const auto ink=QGuiApplication::palette().color(QPalette::ButtonText);p.setPen(QPen(ink,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
   if(kind==0) {p.setBrush(ink);p.drawPolygon(QPolygonF{{5,3},{6,19},{10,14},{15,20},{18,18},{13,12},{20,11}});}
   if(kind==1) {p.drawLine(3,12,21,12);p.drawLine(12,3,12,21);for(int i=0;i<4;++i) {p.save();p.translate(12,12);p.rotate(i*90);p.drawPolyline(QPolygonF{{-3,-6},{0,-9},{3,-6}});p.restore();}}
+  if(kind==1&&arcs){
+    auto arc=[&](int angle,QColor color){
+      p.setPen(QPen(color,2,Qt::SolidLine,Qt::RoundCap));
+      p.drawArc(QRectF(5,5,14,14),(angle-20)*16,40*16);
+    };
+    arc(0,QColor("#ff827e"));arc(90,QColor("#90ed90"));arc(180,QColor("#82b8ff"));
+  }
   if(kind==2||kind==7||kind==8) {p.save();if(kind==7) {p.translate(24,0);p.scale(-1,1);}p.drawArc(QRectF(4,4,16,16),35*16,285*16);p.drawPolyline(QPolygonF{{17,2},{20,7},{14,7}});p.restore();}
   if(kind==3) {p.drawRect(QRectF(4,13,7,7));p.drawLine(11,13,20,4);p.drawPolyline(QPolygonF{{13,4},{20,4},{20,11}});}
   if(kind==4) {p.setPen(QPen(QColor("#54baff"),2));p.drawPolygon(QPolygonF{{12,2},{21,7},{21,17},{12,22},{3,17},{3,7}});p.drawPolyline(QPolygonF{{3,7},{12,12},{21,7}});p.drawLine(12,12,12,22);}
@@ -85,7 +92,26 @@ EditorChrome::EditorChrome(QMainWindow *owner):QWidget(owner),owner_(owner) {
   redo_=history_->addAction(tool_icon(8),QStringLiteral("重做"));redo_->setObjectName("Redo");redo_->setEnabled(false);
   tools_=new ModuleToolBar(QStringLiteral("3D 操作模块"),modules_);tools_->setObjectName("TransformModule");tools_->setAllowedAreas(Qt::TopToolBarArea|Qt::BottomToolBarArea);tools_->setMinimumHeight(34);tools_->setIconSize({20,20});modules_->addToolBar(tools_);
   auto *group=new QActionGroup(this);const QString names[]={QStringLiteral("选择 / IK"),QStringLiteral("平移"),QStringLiteral("旋转"),QStringLiteral("缩放")};
-  for(int i=0;i<4;++i) {auto *a=tools_->addAction(tool_icon(i),names[i]);a->setObjectName("GizmoTool"+QString::number(i));a->setCheckable(true);group->addAction(a);a->setChecked(i==0);a->setToolTip(names[i]+(i==3?QStringLiteral(" · 本地轴；中心方框等比缩放"):i==1?QStringLiteral(" · 拖动轴或平面方块；Esc 取消"):i==2?QStringLiteral(" · 拖动旋转环；Esc 取消"):QStringLiteral(" · 选择与左键 IK"))+(i>0?QStringLiteral("；未命中手柄时可拖动 IK"):QString{}));connect(a,&QAction::triggered,this,[this,i]{settings_.tool=GizmoTool(i);settings_.space=i==1?translation_space_:i==2?rotation_space_:i==3?GizmoSpace::local:settings_.space;emit_settings();});}
+  for(int i=0;i<4;++i) {
+    auto *a=tools_->addAction(tool_icon(i),names[i]);
+    a->setObjectName("GizmoTool"+QString::number(i));a->setCheckable(true);group->addAction(a);a->setChecked(i==0);
+    auto update_move=[this,a]{
+      a->setIcon(tool_icon(1,settings_.rotation_arcs));
+      const auto hint=settings_.rotation_arcs?QStringLiteral("拖动彩色短弧绕对应轴旋转，再点切换为纯平移"):QStringLiteral("纯平移，再点显示旋转弧");
+      a->setToolTip(QStringLiteral("平移 · 拖动轴或平面方块，%1。Esc 取消，未命中手柄时可拖动 IK").arg(hint));
+    };
+    if(i==1)update_move();
+    else a->setToolTip(names[i]+(i==3?QStringLiteral(" · 本地轴，中心方框等比缩放"):i==2?QStringLiteral(" · 拖动旋转环，Esc 取消"):QStringLiteral(" · 选择与左键 IK"))+(i>0?QStringLiteral("，未命中手柄时可拖动 IK"):QString{}));
+    connect(a,&QAction::triggered,this,[this,i,update_move]{
+      if(i==1&&settings_.tool==GizmoTool::translate){
+        settings_.rotation_arcs=!settings_.rotation_arcs;
+        update_move();
+      }
+      settings_.tool=GizmoTool(i);
+      settings_.space=i==1?translation_space_:i==2?rotation_space_:i==3?GizmoSpace::local:settings_.space;
+      emit_settings();
+    });
+  }
   tools_->addSeparator();auto *spaces=new QActionGroup(this);local_=tools_->addAction(QStringLiteral("Local"));world_=tools_->addAction(QStringLiteral("World"));
   for(auto *a:{local_,world_}) {a->setCheckable(true);spaces->addAction(a);}world_->setChecked(true);local_->setToolTip(QStringLiteral("沿节点当前自身坐标轴平移／旋转"));world_->setToolTip(QStringLiteral("沿世界固定坐标轴平移／旋转；缩放使用本地轴"));
   auto set_space=[this](GizmoSpace space){settings_.space=space;if(settings_.tool==GizmoTool::translate) translation_space_=space;if(settings_.tool==GizmoTool::rotate) rotation_space_=space;emit_settings();};

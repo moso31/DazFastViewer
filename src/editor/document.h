@@ -68,6 +68,8 @@ struct Snapshot {
   std::vector<std::vector<runtime::JointPose>> poses;
   std::vector<ir::AreaLight> lights;
   std::vector<runtime::PosePin> pose_pins;
+  // 由提交方带入本次求值的项目设置，不写入场景文件。
+  bool abdomen_compression=true;
 };
 Snapshot initial_snapshot(const Document &document);
 std::vector<size_t> geograft_targets(const Document &document,size_t selected);

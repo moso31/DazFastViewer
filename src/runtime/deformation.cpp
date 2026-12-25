@@ -10,7 +10,7 @@
 
 namespace dfv::runtime {
 DeformationRuntime::DeformationRuntime(const DeformationRuntime &s,ir::Scene &scene)
-  :targets_(s.targets_),skins_(s.skins_),graphs_(s.graphs_),morph_(s.morph_,scene),skin_(s.skin_,scene),conform_(s.conform_),
+  :targets_(s.targets_),skins_(s.skins_),graphs_(s.graphs_),morph_(s.morph_,scene),skin_(s.skin_,scene),conform_(s.conform_),abdomens_(s.abdomens_),
    collision_(s.collision_,scene,[this](uint32_t a,uint32_t b){return morph_.relative_transform(a,b);},
      [this](uint32_t instance,const std::vector<ir::Vec3> &input,std::vector<ir::Vec3> &positions){for(size_t t=0;t<targets_.size();++t)if(targets_[t].instance==instance){morph_.constrain_collision(t,input,positions);break;}},
      [this](uint32_t instance){for(size_t t=0;t<targets_.size();++t)if(targets_[t].instance==instance)return morph_.garment_revision(t);return uint64_t(0);}),
@@ -77,6 +77,9 @@ DeformationRuntime::DeformationRuntime(ir::Scene &scene,const std::vector<Target
   }
   cross_fit_collision_reference(collision_);
   if(graphs.size()!=targets.size()) throw std::runtime_error("角色和公式图数量不一致");
+  if(preparation==ConformPreparation::full)for(size_t t=0;t<targets.size();++t)
+    if(targets[t].character&&targets[t].conform_target.empty()&&graphs[t].skin>=0)
+      abdomens_.try_emplace(t,t,scene,targets,skins.at(graphs[t].skin),conform_);
   for(const auto &g:graphs) formulas_.push_back(std::make_unique<FormulaRuntime>(g));
   for(size_t t=0;t<targets.size();++t){baby_scale_formulas_.push_back(growth_baby_scale_formulas(targets[t],graphs[t]));male_scale_formulas_.push_back(growth_male_scale_formulas(targets[t],graphs[t]));}
   for(const auto &target:targets) {Properties p;for(const auto &m:target.morphs) p.morphs.push_back(m.evaluable||m.unsupported.empty()?m.initial:0);sync_aliases(target,p);previous_.push_back(p);}
@@ -328,7 +331,17 @@ std::vector<bool> DeformationRuntime::foreground_required() const {
   if(defer_attachments_)for(const auto &a:preview_candidates_)required[a.follower]=false;
   return required;
 }
-ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses) try {
+void DeformationRuntime::post_skin(ir::Delta &delta,const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,const std::vector<bool> &required) {
+  for(auto &[t,correction]:abdomens_){
+    const auto s=graphs_[t].skin;
+    correction.evaluate(scene_,delta,targets_[t],graphs_[t],*formulas_[t],poses[s],skin_.source(s),conform_,required);
+  }
+  for(size_t t=0;t<values.size();++t)if(!values[t].disabled_deformation_regions.empty()) {
+    const auto mesh=scene_.instances[targets_[t].instance].mesh;
+    for(auto &edit:delta.meshes)if(edit.index==mesh){morph_.constrain_skinned(t,edit.positions);scene_.meshes[mesh].positions=edit.positions;}
+  }
+}
+ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,const std::vector<std::vector<JointPose>> &poses,bool abdomen_compression) try {
   evaluation_checkpoint();
   auto prepared=std::exchange(prepared_shape_,std::nullopt);
   for(const auto &v:values)if(v.follow_smoothing_iterations<0||v.torso_correction_iterations<0)throw std::runtime_error("服装跟随迭代次数不能为负数");
@@ -338,8 +351,13 @@ ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,con
     if(required[a.follower]&&(required_instances_.empty()||!required_instances_[a.follower]))attachment_changed_=true;
   required_instances_=std::move(required);
   const auto foreground=foreground_required();
-  bool graft_shape_changed=false;
-  for(size_t t=0;t<values.size();++t)graft_shape_changed|=morph_.set_hd_graft_shape(t,values[t].hd_graft_shape);
+  bool reskin=false;
+  for(size_t t=0;t<values.size();++t)reskin|=morph_.set_hd_graft_shape(t,values[t].hd_graft_shape);
+  // 项目开关可在姿势完全不变时切换。从原蒙皮重算，衣物也从各自缓存的原始位置更新。
+  for(auto &[t,correction]:abdomens_)if(correction.set_enabled(abdomen_compression)){
+    skin_.invalidate(graphs_[t].skin);
+    reskin=true;
+  }
   if(!same_required)evaluated_=false; // 验证失败后重试也必须补算刚恢复可见的附件。
   if(same_required&&same_shape(values,poses)) {
     diagnostics::Scope scope("transform_only");
@@ -347,7 +365,10 @@ ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,con
     for(const auto &p:values) validate_transform(p.transform);
     for(size_t t=0;t<values.size();++t) {morph_.set_transform(t,values[t].transform);morph_.set_visible(t,values[t].visible);morph_.set_graft_enabled(t,values[t].graft_enabled);}
     auto geometry=morph_.evaluate(foreground);
-    if(graft_shape_changed)geometry=skin_.evaluate(std::move(geometry),foreground);
+    if(reskin){
+      geometry=skin_.evaluate(std::move(geometry),foreground);
+      post_skin(geometry,values,effective_poses_,foreground);
+    }
     auto delta=update_geometry_shells(scene_,weld_grafts(follow_surfaces(collide(weld_grafts(activate_grafts(values,std::move(geometry)))),effective_poses_)));previous_=values;return delta;
   }
   std::vector<std::vector<float>> weights,followed;auto resolved=poses;
@@ -400,10 +421,7 @@ ir::Delta DeformationRuntime::evaluate(const std::vector<Properties> &values,con
     morph_.set_attachment(a.target,a.figure*joints[a.skin][a.joint]*moved*a.inverse_bind);
   }
   auto skinned=skin_.evaluate(morph_.evaluate(foreground),foreground);
-  for(size_t t=0;t<values.size();++t)if(!values[t].disabled_deformation_regions.empty()) {
-    const auto mesh=scene_.instances[targets_[t].instance].mesh;
-    for(auto &edit:skinned.meshes)if(edit.index==mesh){morph_.constrain_skinned(t,edit.positions);scene_.meshes[mesh].positions=edit.positions;}
-  }
+  post_skin(skinned,values,resolved,foreground);
   // 碰撞必须看当前姿势的 GeoGraft 接缝，不能读取上一帧在末尾焊接的边界。
   // 最后的焊接仍保留，用于刚性跟随或插件自身碰撞之后的边界一致性。
   auto delta=update_geometry_shells(scene_,weld_grafts(follow_surfaces(collide(weld_grafts(activate_grafts(values,std::move(skinned)))),resolved)),!evaluated_);

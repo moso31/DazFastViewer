@@ -60,6 +60,8 @@ int main(int argc,char **argv) {
     }
     QTemporaryDir temp;require(temp.isValid(),"临时目录失败");
     const auto a=temp.path()+QStringLiteral("/中文内容库"),b=temp.path()+"/second",file=temp.path()+QStringLiteral("/项目.json");
+    {QFile legacy(file);require(legacy.open(QIODevice::WriteOnly),"无法创建旧项目");legacy.write(R"({"version":1,"content_roots":[]})");}
+    require(dfv::editor::ProjectSettings::load(file).abdomen_compression,"旧项目应默认启用腹部补偿");
     dfv::editor::ProjectSettings settings{file,{a,b,a.toUpper(),QDir::toNativeSeparators(b)}};settings.save();
     auto loaded=dfv::editor::ProjectSettings::load(file);require(loaded.content_roots==QStringList{a,b},"根目录顺序 / Unicode / 去重失效");
     loaded.content_roots={b,a};loaded.save();require(dfv::editor::ProjectSettings::load(file).content_roots==QStringList{b,a},"重新打开丢失优先级");
@@ -85,7 +87,7 @@ int main(int argc,char **argv) {
     };
     auto buttons=[](QDialog *d){return d->findChild<QDialogButtonBox *>("ProjectSettingsButtons");};
     require(dialog_test([&](QDialog *d){
-      auto *tabs=d->findChild<QTabWidget *>("ProjectSettingsTabs");require(tabs&&tabs->count()==3&&tabs->tabText(1)==QStringLiteral("渲染")&&tabs->tabText(2)==QStringLiteral("物理"),"项目设置未按功能拆成选项卡");
+      auto *tabs=d->findChild<QTabWidget *>("ProjectSettingsTabs");require(tabs&&tabs->count()==4&&tabs->tabText(1)==QStringLiteral("渲染")&&tabs->tabText(2)==QStringLiteral("物理")&&tabs->tabText(3)==QStringLiteral("角色"),"项目设置未按功能拆成选项卡");
       auto *ground=d->findChild<QCheckBox *>("PhysicsGround");require(ground&&ground->isChecked(),"缺少虚拟地面设置");ground->setChecked(false);auto *refresh=d->findChild<QLineEdit *>("PhysicsRefreshHz");require(refresh&&refresh->text()=="4","物理刷新率默认值错误");refresh->setText("7.5e1");
       auto *history=d->findChild<QSpinBox *>("HistoryLimit");require(history&&history->value()==80,"资源与保存缺少历史上限");history->setValue(60);
       auto *libraries=d->findChild<QToolButton *>("librariesCollapse"),*save_file=d->findChild<QToolButton *>("saveFileCollapse");
@@ -120,8 +122,15 @@ int main(int argc,char **argv) {
       auto *box=buttons(d);require(box->button(QDialogButtonBox::Apply)&&box->button(QDialogButtonBox::Apply)->text()==QStringLiteral("应用")&&box->button(QDialogButtonBox::Save)->text()==QStringLiteral("保存"),"应用和保存按钮没有拆分");
       d->findChild<QComboBox *>("RenderTextureLimit")->setCurrentIndex(0);d->findChild<QSpinBox *>("UiScalePercent")->setValue(160);
       d->findChild<QSlider *>("ViewportSharpenStrength")->setValue(1625);
+      auto *tabs=d->findChild<QTabWidget *>("ProjectSettingsTabs");tabs->setCurrentIndex(3);
+      auto *abdomen=tabs->currentWidget()->findChild<QCheckBox *>("AbdomenCompression");
+      require(abdomen&&abdomen->isVisible()&&abdomen->isChecked(),"角色页缺少默认勾选的腹部补偿");
+      if(argc>1)d->grab().save(QString::fromLocal8Bit(argv[1])+"/character.png");
+      abdomen->click();require(loaded.abdomen_compression,"未应用的腹部设置已影响项目");
       auto *roots=d->findChild<QListWidget *>("ProjectContentRoots");roots->clear();roots->addItem(a);
       box->button(QDialogButtonBox::Apply)->click();require(d->isVisible()&&apply_count==2&&save_count==1,"应用没有保持窗口打开或通知主窗口");
+      require(!loaded.abdomen_compression&&dfv::editor::ProjectSettings::load(file).abdomen_compression,"应用未关闭当前补偿或提前写入项目文件");
+      abdomen->click();
       require(active_preferences.viewport.sharpen==16.25f,"应用没有更新视口锐化");d->findChild<QSlider *>("ViewportSharpenStrength")->setValue(0);
       require(active_preferences.render.texture_limit==512&&active_preferences.ui_percent==160&&active_roots==QStringList{a},"应用未将最新画质、界面和资源路径传给主窗口");
       require(dfv::editor::ApplicationSettings::load(preferences_file)==before&&dfv::editor::ProjectSettings::load(file).content_roots==before_roots,"应用不应写入磁盘配置");
@@ -130,9 +139,18 @@ int main(int argc,char **argv) {
     require(preferences==active_preferences&&loaded.content_roots==active_roots&&apply_count==2,"取消没有丢弃未应用的改动，或撤销了已应用的设置");
     require(dialog_test([&](QDialog *d){
       require(d->findChild<QComboBox *>("RenderTextureLimit")->currentData().toInt()==512&&d->findChild<QListWidget *>("ProjectContentRoots")->count()==1,"重新打开没有保留当前已应用设置");
+      require(d->findChild<QTabWidget *>("ProjectSettingsTabs")->currentIndex()==3&&!d->findChild<QCheckBox *>("AbdomenCompression")->isChecked(),"取消未保留已应用的腹部补偿状态");
+      d->findChild<QToolButton *>("characterDeformationCollapse")->click();
       buttons(d)->button(QDialogButtonBox::Save)->click();
     }),"先应用后保存失败");
     require(apply_count==3&&save_count==2&&dfv::editor::ApplicationSettings::load(preferences_file)==preferences&&dfv::editor::ProjectSettings::load(file).content_roots==QStringList{a},"先应用后保存没有持久化全部参数与资源路径");
+    loaded=dfv::editor::ProjectSettings::load(file);preferences=dfv::editor::ApplicationSettings::load(preferences_file);
+    require(!loaded.abdomen_compression&&preferences.settings_tab==3&&!preferences.expanded.value("characterDeformation",true),"重启后角色页、折叠或腹部补偿设置丢失");
+    require(dialog_test([&](QDialog *d){
+      d->findChild<QToolButton *>("characterDeformationCollapse")->click();
+      auto *abdomen=d->findChild<QCheckBox *>("AbdomenCompression");require(abdomen->isVisible()&&!abdomen->isChecked(),"重开项目后腹部补偿未保持关闭");
+      abdomen->click();buttons(d)->button(QDialogButtonBox::Save)->click();
+    })&&dfv::editor::ProjectSettings::load(file).abdomen_compression,"重新启用腹部补偿后保存失败");
     for(int limit:{512,1024,2048,4096,0}){preferences.render.texture_limit=limit;preferences.save(preferences_file);require(dfv::editor::ApplicationSettings::load(preferences_file).render.texture_limit==limit,"纹理精度重新启动后被重置");}
     for(float value:{0.f,0.35f,20.f}){preferences.viewport.sharpen=value;preferences.save(preferences_file);require(dfv::editor::ApplicationSettings::load(preferences_file).viewport.sharpen==value,"锐化边界值未持久保存");}
     preferences.viewport.sharpen=20.01f;rejected=false;try{preferences.save(preferences_file);}catch(...){rejected=true;}require(rejected&&dfv::editor::ApplicationSettings::load(preferences_file).viewport.sharpen==20,"非法锐化值覆盖了配置");

@@ -20,6 +20,26 @@ static void rotate(GizmoDrag &drag,GizmoSpace space,int axis) {
   // 沿投影圆移动 45 度，逐步跨越每个点，而不是直接写入欧拉角。
   for(int i=10;i<=21;++i) {const auto next=point(shape,axis,i);p.x=int(std::round(next.x));p.y=int(std::round(next.y));p.moved=true;++p.revision;drag.update(p);}
 }
+static void rotation_arcs() {
+  for(auto space:{GizmoSpace::local,GizmoSpace::world})for(int axis=0;axis<3;++axis)for(float dpi:{1.f,1.5f}){
+    GizmoDrag drag;runtime::TransformValues v;v.rotation_degrees={12,18,7};
+    drag.object({},v,{},runtime::make_transform(v));auto camera=view();GizmoSettings mode{GizmoTool::translate,space};
+    const auto before=drag.orientation();drag.layout(camera,1000,800,mode,dpi);
+    const int handle=first_rotation_arc+axis;
+    auto p=pointer(point(drag.shape,handle,2));
+    check(drag.begin(p,camera,1000,800,mode,dpi,mesh())&&drag.handle==handle,"旋转短弧未命中");
+    const auto a=point(drag.shape,handle,0),b=point(drag.shape,handle,11);
+    for(float sign:{1.f,-1.f}){
+      p.x=p.start_x+int(std::round(sign*(b.x-a.x)));p.y=p.start_y+int(std::round(sign*(b.y-a.y)));p.moved=true;++p.revision;
+      check(drag.update(p)&&drag.transform.translation_cm==v.translation_cm,"旋转弧改变了位置");
+      auto expected=gizmo_rotation(drag.shape.axes[axis],sign*std::hypot(float(p.x-p.start_x),float(p.y-p.start_y))/drag.shape.pixels)*before;
+      check(runtime::orientation_error_degrees(expected,drag.orientation())<.3,"短弧旋转轴或方向错误");
+    }
+    p.x=p.start_x;p.y=p.start_y;++p.revision;check(drag.update(p)&&!drag.changed(),"短弧回到原点未还原");
+    mode.rotation_arcs=false;drag.layout(camera,1000,800,mode,dpi);
+    for(auto &line:drag.shape.lines)check(line.handle<first_rotation_arc,"纯平移仍有旋转弧");
+  }
+}
 static void planes_and_ground() {
   runtime::Target target;target.has_edit_frame=true;target.edit_frame=runtime::make_transform({{35,50,-25},{12,17,25}});target.translation_frame=runtime::make_transform({{},{25,40,15},{1.2f,.8f,1.1f}});
   const auto loaded=target.edit_frame,parent=runtime::make_transform({{20,-30,40},{20,35,-10},{1.1f,.9f,1.3f}});
@@ -107,7 +127,7 @@ static void clothing_ground() {
 }
 int main() {
   try {
-    extreme_translation();planes_and_ground();instance_ground();clothing_ground();
+    rotation_arcs();extreme_translation();planes_and_ground();instance_ground();clothing_ground();
     const auto m=mesh();
     for(const std::string order:{"XYZ","XZY","YXZ","YZX","ZXY","ZYX"}) for(auto space:{GizmoSpace::local,GizmoSpace::world}) for(int axis=0;axis<3;++axis) {
       runtime::Target target;target.rotation_order=order;target.has_edit_frame=true;

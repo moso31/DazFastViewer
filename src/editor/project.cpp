@@ -47,6 +47,7 @@ ProjectSettings ProjectSettings::load(const QString &path) {
   QJsonParseError error;const auto doc=QJsonDocument::fromJson(file.readAll(),&error);
   if(error.error!=QJsonParseError::NoError || !doc.isObject()) fail(QStringLiteral("项目设置 JSON 无效：")+error.errorString());
   const auto object=doc.object();
+  settings.abdomen_compression=object.value("abdomen_compression").toBool(settings.abdomen_compression);
   if(object.contains("physics"))settings.physics=runtime::physics_options_from_json(nlohmann::json::parse(QJsonDocument(object.value("physics").toObject()).toJson().toStdString()));
   if(object.contains("parameter_settings"))settings.parameter_settings=nlohmann::json::parse(QJsonDocument(object.value("parameter_settings").toObject()).toJson().toStdString()).get<runtime::ParameterSettingsState>();
   settings.history_limit=object.value("history_limit").toInt(50);
@@ -62,7 +63,8 @@ void ProjectSettings::save() const {
   QJsonArray paths;for(const auto &root:normalize(content_roots)) paths.append(root);
   QSaveFile output(file);if(!output.open(QIODevice::WriteOnly)) fail(QStringLiteral("无法保存项目设置：")+output.errorString());
   const auto physics=QJsonDocument::fromJson(QByteArray::fromStdString(runtime::physics_json(this->physics).dump())).object();
-  const auto bytes=QJsonDocument(QJsonObject{{"version",1},{"content_roots",paths},{"history_limit",history_limit},{"physics",physics},{"parameter_settings",QJsonDocument::fromJson(QByteArray::fromStdString(nlohmann::json(parameter_settings).dump())).object()}}).toJson(QJsonDocument::Indented);
+  const auto bytes=QJsonDocument(QJsonObject{{"version",1},{"content_roots",paths},{"history_limit",history_limit},{"physics",physics},
+    {"abdomen_compression",abdomen_compression},{"parameter_settings",QJsonDocument::fromJson(QByteArray::fromStdString(nlohmann::json(parameter_settings).dump())).object()}}).toJson(QJsonDocument::Indented);
   if(output.write(bytes)!=bytes.size() || !output.commit()) fail(QStringLiteral("项目设置保存失败：")+output.errorString());
 }
 bool edit_project_settings(QWidget *parent,ProjectSettings &settings,ApplicationSettings &application,const QString &application_file,bool persistent,const std::function<void(bool)> &applied) {
@@ -137,6 +139,11 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
   auto *gravity=number("PhysicsGravity",0,100,settings.physics.gravity,QStringLiteral("重力（m/s²）"));
   auto *physics_quality=new QComboBox;physics_quality->setObjectName("PhysicsQuality");physics_quality->addItems({QStringLiteral("交互优先"),QStringLiteral("均衡"),QStringLiteral("效果优先")});physics_quality->setCurrentIndex(settings.physics.quality);physics_form->addRow(QStringLiteral("解算质量"),physics_quality);
   note(physics_form,QStringLiteral("每件物体、服装或发型需在自身根节点启用。点击模拟后按角色独立推进指定轮数；画面可以延迟显示。物理帧没有几何变化时不重置渲染。"));
+  auto *character_page=page(QStringLiteral("角色"),"ProjectCharacterPage");
+  auto *deformation=new QVBoxLayout(section(character_page,"characterDeformation",QStringLiteral("体型与姿势")));
+  auto *abdomen=parameter_widgets::checkbox(QStringLiteral("启用自适应挤压与体积补偿（腹部）"),"AbdomenCompression");
+  abdomen->setChecked(settings.abdomen_compression);deformation->addWidget(abdomen);
+  note(deformation,QStringLiteral("角色前屈时，根据体型和姿势调整腹部轮廓，让受挤压的部分向腹前和腰侧展开。此设置适用于项目中所有支持的角色。"));
   tabs->setCurrentIndex(application.settings_tab);
   auto *status=new QLabel;status->setObjectName("ProjectSettingsStatus");status->setWordWrap(true);layout->addWidget(status);
   auto *box=new QDialogButtonBox(QDialogButtonBox::Apply|QDialogButtonBox::Save|QDialogButtonBox::Cancel);box->setObjectName("ProjectSettingsButtons");
@@ -150,6 +157,7 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
       auto updated=settings;updated.parameter_settings=numeric->local;updated.content_roots.clear();for(int i=0;i<list->count();++i) updated.content_roots.append(list->item(i)->text());updated.content_roots=ProjectSettings::normalize(updated.content_roots);
       auto preferences=application;preferences.ui_percent=ui_percent->value();preferences.viewport={percent->value(),filter->currentIndex()==0?Reconstruction::bicubic:Reconstruction::bilinear,sharpen->value()/100.f};
       updated.history_limit=history_limit->value();
+      updated.abdomen_compression=abdomen->isChecked();
       updated.physics={paused->isChecked(),ground->isChecked(),float(gravity->value()),float(height->value()/100),physics_quality->currentIndex()};bool refresh_ok=false;updated.physics.refresh_hz=refresh->text().trimmed().toDouble(&refresh_ok);if(!refresh_ok)throw std::runtime_error("物理帧刷新率必须是正数");runtime::validate_physics(updated.physics);
       preferences.render={limit->currentData().toInt(),transparent->value(),sss->isChecked(),bump->isChecked()};preferences.settings_tab=tabs->currentIndex();
       for(auto i=headers.cbegin();i!=headers.cend();++i) preferences.expanded[i.key()]=i.value()->isChecked();

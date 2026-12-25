@@ -41,6 +41,9 @@ static void settings_and_service(){
   daz::AssetObject object;object.instance=0;object.figure=true;object.content_type="Actor/Character";d->loaded.objects={object};runtime::Skin skin;skin.instance=0;d->skeletons.skins={skin};check(!editor::physics_eligible(*d,0),"角色本体错误出现物理");
   d->loaded.objects[0].content_type="Follower/Hair";check(editor::physics_eligible(*d,0)&&editor::physics_kind(*d,0)==PhysicsKind::hair_cards,"贴片发型误判");d->loaded.objects.clear();d->skeletons.skins.clear();
   auto snapshot=editor::initial_snapshot(*d);snapshot.values[0].physics=s;auto other=snapshot;other.values[0].physics.mass=2;check(!editor::same_physics_input(snapshot,other),"物理编辑未使缓存失效");
+  auto disabled=snapshot;disabled.abdomen_compression=false;
+  check(!editor::same_physics_input(snapshot,disabled),"切换腹部补偿未使物理几何缓存失效");
+  check(editor::snapshot_json(*d,snapshot)==editor::snapshot_json(*d,disabled),"腹部补偿项目设置写入了场景");
   auto json=editor::snapshot_json(*d,snapshot);editor::apply_snapshot_json(*d,other,json);check(other.values[0].physics==s,"场景快照未恢复物理参数");json["objects"][d->catalog.targets[0].id].erase("physics");editor::apply_snapshot_json(*d,other,json);check(!other.values[0].physics.enabled,"旧场景恢复时错误沿用物理开关");
   editor::PhysicsService service;service.request(d,snapshot,{});snapshot.values[0].physics.enabled=false;const auto serial=service.request(d,snapshot,{});
   auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);bool finished=false;while(std::chrono::steady_clock::now()<deadline){if(auto r=service.take()){check(r->serial==serial&&r->error.empty()&&!r->scene,"过期结果覆盖最新关闭状态");finished=true;break;}std::this_thread::sleep_for(std::chrono::milliseconds(2));}check(finished,"后台任务没有完成");

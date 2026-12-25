@@ -218,7 +218,16 @@ bool material_group_matches(const Document &d,const daz::LoadedScene &preset,siz
   if(group!="Torso"||(slot!="Body"&&slot!="Head"))return false;
   // Genesis 8.1 split the G8 Torso surface into Body and Head. The G8 UV
   // preset is applied per destination surface below, so both use its torso map.
-  bool genesis81=false;for(const auto &o:d.loaded.objects)if(o.instance==instance){const auto file=o.geometry_file.filename().wstring();genesis81|=file==L"Genesis8_1Female.dsf"||file==L"Genesis8_1Male.dsf";}
+  // 场景内嵌的派生几何以 DUF 为当前文件。加载器只保留拓扑验证通过的来源。
+  auto is_genesis81=[](const std::filesystem::path &file){
+    const auto name=file.filename();
+    return name==L"Genesis8_1Female.dsf"||name==L"Genesis8_1Male.dsf";
+  };
+  bool genesis81=false;
+  for(const auto &o:d.loaded.objects)if(o.instance==instance){
+    if(is_genesis81(o.geometry_file)||std::any_of(o.geometry_sources.begin(),o.geometry_sources.end(),
+        [&](const auto &source){return is_genesis81(source.file);})){genesis81=true;break;}
+  }
   if(!genesis81)return false;
   for(const auto &m:preset.report.at("materials"))for(const auto &g:m.at("groups"))if(g==slot)return false;
   return true;

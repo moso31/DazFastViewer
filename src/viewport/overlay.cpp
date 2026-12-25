@@ -85,7 +85,24 @@ void HoverOverlay::draw_gizmo(const editor::GizmoShape &shape,int width,int heig
   glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();glOrtho(0,width,height,0,-1,1);glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
   const float colors[][3]={{1,.3f,.28f},{.38f,.9f,.38f},{.3f,.6f,1},{.88f,.9f,.94f}};
   for(const auto &plane:shape.planes) {const auto *c=colors[plane.handle-4];if(plane.handle==active) glColor4f(1,.86f,.2f,.55f);else glColor4f(c[0],c[1],c[2],.3f);glBegin(GL_QUADS);for(auto p:plane.corners) glVertex2f(p.x,p.y);glEnd();}
-  for(int pass=0;pass<2;++pass) {glLineWidth((pass?2.5f:5.5f)*dpi);glBegin(GL_LINES);for(const auto &line:shape.lines) {const auto *c=colors[line.handle>=4?line.handle-4:std::clamp(line.handle,0,3)];if(!pass) glColor4f(.03f,.04f,.06f,.9f);else if(line.handle==active) glColor4f(1,.86f,.2f,1);else glColor4f(c[0],c[1],c[2],1);glVertex2f(line.a.x,line.a.y);glVertex2f(line.b.x,line.b.y);}glEnd();}
+  for(int pass=0;pass<2;++pass) {
+    glLineWidth((pass?2.5f:5.5f)*dpi);glBegin(GL_LINES);
+    for(const auto &line:shape.lines) {
+      if(!pass)glColor4f(.03f,.04f,.06f,.9f);
+      else if(line.handle>=editor::first_rotation_arc){
+        const auto *axis=colors[line.handle-editor::first_rotation_arc];
+        if(line.handle==active)glColor4f(1,1,0,1);
+        else glColor4f(.7f*axis[0]+.3f,.7f*axis[1]+.3f,.7f*axis[2]+.3f,1);
+      }
+      else if(line.handle==active)glColor4f(1,.86f,.2f,1);
+      else {
+        const auto *c=colors[line.handle>=4?line.handle-4:std::clamp(line.handle,0,3)];
+        glColor4f(c[0],c[1],c[2],1);
+      }
+      glVertex2f(line.a.x,line.a.y);glVertex2f(line.b.x,line.b.y);
+    }
+    glEnd();
+  }
   if(shape.rotation_center) {
     // 在旋转环之上绘制屏幕等大的轴心菱形；不占用任何手柄编号或命中区域。
     for(int pass=0;pass<2;++pass) {const float r=(pass?3.5f:5.5f)*dpi;const auto p=shape.center;
