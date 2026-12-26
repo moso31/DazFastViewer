@@ -66,6 +66,30 @@ static void skin_controls(QApplication &app){
   bind(first,"A");
   require(panel.edit_control("micro_skin/enabled",1)&&first.enabled,"微观主开关不可用");
   require(panel.edit_control("micro_skin/lod",3)&&first.lod==3,"细分档位没有写入");
+  require(panel.edit_control("micro_skin/fold_seed",0),"缺少手部褶皱种子");
+  {
+    auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
+    auto *row=rows->itemWidget(rows->currentItem(),0);
+    auto *spin=row->findChild<QDoubleSpinBox *>("valueSpin");
+    auto *limit=row->findChild<QToolButton *>("rangeButton");
+    require(spin&&limit&&spin->singleStep()==1,"褶皱种子没有使用共享参数行和整数步长");
+    const auto style=spin->styleSheet();
+    auto wheel=[&]{
+      auto pos=spin->rect().center();
+      QWheelEvent e(pos,spin->mapToGlobal(pos),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+      QApplication::sendEvent(spin,&e);
+    };
+    wheel();require(first.fold_seed==0,"未点击就改变了褶皱种子");
+    QTest::mouseClick(spin,Qt::LeftButton);wheel();
+    require(first.fold_seed==1&&spin->styleSheet()==style,"选中后种子步进或数值框样式异常");
+    QTest::mouseClick(limit,Qt::LeftButton);spin->setValue(17);
+    require(first.fold_seed==1,"种子的范围限制未生效");
+    QTest::mouseClick(limit,Qt::LeftButton);
+    spin->setFocus();spin->selectAll();QTest::keyClicks(spin,"28019");QTest::keyClick(spin,Qt::Key_Return);
+    require(first.fold_seed==28019&&first.seed==0,"手部褶皱种子被截断或改变了全局随机种子");
+  }
+  require(panel.edit_control("micro_skin/ridge_seed",94)&&first.ridge_seed==94&&first.fold_seed==28019&&first.seed==0,
+          "手部纹脊种子未独立保存");
   require(panel.edit_control("micro_skin/chest_depth",4.25)&&panel.edit_control("micro_skin/genital_warp",1.65)&&
           first.chest_depth==4.25&&first.genital_warp==1.65&&first.coarse==1&&first.chest_warp==1&&first.genital_depth==1,
           "胸部和外生殖部位的深度、扭曲未独立保存");
@@ -76,9 +100,10 @@ static void skin_controls(QApplication &app){
   require(panel.edit_control("micro_skin/scale_jitter",1.65)&&first.scale_jitter==1.65&&first.scale_warp==1,"层距随机度与边缘扭曲串值");
   require(panel.edit_control("micro_skin/hair",0)&&!first.hair&&!panel.edit_control("micro_skin/scale_warp",2),"细毛开关没有联动鳞片参数");
   bind(second,"B");
+  require(second.fold_seed==0&&first.fold_seed==28019&&second.ridge_seed==0&&first.ridge_seed==94,"手部种子影响到其他角色");
   require(second.chest_depth==1&&second.genital_warp==1,"局部沟槽参数影响到其他角色");
-  require(!second.enabled&&panel.edit_control("micro_skin/enabled",1)&&panel.edit_control("micro_skin/ridge_warp",1.75),"第二个角色参数不可用");
-  require(second.ridge_warp==1.75&&first.ridge_warp==1&&second.pore_depth==1&&second.hair,"皮肤参数串到了其他角色");
+  require(!second.enabled&&panel.edit_control("micro_skin/enabled",1)&&panel.edit_control("micro_skin/ridge_warp",1.75)&&panel.edit_control("micro_skin/ridge_mid",1.3),"第二个角色参数不可用");
+  require(second.ridge_mid==1.3&&first.ridge_mid==1&&second.ridge_warp==1.75&&first.ridge_warp==1&&second.pore_depth==1&&second.hair,"皮肤参数串到了其他角色");
   bind(first,"A");
   require(first.pore_depth==4.25&&!first.hair&&first.scale_jitter==1.65&&second.scale_jitter==1,"切换角色后皮肤参数丢失");
   dfv::runtime::Target target;dfv::runtime::Properties values;

@@ -18,6 +18,33 @@ using namespace dfv;
 using namespace dfv::crowd;
 namespace {
 void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message);}
+void shared_budget(){
+  auto pool=std::make_shared<runtime::ViewCachePool>();
+  pool->configure("test",2000,900,1200);
+  check(pool->limit()==600,"未按物理内存限制容量");
+  pool->resize(400);check(pool->limit()==400,"未使用指定的字节上限");
+  pool->configure("test",2000,1000);
+  runtime::ViewCache<ViewBatch> a,b;
+  a.bind(pool,"皮肤",false);b.bind(pool,"人群",true);
+  const auto mesh=std::make_shared<ViewBatch>();
+  ir::Camera close_view,small_view;small_view.transform.value[3]=1;
+  a.commit(close_view,mesh,700,false);
+  a.commit(small_view,mesh,10,false);
+  pool->resize(1001);
+  check(a.find(close_view)&&a.usage().limit==1000,"小视野导致特写丢失");
+  b.commit(close_view,mesh,260,false);
+  a.commit(close_view,a.find(close_view),700,true);
+  b.commit(small_view,mesh,50,false);
+  auto s=pool->snapshot();
+  check(s.summary.bytes()==750&&s.summary.limit()==1000&&s.views.size()==2&&
+        !a.find(small_view)&&!b.find(close_view)&&a.find(close_view)&&b.find(small_view),"皮肤和人群没有共用半显存上限与 LRU 顺序");
+  a.commit(small_view,mesh,1200,false);
+  check(a.find(close_view)&&a.usage().skipped==1&&pool->snapshot().summary.bytes()==750,"超大单帧清空了历史");
+  pool->resize(749);
+  check(!a.find(close_view)&&b.find(small_view)&&pool->snapshot().summary.bytes()==50,"下调容量未立即按 LRU 淘汰");
+  pool->resize(0);
+  check(!pool->snapshot().summary.bytes()&&!a.find(close_view)&&!b.find(small_view),"关闭全局缓存后未释放所有节点");
+}
 void masks(){
   Config c;c.width=20;c.depth=10;c.limit=max_people;c.density=10;
   const auto all=count(c);
@@ -103,8 +130,27 @@ void scales(const editor::Document &doc){
   const auto &stats=renderer.report.at("group");
   check(renderer.person_at("group",0)==2&&renderer.person_at("group",int(stats.triangles)-1)==0&&
         renderer.person_at("group",int(stats.triangles))==-1,"face-to-person mapping");
+  const auto a=scene.camera;
+  const auto positions=scene.meshes.front().positions;
+  const auto original_faces=scene.meshes.front().triangles;
+  auto move=[&](float x){
+    scene.camera.transform.value[3]=x;++scene.camera.revision;
+    renderer.update(doc.crowds,{{"group",c}},scene,true);
+    auto u=renderer.cache_usage();
+    check(u.bytes<=u.limit,"人群缓存超过预算");
+    return u;
+  };
+  renderer.cache_limit(renderer.cache_usage().bytes*2);
+  auto second=move(.03f);check(second.entries==2&&!second.hits,"人群新机位错误命中");
+  check(move(0).hits==1&&scene.meshes.front().positions==positions&&scene.meshes.front().triangles==original_faces&&
+        renderer.person_at("group",0)==2,"人群往返未恢复几何和人物编号");
+  check(move(-.03f).evictions==1&&move(0).hits==2&&move(.03f).hits==2,"人群缓存未按最近使用顺序淘汰");
+  renderer.cache_limit(0);check(!renderer.cache_usage().bytes&&!renderer.cache_usage().entries,"关闭后人群缓存未回收");
+  scene.camera=a;move(0);renderer.cache_limit(runtime::default_view_cache_bytes);move(0);
+  const auto previous_hits=renderer.cache_usage().hits;
   c.scale_overrides[0]=10000;
   check(renderer.update(doc.crowds,{{"group",c}},scene,false)&&stats.frame->people[0].center.z>5000,"stale scale cache");
+  check(renderer.cache_usage().hits==previous_hits&&renderer.cache_usage().entries<=1,"修改人物比例仍命中旧视图");
   scene.instances[0].visible=false;
   ir::Delta delta;c.scale_overrides[0]=.1;
   check(!renderer.update(doc.crowds,{{"group",c}},scene,true,&delta)&&delta.meshes.empty()&&delta.masks.empty(),"hidden crowd rebuilt");
@@ -368,6 +414,7 @@ void billion(const editor::Document &doc){
 }
 }
 int main(int argc,char **argv)try{
+  shared_budget();
   using namespace dfv::editor;
   const bool million=argc>1;
   Document d;

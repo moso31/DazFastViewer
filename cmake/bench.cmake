@@ -116,7 +116,7 @@ qt_add_executable(DazFastViewer WIN32 "${DFV_ROOT}/src/editor/main.cpp"
   "${DFV_ROOT}/src/editor/growth_curve_dialog.cpp"
   "${DFV_ROOT}/src/editor/material_panel.cpp"
   "${DFV_ROOT}/src/editor/powerpose_panel.cpp"
-  "${DFV_ROOT}/src/editor/project.cpp" "${DFV_ROOT}/src/editor/parameters.cpp"
+  "${DFV_ROOT}/src/editor/project.cpp" "${DFV_ROOT}/src/editor/cache_inspector.cpp" "${DFV_ROOT}/src/editor/parameters.cpp"
   "${DFV_ROOT}/src/editor/renderer.cpp" "${DFV_ROOT}/src/bench/fixtures.cpp"
   "${DFV_ROOT}/src/cycles/adapter.cpp" "${DFV_ROOT}/src/viewport/window.cpp"
   "${DFV_ROOT}/src/viewport/display.cpp" "${DFV_ROOT}/src/viewport/overlay.cpp")
@@ -213,7 +213,7 @@ target_include_directories(RendererPhysicsTest PRIVATE "${DFV_ROOT}/src")
 target_link_libraries(RendererPhysicsTest PRIVATE ${LIB} dfv_scene Qt6::Widgets bf::dependencies::epoxy opengl32 gdi32 user32 dwmapi psapi winmm)
 target_compile_definitions(RendererPhysicsTest PRIVATE DFV_PHYSICS_TEST QT_NO_KEYWORDS NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(RendererPhysicsTest PRIVATE /utf-8)
-add_executable(ProjectSettingsTest "${DFV_ROOT}/tests/project_settings.cpp" "${DFV_ROOT}/src/editor/project.cpp" "${DFV_ROOT}/src/editor/application_settings.cpp")
+add_executable(ProjectSettingsTest "${DFV_ROOT}/tests/project_settings.cpp" "${DFV_ROOT}/src/editor/project.cpp" "${DFV_ROOT}/src/editor/application_settings.cpp" "${DFV_ROOT}/src/editor/cache_inspector.cpp")
 target_include_directories(ProjectSettingsTest PRIVATE "${DFV_ROOT}/src" "${DFV_ROOT}/third_party")
 target_link_libraries(ProjectSettingsTest PRIVATE Qt6::Widgets)
 target_compile_options(ProjectSettingsTest PRIVATE /utf-8)

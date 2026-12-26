@@ -51,9 +51,12 @@ static void inactive_scene_morphs(const fs::path &folder){
     for(size_t m=0;m<target.morphs.size();++m)if(target.morphs[m].id==(t==0?first_id:second_id))s.values[t].morphs[m]=t==0?0.f:.6f;
   }
   s.values[0].micro_skin.enabled=true;s.values[0].micro_skin.pore_depth=4.25;
+  s.values[0].micro_skin.fold_seed=28019;
+  s.values[0].micro_skin.ridge_seed=169;
+  s.parameter_settings[d.catalog.targets[0].id]["parameters//micro_skin/fold_seed"]={true,0,30000,1};
   s.values[0].micro_skin.scale_jitter=1.72;s.values[0].micro_skin.scale_warp=.67;
   s.view=std::array<float,6>{.2f,0,1,.005f,.4f,2.6f};s.view_roll=-2.36f;
-  s.values[0].micro_skin.lod=3;s.values[0].micro_skin.secondary=1.42;s.values[0].micro_skin.ridge_breaks=.52;
+  s.values[0].micro_skin.lod=3;s.values[0].micro_skin.secondary=1.42;s.values[0].micro_skin.ridge_breaks=.52;s.values[0].micro_skin.ridge_mid=1.35;
   s.values[0].micro_skin.chest_depth=3.85;s.values[0].micro_skin.genital_warp=1.7;
   s.values[0].micro_skin.chest_fine=.44;s.values[0].micro_skin.genital_grain_warp=2.4;
   s.values[1].micro_skin.enabled=true;s.values[1].micro_skin.hair=false;s.values[1].micro_skin.ridge_warp=.23;
@@ -66,10 +69,12 @@ static void inactive_scene_morphs(const fs::path &folder){
   const auto object=d.catalog.targets[0].id;
   {
     auto old=expected;auto &p=old["objects"][object]["micro_skin"];
+    p.erase("fold_seed");p.erase("ridge_seed");
     for(const auto &field:skin::fields)if(field.legacy)p.erase(field.key);
     p["coarse"]=2.7;p["fine_warp"]=.31;p["grain"]=1.27;
     auto before=initial_snapshot(d);apply_snapshot_json(d,before,old);
     const auto &skin=before.values[0].micro_skin;
+    check(skin.fold_seed==0&&skin.ridge_seed==0,"旧场景未使用默认手部种子");
     check(skin.chest_depth==2.7&&skin.genital_depth==2.7&&skin.chest_fine_warp==.31&&skin.genital_grain==1.27,
           "旧场景未保留原有身体沟槽设置");
   }

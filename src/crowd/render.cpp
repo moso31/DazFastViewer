@@ -372,8 +372,48 @@ Stats Runtime::cached(const std::string &id,const Config &c)const{
   if(!report.at(id).layout&&!same_size(old,c))return {};
   return report.at(id);
 }
-void Runtime::remember(const std::string &id,const Config &c,const ir::Transform &world){
+Stats ViewRequest::evaluate(const Library &library,const Config &c,const ir::Camera &camera,
+                            const ir::Transform &world,float ground,ir::Mesh &mesh,FaceRanges &ranges,const Stats &cached){
+  hit=bool(batch);
+  Stats stats;
+  if(hit){
+    mesh.positions=batch->positions;mesh.triangles=batch->triangles;mesh.smooth=false;
+    ranges=batch->ranges;stats=batch->stats;
+  }else{
+    stats=build(library,c,camera,world,ground,mesh,ranges,cached);
+    const size_t required=mesh.positions.size()*sizeof(ir::Vec3)+mesh.triangles.size()*sizeof(ir::Triangle)+ranges.size()*sizeof(FaceRanges::value_type);
+    if(required<=limit&&!mesh.triangles.empty()){
+      auto result=std::make_shared<ViewBatch>();
+      result->positions=mesh.positions;result->triangles=mesh.triangles;
+      result->ranges=ranges;result->stats=stats;batch=std::move(result);
+    }
+  }
+  bytes=mesh.positions.size()*sizeof(ir::Vec3)+mesh.triangles.size()*sizeof(ir::Triangle)+ranges.size()*sizeof(FaceRanges::value_type);
+  return stats;
+}
+runtime::CacheUsage Runtime::cache_usage()const{
+  runtime::CacheUsage total;
+  for(const auto &[_,entry]:entries_)total+=entry.cache.usage();
+  return total;
+}
+ViewRequest Runtime::request(const std::string &id,const Config &c,const ir::Transform &world,const Library &lib,
+                             float ground,const ir::Camera &camera)const{
+  ViewRequest result;result.limit=pool_->limit();
+  if(auto it=entries_.find(id);it!=entries_.end()){
+    const auto &e=it->second;
+    if(e.built&&e.config==c&&e.transform==world&&e.library.get()==&lib&&e.ground==ground)
+      result.batch=e.cache.find(camera);
+  }
+  return result;
+}
+void Runtime::remember(const std::string &id,const Config &c,const ir::Transform &world,std::shared_ptr<const Library> lib,
+                      float ground,const ir::Camera &camera,const ViewRequest &result){
   auto &entry=entries_[id];
+  entry.cache.bind(pool_,id,true);
+  if(entry.config!=c||entry.transform!=world||entry.library!=lib||entry.ground!=ground)
+    entry.cache.clear("人群设置、位置、人物库或地面变化");
+  entry.cache.commit(camera,result.batch,result.bytes,result.hit);
+  entry.library=std::move(lib);entry.ground=ground;
   entry.config=c;entry.transform=world;entry.built=true;entry.hidden=false;
 }
 bool Runtime::changed(const Groups &groups,const ir::Scene &scene,const ir::Delta &delta){
@@ -400,9 +440,11 @@ bool Runtime::update(const Libraries &libraries,const Groups &groups,ir::Scene &
     if(!instance.visible){entry.hidden=true;continue;}
     auto &mesh=scene.meshes.at(instance.mesh);
     const bool overwritten=delta&&std::any_of(delta->meshes.begin(),delta->meshes.end(),[&](const auto &m){return m.index==instance.mesh;});
-    if(entry.built&&!entry.hidden&&!overwritten&&entry.config==c&&entry.transform==instance.transform&&!camera_changed)continue;
-    report[instance.id]=build(*found->second,c,scene.camera,instance.transform,ground_height,mesh,entry.ranges,cached(instance.id,c));
-    remember(instance.id,c,instance.transform);
+    if(entry.built&&!entry.hidden&&!overwritten&&entry.config==c&&entry.transform==instance.transform&&
+       entry.library==found->second&&entry.ground==ground_height&&!camera_changed)continue;
+    auto view=request(instance.id,c,instance.transform,*found->second,ground_height,scene.camera);
+    report[instance.id]=view.evaluate(*found->second,c,scene.camera,instance.transform,ground_height,mesh,entry.ranges,cached(instance.id,c));
+    remember(instance.id,c,instance.transform,found->second,ground_height,scene.camera,view);
     if(delta){
       std::erase_if(delta->meshes,[&](const auto &m){return m.index==instance.mesh;});
       delta->meshes.push_back({instance.mesh,mesh.positions});

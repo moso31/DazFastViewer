@@ -18,5 +18,6 @@ struct ProjectSettings {
   static QStringList normalize(const QStringList &roots);
   void save() const;
 };
-bool edit_project_settings(QWidget *parent,ProjectSettings &settings,ApplicationSettings &application,const QString &application_file={},bool persistent=true,const std::function<void(bool saved)> &applied={});
+using ViewCacheReader=std::function<runtime::CacheSummary()>;
+bool edit_project_settings(QWidget *parent,ProjectSettings &settings,ApplicationSettings &application,const QString &application_file={},bool persistent=true,const std::function<void(bool saved)> &applied={},const ViewCacheReader &cache_usage={});
 }

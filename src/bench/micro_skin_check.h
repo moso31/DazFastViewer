@@ -8,6 +8,8 @@
 #include "scene/pass.h"
 #include "scene/integrator.h"
 #include "session/session.h"
+#include "device/device.h"
+#include <cuew.h>
 #include <fstream>
 #include <thread>
 
@@ -23,6 +25,10 @@ inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem:
   auto *pass=scene.create_node<Pass>();pass->set_name(ustring("combined"));pass->set_type(PASS_COMBINED);
   scene.integrator->set_use_denoise(false);scene.integrator->set_use_adaptive_sampling(false);
   skin::Profile profile;profile.enabled=true;CyclesAdapter adapter(scene);
+  auto cache_pool=std::make_shared<runtime::ViewCachePool>();
+  size_t device_memory=0;
+  check(cuDeviceTotalMem&&cuDeviceTotalMem(&device_memory,device.num)==CUDA_SUCCESS&&device_memory,"无法查询渲染设备容量");
+  cache_pool->configure(device.description,device_memory,runtime::default_view_cache_bytes);adapter.skin_cache_pool(cache_pool);
   ir::Scene source;source.environment={.13f,.14f,.17f};
   ir::Material clay;clay.id="sample";clay.roughness=.55f;clay.base_color={.46f,.33f,.225f};source.materials={clay};
   ir::AreaLight sun;sun.id="key";sun.kind=ir::LightKind::distant;sun.power={2.5f,2.4f,2.25f};sun.angle=.055f;
@@ -69,6 +75,41 @@ inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem:
     sample(("palm-lod"+std::to_string(level)).c_str(),"lHand",1,.0054f,{.5507f,-.0246f,1.050f});
   }
   source.camera=front;profile=skin::defaults;profile.enabled=true;
+  {
+    // 同一 16 mm 指腹在 900 像素短边上取景，只改逐像素强度，分开记录属性和实际设备分配。
+    const auto original=buffers;
+    constexpr int resolution=900;
+    buffers.full_width=buffers.width=source.camera.width=resolution;
+    buffers.full_height=buffers.height=source.camera.height=resolution;
+    for(auto &p:source.meshes[0].positions)p.x=std::copysign(.008f,p.x);
+    const auto *gpu=static_cast<GPUDevice *>(session.device.get());
+    for(int percent:{10,20,50}){
+      const float distance=.016f/(2*std::tan(.5f*source.camera.fov)*(.01f*percent));
+      const auto name="finger-"+std::to_string(percent);
+      auto draw=[&](const std::string &tag,double strength){
+        profile.ridge_mid=strength;
+        auto pixels=sample(tag.c_str(),"lMid3",1,distance,{.5422f,-.0237f,1.050f});
+        report.back()["ridge_bytes"]=adapter.stats().micro_ridge_bytes;
+        report.back()["cuda_bytes"]=gpu->dfv_device_bytes();
+        return pixels;
+      };
+      const auto flat=draw(name+"-off",0);
+      const auto count=adapter.stats().micro_triangles;
+      check(!adapter.stats().micro_ridge_bytes,"关闭中景指纹后仍上传属性");
+      const auto raised=draw(name,1);
+      check(count==adapter.stats().micro_triangles,"中景指纹改变了细分预算");
+      const int radius=resolution*percent/200-2;
+      double change=0;
+      for(int y=-radius;y<radius;++y)for(int x=-radius;x<radius;++x){
+        const auto offset=4*((y+resolution/2)*resolution+x+resolution/2);
+        change+=std::abs(flat[offset]-raised[offset]);
+      }
+      change/=4*radius*radius;
+      report.back()["mean_abs_change"]=change;
+      check(percent==50||(change>.001&&adapter.stats().micro_ridge_bytes>0),"中景指纹着色没有生效");
+    }
+    buffers=original;source.camera=front;source.meshes[0]=mesh;
+  }
   sample("toe-mid","lToe",2,.021f,{.2244f,.00192f,0});
   {
     auto &patch=source.meshes[0];
@@ -294,10 +335,72 @@ inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem:
     d.camera->transform.value[3]=.00008f;
     {thread_scoped_lock lock(scene.mutex);adapter.apply(d,true);adapter.apply({});}
     check(adapter.skin_pending(),"连续平移出界后未刷新");
-    settle();render("displacement-shifted");
+    const auto start=std::chrono::steady_clock::now();
+    settle();
+    const auto partial_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    const auto shifted=render("displacement-shifted");
+    report.back()["reused_samples"]=adapter.stats().micro_reused;
+    report.back()["shared_bytes"]=adapter.stats().skin_cache.shared;
+    report.back()["settle_ms"]=partial_ms;
+    check(adapter.stats().micro_reused>0,"特写平移未复用重叠采样");
+    d.camera->transform.value[3]=.000001f;
+    {thread_scoped_lock lock(scene.mutex);adapter.apply(d);}
+    const auto back=std::chrono::steady_clock::now();
+    adapter.prepare_skin();check(adapter.cached_skin_ready(),"返回微距视图时未复用容差范围内的网格");
+    settle();
+    const auto hit_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-back).count();
+    const auto near_pixels=render("cached-near");report.back()["settle_ms"]=hit_ms;
+    report.back()["cache_bytes"]=adapter.stats().skin_cache.bytes;
+    check(adapter.stats().skin_cache.hits>0,"特写往返命中未登记");
+    const auto id=adapter.stats().skin_cache.active;
+    const auto before=cache_pool->snapshot();
+    check(id&&!before.views.empty()&&!before.views.front().pages.empty(),"无法查看已安装视图的物理顶点页");
+    const auto first_page=before.views.front().pages.front().id;
+    auto pitch=[&](float angle,bool moving=false){
+      const float y=std::sin(angle),z=std::cos(angle);
+      auto &v=d.camera->transform.value;
+      v[5]=z;v[6]=-y;v[9]=y;v[10]=z;++d.camera->revision;
+      thread_scoped_lock lock(scene.mutex);adapter.apply(d,true);if(!moving)adapter.apply({});
+    };
+    pitch(.43f);settle();
+    check(adapter.stats().micro_history_vertices>0,"向下转动后没有合入上方的缓存顶点");
+    const auto down_id=adapter.stats().skin_cache.active;
+    pitch(0,true);
+    check(!adapter.skin_pending()&&adapter.stats().skin_cache.active==down_id,"回看途中错误地重新挂载了网格");
+    const auto moving=render("pitch-moving");
+    double nav_error=0,nav_total=0;
+    for(size_t i=0;i<moving.size();i+=4){nav_error+=std::abs(moving[i]-near_pixels[i]);nav_total+=near_pixels[i];}
+    check(nav_total>0&&nav_error/nav_total<.045,"回看途中纹理与原近景相差过大");
+    report.back()["moving_mae"]=nav_error/nav_total;
+    report.back()["retained_vertices"]=adapter.stats().micro_history_vertices;
+    pitch(1.37f);settle();
+    const auto away=cache_pool->snapshot();
+    check(away.summary.limit()==before.summary.limit()&&away.summary.bytes()<=device_memory/2,"抬头后上限变化或超出显存的一半");
+    check(std::any_of(away.views.begin(),away.views.end(),[&](const auto &v){return v.id==id;}),"抬头后丢失上一个特写");
+    pitch(.006f);
+    adapter.prepare_skin();check(adapter.cached_skin_ready(),"低头回到相邻角度仍然重新细分");
+    settle();
+    const auto returned=cache_pool->snapshot();
+    check(returned.views.front().id==id&&returned.views.front().pages.front().id==first_page,"返回原位未复用原物理页");
+    render("pitch-return");report.back()["original_view"]=id;report.back()["restored_view"]=returned.views.front().id;
+    report.back()["original_page"]=first_page;report.back()["restored_page"]=returned.views.front().pages.front().id;
+    report.back()["vram"]=device_memory;report.back()["bytes"]=returned.summary.bytes();
+    report.back()["before_bytes"]=before.summary.skin.frame;report.back()["away_bytes"]=away.summary.skin.frame;
+    d.camera=source.camera;
+    adapter.skin_cache_limit(0);
+    d.camera->transform.value[3]=.00008f;
+    {thread_scoped_lock lock(scene.mutex);adapter.apply(d);}
+    const auto cold=std::chrono::steady_clock::now();
+    settle();
+    const auto cold_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-cold).count();
+    const auto uncached=render("uncached-near");report.back()["settle_ms"]=cold_ms;
+    double error=0,total=0;
+    for(size_t i=0;i<shifted.size();++i){error+=std::abs(shifted[i]-uncached[i]);total+=shifted[i];}
+    check(error<total*.0001&&!adapter.stats().micro_reused,"重叠区复用与重新生成的画面不同");
+    adapter.skin_cache_limit(runtime::default_view_cache_bytes);
     d.camera=source.camera;d.camera->transform.value[11]=-.29f;
     {thread_scoped_lock lock(scene.mutex);adapter.apply(d);}
-    settle();render("displacement-mid");
+    settle();const auto initial=render("displacement-mid");
     d.camera->transform.value[3]=.001f;
     {thread_scoped_lock lock(scene.mutex);adapter.apply(d,true);adapter.apply({});}
     check(!adapter.skin_pending(),"中景毫米级平移未复用网格");
@@ -305,6 +408,20 @@ inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem:
     {thread_scoped_lock lock(scene.mutex);adapter.apply(d,true);adapter.apply({});}
     check(adapter.skin_pending(),"中景累计平移出界后未刷新");
     settle();
+    const auto hits=adapter.stats().skin_cache.hits;
+    d.camera->transform.value[3]=0;++d.camera->revision;
+    {thread_scoped_lock lock(scene.mutex);adapter.apply(d);}
+    adapter.prepare_skin();check(adapter.cached_skin_ready(),"返回旧机位时仍启动了异步细分");
+    settle();
+    const auto cached=render("cached-mid");
+    const auto &cache=adapter.stats().skin_cache;
+    report.back()["cache_bytes"]=cache.bytes;report.back()["cache_hits"]=cache.hits;
+    check(cache.hits==hits+1&&cache.bytes<=cache.limit&&cache.entries>=2,"返回旧视图未命中缓存");
+    double delta=0,energy=0;
+    for(size_t i=0;i<cached.size();++i){delta+=std::abs(cached[i]-initial[i]);energy+=initial[i];}
+    check(delta<energy*.0001,"复用后渲染不一致");
+    adapter.skin_cache_limit(0);
+    check(!cache.bytes&&!cache.entries&&!adapter.skin_pending(),"关闭缓存未释放历史记录或重建了当前视图");
   }
   std::ofstream(output/"micro-skin.json")<<report.dump(2);return 0;
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include "render_ir/scene.h"
 #include "skin/profile.h"
+#include <memory>
 #include <span>
 #include <stop_token>
 
@@ -19,6 +20,7 @@ struct Face {
   uint32_t slot;
   Zone zone;
   bool smooth;
+  uint8_t finger_segment=0; // 基面组的指节编号，1 靠掌根，3 靠指尖
 };
 struct Surface {
   std::vector<Vec3> rest,positions;
@@ -26,6 +28,7 @@ struct Surface {
   void append(const ir::Mesh &mesh,std::span<const ir::Triangle> triangles,
               std::span<const uint32_t> vertices={},uint32_t offset=0);
 };
+struct SampleTable;
 struct Detail {
   std::vector<Vec3> positions;
   std::vector<Face> faces;
@@ -33,17 +36,28 @@ struct Detail {
   std::vector<Vec3> normals;
   // 真实贴图置换的方向来自变形后的基面。毛干不使用皮肤贴图。
   std::vector<Vec3> base_normals;
+  // 仅在中景指腹可分辨时存在。未取模的相位（弧度）与对象空间凹凸振幅（米）。
+  std::vector<ir::Vec2> ridge;
   size_t hairs=0,cuticle_steps=0;
   float reuse_mm=.005f;
+  std::shared_ptr<const SampleTable> samples;
+  size_t reused=0;
+  size_t bytes()const;
 };
 struct Settings {
   Profile profile;
   uint32_t hair_slot=0;
   bool need_base_normals=false;
   bool local_origin=false;
+  bool retain_samples=false;
+  std::shared_ptr<const SampleTable> previous;
+  size_t cache_limit=SIZE_MAX;
 };
 bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera);
 // 空结果沿用原网格。只为当前镜头生成渲染几何，编辑控制笼保持不变。
 Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Camera &camera,Settings settings,
               std::stop_token stop={});
+// 生成用于导航的单一水密网格。历史页仍按各自的机位独立缓存，不把合并结果再存入 LRU。
+Detail compose(std::span<const Face> base,const ir::Transform &placement,const ir::Camera &camera,
+               const Detail &current,std::span<const Detail *const> history,std::stop_token stop={});
 }

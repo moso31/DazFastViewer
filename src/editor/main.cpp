@@ -4,6 +4,7 @@
 #include "cycles/runtime_paths.h"
 #include "editor/renderer.h"
 #include "editor/project.h"
+#include "editor/cache_inspector.h"
 #include "editor/parameters.h"
 #include "editor/micro_skin_controls.h"
 #include "editor/fly_speed.h"
@@ -384,6 +385,8 @@ class Editor final:public EditorWindow {
   bool attachment_test_=false;std::vector<std::array<int,3>> attachment_cases_;nlohmann::json attachment_report_=nlohmann::json::array();
   bool capture_test_=false;
   bool micro_navigation_test_=false;
+  bool micro_cache_test_=false;
+  size_t micro_view_id_=0,micro_page_id_=0;
   uint64_t micro_session_=0,micro_preview_=0;
   int micro_target_=-1;
   QStringList selection_test_labels_;bool focus_only_test_=false;size_t selection_test_case_=0;
@@ -1007,6 +1010,7 @@ class Editor final:public EditorWindow {
       if(ui_scale_->percent()!=application_settings_.ui_percent) ui_scale_->set_percent(application_settings_.ui_percent);
       viewport_settings_->set(application_settings_.viewport);
       renderer_->render_quality(application_settings_.render);
+      renderer_->cache_mb(application_settings_.view_cache_mb);
       materials_->render_quality(application_settings_.render);
       renderer_->physics_options(project_.physics);
       if(abdomen!=project_.abdomen_compression){
@@ -1016,7 +1020,7 @@ class Editor final:public EditorWindow {
       const auto message=saved?QStringLiteral("项目与应用设置已保存。"):QStringLiteral("设置已应用，尚未保存。");
       statusBar()->showMessage(message+(render!=application_settings_.render?QStringLiteral("正在释放旧渲染资源并应用新画质…"):QString{}));
       roots=project_.content_roots;render=application_settings_.render;
-    });
+    },[this]{return renderer_->cache_snapshot(false).summary;});
   }
   void set_morph(size_t morph,double value) {
     if(selected_<0) return;
@@ -2088,13 +2092,44 @@ class Editor final:public EditorWindow {
             if(p.enabled||state.adapter.micro_triangles){finish_test(false,"关闭后仍有微观几何");return;}
             const auto frame=crowd_test_image();if(frame.isNull())return;
             if(!frame.save(QString::fromStdWString((output_/"viewport-off.png").wstring()))){finish_test(false,"微观对照帧保存失败");return;}
-            if(set("enabled",1)&&set("hair",0)&&set("pore_depth",4.25)&&set("ridge_warp",1.35))++test_stage_;
+            if(set("enabled",1)&&set("hair",0)&&set("pore_depth",4.25)&&set("ridge_warp",1.35)&&set("ridge_mid",1.25))++test_stage_;
             return;
           }
           if(test_stage_==5){
-            if(p.hair||p.pore_depth!=4.25||!state.adapter.micro_triangles||state.adapter.micro_hairs){finish_test(false,"角色毛孔或细毛设置失败");return;}
-            if(set("hair",1)&&set("pore_depth",1)&&set("ridge_warp",1))++test_stage_;
+            if(p.hair||p.pore_depth!=4.25||p.ridge_mid!=1.25||!state.adapter.micro_triangles||state.adapter.micro_hairs){finish_test(false,"角色毛孔或细毛设置失败");return;}
+            if(set("hair",1)&&set("pore_depth",1)&&set("ridge_warp",1)&&set("ridge_mid",1))++test_stage_;
             return;
+          }
+          if(micro_cache_test_&&test_stage_>=6&&test_stage_<9){
+            const auto snapshot=renderer_->cache_snapshot();
+            const auto &s=snapshot.summary;
+            auto turn=[&](float dy){
+              auto c=renderer_->input_camera();c.look(0,dy);
+              renderer_->camera_view({c.target.x,c.target.y,c.target.z,c.distance,c.yaw,c.pitch},c.roll);
+              ++test_stage_;
+            };
+            if(!s.vram||s.bytes()>s.limit()||s.history_device_estimate>s.limit()){finish_test(false,"未识别显卡或历史缓存超出上限");return;}
+            if(test_stage_==6)micro_view_id_=s.skin.active;
+            auto view=std::find_if(snapshot.views.begin(),snapshot.views.end(),[&](const auto &v){return v.id==micro_view_id_;});
+            if(view==snapshot.views.end()||view->pages.empty()){finish_test(false,"原始近景视图丢失");return;}
+            if(test_stage_==6){micro_page_id_=view->pages.front().id;turn(85);return;}
+            if(test_stage_==7){
+              if(!s.history_vertices){finish_test(false,"旧顶点页仍在缓存，但没有用于回看途中的网格");return;}
+              turn(-84);return;
+            }
+            if(!view->active||!view->hits||view->pages.front().id!=micro_page_id_){
+              finish_test(false,"返回近景未命中原视图和顶点页");return;
+            }
+            auto *action=findChild<QAction*>("DeveloperOptions");
+            if(!action){finish_test(false,"缺少开发者选项菜单");return;}
+            action->trigger();++test_stage_;return;
+          }
+          if(micro_cache_test_&&test_stage_==9){
+            auto *panel=findChild<QDialog*>("DeveloperCacheInspector");
+            if(!panel||!panel->isVisible()||!panel->grab().save(QString::fromStdWString((output_/"cache-inspector.png").wstring()))){
+              finish_test(false,"开发者选项未显示");return;
+            }
+            panel->close();++test_stage_;
           }
           if(!p.hair||!state.adapter.micro_triangles){finish_test(false,"恢复微观几何失败");return;}
         }
@@ -2309,7 +2344,12 @@ public:
   void joint_selection_test() {joint_selection_test_=self_test_=true;renderer_->automated_pointer();GetCursorPos(&workflow_cursor_);}
   void workflow_test() {workflow_test_=true;self_test_=true;GetCursorPos(&workflow_cursor_);}
   void head_selection_test() {workflow_test();head_selection_test_=true;}
-  void capture_test(QStringList targets={},bool front=false,bool head=false,int samples=16,double seconds=0,bool micro_navigation=false) {capture_test_=true;micro_navigation_test_=micro_navigation;self_test_=true;capture_targets_=std::move(targets);capture_front_=front;capture_head_=head;capture_samples_=std::clamp(samples,1,1<<20);capture_seconds_=seconds;}
+  void capture_test(QStringList targets={},bool front=false,bool head=false,int samples=16,double seconds=0,
+                    bool micro_navigation=false,bool micro_cache=false) {
+    capture_test_=true;self_test_=true;micro_navigation_test_=micro_navigation||micro_cache;micro_cache_test_=micro_cache;
+    capture_targets_=std::move(targets);capture_front_=front;capture_head_=head;
+    capture_samples_=std::clamp(samples,1,1<<20);capture_seconds_=seconds;
+  }
   void render_profile(const std::filesystem::path &file) {std::ifstream(file)>>render_plan_;if(!render_plan_.is_array()||render_plan_.empty()) throw std::runtime_error("性能实验计划必须是非空数组");self_test_=true;}
   void selection_test(QStringList labels,bool focus_only=false) {self_test_=true;selection_test_labels_=std::move(labels);focus_only_test_=focus_only;}
   void capture_view(const QString &value) {const auto parts=value.split(',');if(parts.size()!=6) throw std::runtime_error("capture-view 需要 x,y,z,distance,yaw,pitch 六个数值（米/弧度）");std::array<float,6> view;
@@ -2514,6 +2554,10 @@ public:
     connect(create->addAction(QStringLiteral("面光源")),&QAction::triggered,this,[this] {add_light();});
     auto *view=chrome->menus()->addMenu(QStringLiteral("视图"));for(auto *d:findChildren<QDockWidget *>()) view->addAction(d->toggleViewAction());
     connect(view->addAction(QStringLiteral("重启渲染")),&QAction::triggered,this,[this] {if(renderer_)renderer_->restart_render();});
+    auto *developer=view->addAction(QStringLiteral("开发者选项…"));developer->setObjectName("DeveloperOptions");
+    connect(developer,&QAction::triggered,this,[this]{
+      show_cache_inspector(this,[this]{return renderer_?renderer_->cache_snapshot():runtime::CacheSnapshot{};});
+    });
     connect(view->addAction(QStringLiteral("框选当前对象")),&QAction::triggered,this,[this] {frame_pending_=true;});
     connect(hierarchy_,&QTreeWidget::itemSelectionChanged,this,[this] {sync_selection();});
     connect(hierarchy_,&QTreeWidget::currentItemChanged,this,[this] {sync_selection();});
@@ -2538,8 +2582,13 @@ public:
       for(auto *dock:findChildren<QDockWidget *>()) if(dock->isFloating()&&!dock->isMaximized()&&!dock->isFullScreen()) fit(dock);
     };
     if(!self_test_) application_settings_=ApplicationSettings::load();
-    if(!self_test_&&!sampling.quality_override) static_cast<RenderQuality &>(sampling)=application_settings_.render;
-    else application_settings_.render=sampling;
+    if(!self_test_&&!sampling.quality_override){
+      static_cast<RenderQuality &>(sampling)=application_settings_.render;
+      sampling.view_cache_mb=application_settings_.view_cache_mb;
+    }else{
+      application_settings_.render=sampling;
+      application_settings_.view_cache_mb=sampling.view_cache_mb;
+    }
     materials_->render_quality(application_settings_.render);
     // 状态栏也须在缩放与停靠恢复之前创建，否则首次消息改变栏高后会重新分配面板尺寸。
     statusBar()->ensurePolished();
@@ -2798,6 +2847,7 @@ int main(int argc,char **argv) {
   parser.addOption({"attachment-test",QStringLiteral("逐一验证 Head 附件的场景树父节点并截图")});
   parser.addOption({"capture-test",QStringLiteral("场景显示验证后截图退出")});
   parser.addOption({"micro-navigation-test",QStringLiteral("验证微观近景移动、停稳与渲染设置切换")});
+  parser.addOption({"micro-cache-test",QStringLiteral("验证微观近景抬头、低头、顶点页复用与开发者选项")});
   parser.addOption({"render-profile",QStringLiteral("头部特写与材质消融实验计划 JSON"),"file"});
   parser.addOption({"render-profile-start-empty",QStringLiteral("性能诊断先渲染空场景，再按普通打开流程加载文件")});
   parser.addOption({"selection-test",QStringLiteral("验证指定标签或实例 ID 的射线点击与树选择，可重复"),"label"});
@@ -2860,6 +2910,8 @@ int main(int argc,char **argv) {
       sampling.prune_hidden=j.value("prune_hidden",sampling.prune_hidden);sampling.texture_limit=j.value("texture_limit",sampling.texture_limit);
       sampling.subsurface=j.value("subsurface",sampling.subsurface);sampling.bump_and_normal=j.value("bump_and_normal",sampling.bump_and_normal);
       sampling.transparent_bounces=j.value("transparent_bounces",sampling.transparent_bounces);
+      sampling.view_cache_mb=j.value("view_cache_mb",sampling.view_cache_mb);
+      if(!std::isfinite(sampling.view_cache_mb)||sampling.view_cache_mb<0)throw std::runtime_error("视图缓存容量无效");
       if(sampling.transparent_bounces<1||sampling.transparent_bounces>32) throw std::runtime_error("透明层数上限无效");
       sampling.update_interval_seconds=j.value("update_interval_seconds",sampling.update_interval_seconds);
       if(!std::isfinite(sampling.update_interval_seconds)||sampling.update_interval_seconds<0||sampling.update_interval_seconds>2) throw std::runtime_error("显示更新间隔无效");
@@ -2924,7 +2976,10 @@ int main(int argc,char **argv) {
     if(parser.isSet("lazy-test")) editor.lazy_test();
     if(parser.isSet("workflow-test")) editor.workflow_test();
     if(parser.isSet("head-selection-test")) editor.head_selection_test();
-    if(parser.isSet("capture-test")||parser.isSet("micro-navigation-test")) editor.capture_test(parser.values("capture-target"),parser.isSet("capture-front"),parser.isSet("capture-head"),parser.value("capture-samples").toInt(),capture_seconds,parser.isSet("micro-navigation-test"));
+    if(parser.isSet("capture-test")||parser.isSet("micro-navigation-test")||parser.isSet("micro-cache-test"))
+      editor.capture_test(parser.values("capture-target"),parser.isSet("capture-front"),parser.isSet("capture-head"),
+                          parser.value("capture-samples").toInt(),capture_seconds,
+                          parser.isSet("micro-navigation-test"),parser.isSet("micro-cache-test"));
     if(parser.isSet("ground-test")) editor.ground_test();
     if(parser.isSet("render-profile")) editor.render_profile(file_path(parser.value("render-profile")));
     if(parser.isSet("selection-test")) editor.selection_test(parser.values("selection-test"));

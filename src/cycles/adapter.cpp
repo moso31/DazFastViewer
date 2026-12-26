@@ -1,5 +1,6 @@
 #include "cycles/adapter.h"
 #include "skin/micro_surface.h"
+#include "skin/vertex_pages.h"
 #include "render_ir/material_quality.h"
 #include "render_ir/emission.h"
 #include "diagnostics/load_profile.h"
@@ -31,6 +32,7 @@
 #include "cycles/night_sky.inl"
 
 namespace dfv {
+static constexpr char skin_ridge[]="dfv_skin_ridge";
 static constexpr char skin_base_normal[]="dfv_skin_base_normal";
 static ccl::float3 vector(ir::Vec3 v) {return ccl::make_float3(v.x,v.y,v.z);}
 static ccl::Transform transform(const ir::Transform &t,ir::Vec3 origin) {
@@ -64,7 +66,7 @@ void CyclesAdapter::cloud_quality(const ir::Scene &source){
     i.set_volume_ray_marching(true);i.set_volume_max_steps(384);i.set_max_volume_bounce(std::min(1,volume_settings_->bounces));
   }else if(volume_settings_){i.set_volume_ray_marching(volume_settings_->ray_marching);i.set_volume_max_steps(volume_settings_->steps);i.set_max_volume_bounce(volume_settings_->bounces);volume_settings_.reset();}
 }
-void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,float texel_distance,float emission_strength) {
+void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,float texel_distance,float emission_strength,bool ridge) {
   if(source.cloud){cloud_shader(shader,source,scene_);return;}
   if(source.water){water_shader(shader,source,scene_,render_quality_.bump_and_normal);return;}
   const auto m=ir::viewport_material(source,render_quality_);
@@ -177,6 +179,16 @@ void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,floa
     bump->set_distance(distance*std::max(1.f,m.bump_strength));
     bump->set_invert(m.bump_invert);
     graph->connect(texture(m.bump_texture),bump->input("Height"));if(surface_normal) graph->connect(surface_normal,bump->input("Normal"));surface_normal=bump->output("Normal");
+  }
+  if(ridge) {
+    // 相位跨越多个纹脊仍能线性插值。幅度独立控制 Distance，避免遮罩本身产生斜坡。
+    auto *attr=graph->create_node<AttributeNode>();attr->set_attribute(ustring(skin_ridge));
+    auto *split=graph->create_node<SeparateXYZNode>();graph->connect(attr->output("Vector"),split->input("Vector"));
+    auto *bump=graph->create_node<BumpNode>();bump->set_use_object_space(true);
+    graph->connect(math(NODE_MATH_COSINE,split->output("X"),0),bump->input("Height"));
+    graph->connect(split->output("Y"),bump->input("Distance"));
+    if(surface_normal)graph->connect(surface_normal,bump->input("Normal"));
+    surface_normal=bump->output("Normal");
   }
   ShaderOutput *surface=nullptr;
   auto *base=color(m.color_texture,m.base_color);
@@ -429,7 +441,7 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
   }
   const bool skin_geometry=!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.materials.empty();
   const bool skin_changed=skin_enabled()&&(skin_geometry||delta.camera||(!navigating&&camera_navigation_));
-  if(skin_geometry&&(!skin_views_.empty()||skin_work_))clear_skin();
+  if(skin_geometry&&(!skin_views_.empty()||skin_work_||skin_cache_.usage().entries))clear_skin();
   else if(skin_changed)cancel_skin();
   if(delta.options) {environment(*delta.options);source_.options=*delta.options;}
   if(delta.camera||(camera_navigation_&&!navigating)) {
@@ -464,7 +476,7 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
     auto canonical=edit.value;for(auto *index:ir::texture_indices(canonical)) if(*index>=0) *index=texture_map_.at(size_t(*index));
     canonical_materials_[edit.index]=std::move(canonical);source_.materials[edit.index]=edit.value;
     if(!edit.value.water&&!edit.value.cloud)emission_strengths_=ir::emission_strengths(source_);
-    material(*shader,canonical_materials_[edit.index],bump_distances_.at(edit.index),emission_strengths_[edit.index]);++stats_.material_updates;
+    material(*shader,canonical_materials_[edit.index],bump_distances_.at(edit.index),emission_strengths_[edit.index],ridge_materials_[edit.index]);++stats_.material_updates;
   }
   for(const auto &edit:delta.lights) {
     light_power_[edit.index]=edit.value.power;lights_[edit.index]->set_strength(ir::scene_lights(options_)?vector(edit.value.power):ccl::zero_float3());lights_[edit.index]->tag_update(&scene_);
@@ -498,7 +510,7 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
   if(!delta.meshes.empty()||!delta.instances.empty()) {
     const auto strengths=ir::emission_strengths(source_);
     for(size_t m=0;m<strengths.size();++m) if(strengths[m]!=emission_strengths_[m]) {
-      material(*shaders_[m],canonical_materials_[m],bump_distances_[m],strengths[m]);++stats_.material_updates;
+      material(*shaders_[m],canonical_materials_[m],bump_distances_[m],strengths[m],ridge_materials_[m]);++stats_.material_updates;
     }
     emission_strengths_=strengths;
   }

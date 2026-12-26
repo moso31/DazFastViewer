@@ -1,5 +1,6 @@
 #include "editor/parameter_widgets.h"
 #include "editor/project.h"
+#include "editor/cache_inspector.h"
 #include "runtime/physics_json.h"
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -19,6 +20,7 @@
 #include <QTabWidget>
 #include <QScrollArea>
 #include <QToolButton>
+#include <QTimer>
 #include <QSpinBox>
 #include <QLineEdit>
 #include <QDoubleSpinBox>
@@ -67,7 +69,7 @@ void ProjectSettings::save() const {
     {"abdomen_compression",abdomen_compression},{"parameter_settings",QJsonDocument::fromJson(QByteArray::fromStdString(nlohmann::json(parameter_settings).dump())).object()}}).toJson(QJsonDocument::Indented);
   if(output.write(bytes)!=bytes.size() || !output.commit()) fail(QStringLiteral("项目设置保存失败：")+output.errorString());
 }
-bool edit_project_settings(QWidget *parent,ProjectSettings &settings,ApplicationSettings &application,const QString &application_file,bool persistent,const std::function<void(bool)> &applied) {
+bool edit_project_settings(QWidget *parent,ProjectSettings &settings,ApplicationSettings &application,const QString &application_file,bool persistent,const std::function<void(bool)> &applied,const ViewCacheReader &cache_usage) {
   QDialog dialog(parent);dialog.setObjectName("ProjectSettingsDialog");dialog.setWindowTitle(QStringLiteral("项目设置"));dialog.setWindowFlag(Qt::WindowMaximizeButtonHint);dialog.resize(760,660);
   auto *layout=new QVBoxLayout(&dialog);auto *tabs=new QTabWidget;tabs->setObjectName("ProjectSettingsTabs");layout->addWidget(tabs,1);
   QMap<QString,QToolButton *> headers;
@@ -129,6 +131,18 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
   note(materials,QStringLiteral("关闭可减少材质计算，但毛孔、织物等表面细节会变平。几何置换保持原设置。"));
   auto *transparent=new QSpinBox;transparent->setObjectName("RenderTransparentBounces");transparent->setRange(1,32);transparent->setValue(application.render.transparent_bounces);materials->addRow(QStringLiteral("透明层数上限"),transparent);
   note(materials,QStringLiteral("默认 32。降低后可能加快重叠透明头发的计算，但较深层的发片、睫毛或透明物体可能变暗或不再透光。"));
+  auto *cache_form=new QFormLayout(section(render,"viewCache",QStringLiteral("皮肤与人群视图缓存")));
+  auto *capacity=parameter_widgets::number("ViewCacheMB");
+  capacity->setMinimum(0);capacity->setDecimals(2);capacity->setSingleStep(64);capacity->setSuffix(QStringLiteral(" MB"));capacity->setValue(application.view_cache_mb);
+  cache_form->addRow(QStringLiteral("缓存容量上限"),capacity);
+  auto *usage=new QLabel;usage->setWordWrap(true);usage->setObjectName("ViewCacheUsage");cache_form->addRow(usage);
+  auto show_usage=[=]{
+    const auto info=cache_usage?cache_usage():runtime::CacheSummary{};
+    usage->setText(cache_summary(info,runtime::cache_bytes(capacity->value())));
+  };
+  QObject::connect(capacity,&QDoubleSpinBox::valueChanged,&dialog,show_usage);
+  auto *timer=new QTimer(&dialog);QObject::connect(timer,&QTimer::timeout,&dialog,show_usage);timer->start(500);
+  note(cache_form,QStringLiteral("皮肤和人群共用此上限，0 MB 关闭历史缓存。实际上限不超过物理内存和显存各自的一半。当前场景和渲染工作区另计。"));
   auto *physics_page=page(QStringLiteral("物理"),"ProjectPhysicsPage");
   auto *physics_form=new QFormLayout(section(physics_page,"physics",QStringLiteral("快速物理")));
   auto *paused=new QCheckBox(QStringLiteral("暂停所有已启用的物理"));paused->setObjectName("PhysicsPaused");paused->setChecked(settings.physics.paused);physics_form->addRow(paused);
@@ -152,11 +166,13 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
   box->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));box->button(QDialogButtonBox::Cancel)->setToolTip(QStringLiteral("关闭窗口，丢弃尚未应用的修改；已应用的设置继续生效。"));layout->addWidget(box);
   QObject::connect(box,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
   auto *numeric=parameter_widgets::context(&dialog);numeric->local=settings.parameter_settings;numeric->owner="project";parameter_widgets::decorate(&dialog,"project/");
+  show_usage();
   auto submit=[&](bool save) {
     try {
       auto updated=settings;updated.parameter_settings=numeric->local;updated.content_roots.clear();for(int i=0;i<list->count();++i) updated.content_roots.append(list->item(i)->text());updated.content_roots=ProjectSettings::normalize(updated.content_roots);
       auto preferences=application;preferences.ui_percent=ui_percent->value();preferences.viewport={percent->value(),filter->currentIndex()==0?Reconstruction::bicubic:Reconstruction::bilinear,sharpen->value()/100.f};
       updated.history_limit=history_limit->value();
+      preferences.view_cache_mb=capacity->value();
       updated.abdomen_compression=abdomen->isChecked();
       updated.physics={paused->isChecked(),ground->isChecked(),float(gravity->value()),float(height->value()/100),physics_quality->currentIndex()};bool refresh_ok=false;updated.physics.refresh_hz=refresh->text().trimmed().toDouble(&refresh_ok);if(!refresh_ok)throw std::runtime_error("物理帧刷新率必须是正数");runtime::validate_physics(updated.physics);
       preferences.render={limit->currentData().toInt(),transparent->value(),sss->isChecked(),bump->isChecked()};preferences.settings_tab=tabs->currentIndex();

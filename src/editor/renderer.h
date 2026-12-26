@@ -19,12 +19,14 @@
 #include <thread>
 #include <future>
 #include <condition_variable>
+#include <atomic>
 
 namespace dfv::editor {
 enum class CaptureLayer {scene_thumbnail,ragdoll_pins,crowd_preview};
 struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std::array<float,6> view{};float roll=0;};
 // 采样参数和可重建的视口画质；诊断可覆盖，降噪始终关闭。
 struct SamplingSettings : RenderQuality {
+  double view_cache_mb=runtime::default_view_cache_mb;
   int samples=4096,min_bounces=0,transparent_min_bounces=0;
   float adaptive_threshold=.01f;
   bool blue_noise=true;
@@ -48,6 +50,7 @@ struct RenderStatus {
   uint64_t clay_presentations=0;
   city::Stats city;
   crowd::Report crowds;
+  runtime::CacheUsage crowd_cache;
   bool crowds_pending=false;
   bool skin_pending=false;
   uint64_t crowd_preview_epoch=0;
@@ -151,6 +154,8 @@ class Renderer {
   std::map<std::string,std::shared_ptr<const ir::Mesh>> liquid_frames_;
   void capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera,CaptureLayer layer=CaptureLayer::scene_thumbnail);
   RenderQuality requested_render_quality_;
+  std::atomic<double> requested_cache_mb_{runtime::default_view_cache_mb};
+  std::shared_ptr<runtime::ViewCachePool> view_cache_=std::make_shared<runtime::ViewCachePool>();
   runtime::PhysicsOptions physics_options_;
   std::shared_ptr<const Document> document_;
   Snapshot snapshot_;
@@ -185,6 +190,16 @@ public:
   void resize(int width,int height);
   void quality(ViewportQuality value) {std::lock_guard lock(mutex_);value.percent=std::clamp(value.percent,50,100);value.sharpen=value.sharpen>=0?std::min(value.sharpen,max_viewport_sharpen):0.f;quality_=value;}
   void render_quality(RenderQuality value) {std::lock_guard lock(mutex_);requested_render_quality_=value;}
+  void cache_mb(double value){requested_cache_mb_=value;}
+  runtime::CacheSnapshot cache_snapshot(bool details=true){
+    auto result=view_cache_->snapshot(details);
+    std::lock_guard lock(mutex_);
+    result.summary.device_bytes=status_.gpu_device_bytes;
+    result.summary.mapped_bytes=status_.gpu_host_bytes;
+    result.summary.history_vertices=status_.adapter.micro_history_vertices;
+    result.summary.history_device_estimate=status_.adapter.micro_history_bytes;
+    return result;
+  }
   void physics_options(runtime::PhysicsOptions value) {runtime::validate_physics(value);std::lock_guard lock(mutex_);physics_options_=value;}
   void render_probe(RenderProbe value) {std::lock_guard lock(mutex_);probe_=std::move(value);}
   void pointer(int x,int y,bool click=false,bool toggle=false);

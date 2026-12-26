@@ -91,7 +91,28 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
   std::vector<std::vector<ir::Vec3>> refined(source.meshes.size());
   Concurrency::parallel_for(size_t(0),source.meshes.size(),[&](size_t i) {if(subdivisions[i].active()&&(topology_changed[i]||source.meshes[i].positions!=source_.meshes[size_t(previous_mesh[i])].positions)) refined[i]=subdivisions[i].evaluate(source.meshes[i].positions);});
   const bool origin_changed=set_render_origin(source.camera);
-  bool changed=clear_skin()||!loaded_;
+  // 人群从空网格变为可见（或反过来）会走整场同步。此时仍需解绑旧的
+  // Cycles 对象，但只要所有皮肤输入保持一致，就可以保留 CPU 历史页。
+  auto same_skin_inputs=[&]{
+    if(!loaded_||!skin_cache_.usage().entries||source.instances.size()!=source_.instances.size()||
+       source.meshes.size()!=source_.meshes.size()||source.materials!=source_.materials)return false;
+    for(size_t i=0;i<source.instances.size();++i){
+      const auto &a=source.instances[i],&b=source_.instances[i];
+      if(a.id!=b.id||a.mesh!=b.mesh||a.prototype!=b.prototype||a.graft_enabled!=b.graft_enabled||
+         a.graft_source!=b.graft_source||a.shell_source!=b.shell_source||a.materials!=b.materials||
+         a.visible!=b.visible||a.transform!=b.transform)return false;
+    }
+    for(size_t i=0;i<source.meshes.size();++i){
+      const auto &a=source.meshes[i],&b=source_.meshes[i];
+      if(a.id!=b.id||a.dynamic_palette!=b.dynamic_palette)return false;
+      if(a.dynamic_palette&&!a.graft_target_vertices&&!b.graft_target_vertices)continue;
+      if(topology_changed[i]||a.positions!=b.positions||a.polygon_groups!=b.polygon_groups||
+         a.graft_hidden_polygons!=b.graft_hidden_polygons)return false;
+    }
+    return true;
+  };
+  const bool keep_history=same_skin_inputs();
+  bool changed=clear_skin(!keep_history)||!loaded_;
   std::vector<int> texture_map;
   for(auto texture:source.textures) {
     texture.id.clear();auto found=std::find(textures_.begin(),textures_.end(),texture);
@@ -124,6 +145,14 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
       uv+=std::abs(((t.uv[1].x-t.uv[0].x)*(t.uv[2].y-t.uv[0].y)-(t.uv[1].y-t.uv[0].y)*(t.uv[2].x-t.uv[0].x))*material.uv_scale.x*material.uv_scale.y);
     }}
   };
+  // 换肤后材质名称不可靠，按模型的手脚槽位识别。缺失属性的普通网格振幅为零。
+  std::vector<bool> ridge_slots(source.materials.size());
+  if(render_quality_.bump_and_normal)for(const auto &inst:source.instances){
+    const auto &mesh=source.meshes[inst.mesh];
+    if(!skin::figure(mesh))continue;
+    for(size_t j=0;j<inst.materials.size();++j)
+      if(mesh.material_slots[j]=="Arms"||mesh.material_slots[j]=="Legs")ridge_slots[inst.materials[j]]=true;
+  }
   std::set<Shader *> used_shaders,modified_shaders;
   for(auto value:source.materials) {
     // 保留材质索引和原场景快照；未使用的占位着色器不引用纹理。
@@ -133,14 +162,15 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
     for(size_t j=0;j<canonical_materials_.size();++j) if(!used_shaders.contains(shaders_[j])&&canonical_materials_[j].id==value.id) {previous=int(j);break;}
     Shader *shader=previous>=0?shaders_[size_t(previous)]:nullptr;
     float bump=previous>=0?bump_distances_[size_t(previous)]:0;
-    const bool modified=previous<0||canonical_materials_[size_t(previous)]!=value||emission_strengths_[size_t(previous)]!=emission[canonical.size()];
+    const bool ridge=ridge_slots[canonical.size()];
+    const bool modified=previous<0||ridge_materials_[size_t(previous)]!=ridge||canonical_materials_[size_t(previous)]!=value||emission_strengths_[size_t(previous)]!=emission[canonical.size()];
     if(modified&&value.bump_from_texel_density&&value.bump_texture>=0&&value.bump_strength>0) {
       prepare_bump_areas();const auto [area,uv]=bump_areas[canonical.size()];const auto &path=textures_[size_t(value.bump_texture)].file;
       auto [dimensions,inserted]=image_dimensions.try_emplace(path);if(inserted){const auto p=path.u8string();auto image=OIIO::ImageInput::open(std::string(p.begin(),p.end()));if(image)dimensions->second={image->spec().width,image->spec().height};}
       const auto [width,height]=dimensions->second;if(width>0&&height>0&&area>0&&uv>0)bump=float(2*std::sqrt(area/(uv*double(width)*height)));
     }
     if(!shader) {if(retired_shaders_.empty()) shader=scene_.create_node<Shader>();else {shader=retired_shaders_.back();retired_shaders_.pop_back();}}
-    if(modified) {material(*shader,value,bump,emission[canonical.size()]);modified_shaders.insert(shader);if(loaded_) ++stats_.material_updates;changed=true;}
+    if(modified) {material(*shader,value,bump,emission[canonical.size()],ridge);modified_shaders.insert(shader);if(loaded_) ++stats_.material_updates;changed=true;}
     shaders.push_back(shader);canonical.push_back(std::move(value));bumps.push_back(bump);used_shaders.insert(shader);
   }
   using Key=std::pair<std::string,std::vector<Shader *>>;
@@ -273,10 +303,10 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
   }
   if(!loaded_||environment_!=source.environment||options_!=source.options||origin_changed) {environment_=source.environment;environment(source.options);changed=true;}
   const bool camera_changed=origin_changed||!loaded_||source_.camera.transform!=source.camera.transform||source_.camera.width!=source.camera.width||source_.camera.height!=source.camera.height||source_.camera.fov!=source.camera.fov;
-  texture_map_=std::move(texture_map);shaders_=std::move(shaders);canonical_materials_=std::move(canonical);bump_distances_=std::move(bumps);emission_strengths_=emission;subdivisions_=std::move(subdivisions);meshes_=std::move(meshes);hairs_=std::move(hairs);objects_=std::move(objects);vertex_counts_=std::move(counts);source_=std::move(saved);loaded_=true;
+  texture_map_=std::move(texture_map);shaders_=std::move(shaders);ridge_materials_=std::move(ridge_slots);canonical_materials_=std::move(canonical);bump_distances_=std::move(bumps);emission_strengths_=emission;subdivisions_=std::move(subdivisions);meshes_=std::move(meshes);hairs_=std::move(hairs);objects_=std::move(objects);vertex_counts_=std::move(counts);source_=std::move(saved);loaded_=true;
   grafts_=std::move(grafts);graft_bindings_=std::move(graft_bindings);graft_renders_=std::move(graft_renders);
   stats_.instances=source.instances.size();stats_.materials=source.materials.size();stats_.textures=source.textures.size();++stats_.scene_updates;
   if(camera_changed) {ir::Delta delta;delta.camera=source.camera;apply(delta);changed=true;}
-  else if(skin_enabled()){update_skin();changed|=!skin_views_.empty();}
+  else if(skin_enabled()){update_skin(keep_history);changed|=!skin_views_.empty();}
   return changed;
 }

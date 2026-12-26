@@ -1,11 +1,14 @@
 #include "skin/relief.h"
+#include "skin/vertex_pages.h"
 #include <atomic>
 #include <limits>
 #include <map>
 #include <numeric>
 #include <unordered_map>
+#include <unordered_set>
 #include <cctype>
 #include <numbers>
+#include <queue>
 #include <thread>
 
 namespace dfv::skin {
@@ -45,7 +48,8 @@ Zone region(const ir::Mesh &mesh,uint32_t slot,uint32_t group){
   if(m=="fingernails")return Zone::fingernail;
   if(m=="toenails")return Zone::toenail;
   if(m=="arms"||m=="legs"){
-    if(contains(g,{"hand","carpal"}))return Zone::palm;
+    // G8 的 Thumb1 是第一掌骨上的大鱼际，真正的两节拇指从 Thumb2 开始。
+    if(contains(g,{"hand","carpal"})||g.ends_with("thumb1"))return Zone::palm;
     if(contains(g,{"thumb","index","mid","ring","pinky","finger"}))return Zone::finger;
     if(contains(g,{"toe"}))return Zone::toe;
     if(contains(g,{"foot","metatarsal"}))return Zone::sole;
@@ -65,11 +69,21 @@ void Surface::append(const ir::Mesh &mesh,std::span<const ir::Triangle> triangle
     auto [it,inserted]=zones.try_emplace({t.material_slot,t.polygon_group});
     if(inserted)it->second=region(mesh,t.material_slot,t.polygon_group);
     Face f{t.vertices,t.uv,t.material_slot+offset,it->second,mesh.smooth||it->second!=Zone::none};
+    if(f.zone==Zone::finger){
+      const auto &name=mesh.polygon_groups[t.polygon_group];
+      if(!name.empty()&&name.back()>='1'&&name.back()<='3')f.finger_segment=uint8_t(name.back()-'0');
+    }
     if(!vertices.empty())for(auto &v:f.vertices)v=vertices[v];
     faces.push_back(f);
   }
 }
 
+size_t Detail::bytes()const{
+  size_t n=(positions.capacity()+normals.capacity()+base_normals.capacity())*sizeof(Vec3)+faces.capacity()*sizeof(Face);
+  n+=ridge.capacity()*sizeof(ir::Vec2);
+  if(samples)n+=samples->bytes();
+  return n;
+}
 namespace {
 // 以画面短边覆盖的基型毫米数分档，长焦和放大实例在相同构图下采用同一档。
 constexpr float blend_start=76,blend_end=156,fade_start=285,fade_end=448;
@@ -130,12 +144,93 @@ struct View {
   }
   float fade(Vec3 p)const{
     const float side=std::max(std::abs(p.x)-hx*p.z,std::abs(p.y)-hy*p.z);
-    return (1-smooth(fade_start,fade_end,span(p.z)))*(1-smooth(.02f,.12f+std::max(0.f,p.z)*.05f,side));
+    const auto depth=std::max(0.f,p.z);
+    return (1-smooth(fade_start,fade_end,span(p.z)))*(1-smooth(.02f+.026f*depth,.12f+depth*.05f,side));
   }
 };
 
-// 找甲板的连通岛。即使五趾共用同一个面组，也各有独立的纹心。
-std::vector<Vec3> nails(const Surface &s){
+// 一个细分三角形的顶点最多继承原三角形的三个纹心。只在分界处额外存权重。
+struct ChartMix {
+  std::array<uint32_t,3> ids{};
+  std::array<float,3> weights{};
+  void add(uint32_t id,float w){
+    if(!id||w<=0)return;
+    for(int j=0;j<3;++j)if(!ids[j]||ids[j]==id){ids[j]=id;weights[j]+=w;return;}
+  }
+};
+struct Vertex {
+  Vec3 rest,normal,deformed,view;
+  std::array<float,size_t(Zone::count)> weight{};
+  float compression=0,height=0;
+  uint32_t previous=UINT32_MAX,chart=0;
+};
+struct HandCharts {
+  std::vector<HandChart> fingers;
+  std::array<HandChart,2> palms;
+  struct Landmarks {
+    Vec3 dorsal;
+    std::array<std::vector<Vec3>,3> rings;
+  };
+  void fit(std::span<const Vec3> centres,const std::vector<Landmarks> &marks){
+    fingers.resize(centres.size());
+    for(int side=0;side<2;++side){
+      const float sign=side?-1.f:1.f;
+      Vec3 radial{},ulnar{},direction{};
+      std::array<Vec3,4> roots{};
+      int count=0;
+      for(size_t i=0;i<marks.size();++i){
+        const auto &rings=marks[i].rings;
+        if(centres[i].x*sign<0||rings[1].size()<3||rings[2].size()<3)continue;
+        // 两道指节环决定指轴。用甲面确定绕轴的朝向，尤其是向掌内旋转的拇指。
+        std::array<Vec3,3> joint{};
+        for(int j=0;j<3;++j)if(!rings[j].empty()){
+          for(auto p:rings[j])joint[j]=joint[j]+p;
+          joint[j]=joint[j]*(1.f/rings[j].size());
+        }
+        const auto along=unit(joint[2]-joint[1]);
+        const auto across=unit(cross(along,marks[i].dorsal))*sign;
+        if(length(across)<.99f)continue;
+        auto &chart=fingers[i];
+        chart={centres[i],along,across,cross(along,across)*sign};
+        for(int j=0;j<3;++j)if(rings[j].size()>=3){
+          const auto delta=joint[j]-chart.origin;
+          float radius=0;
+          for(auto p:rings[j])radius=std::max(radius,std::abs(dot(p-joint[j],across)));
+          chart.joints[j]={dot(delta,along),dot(delta,across),radius};
+        }
+        if(!chart.joints[0].radius)continue;
+        if(count<4)roots[count]=joint[0];
+        if(!count||joint[0].y<radial.y)radial=joint[0];
+        if(!count||joint[0].y>ulnar.y)ulnar=joint[0];
+        direction=direction+along;
+        ++count;
+      }
+      // 按基型从拇指到小指的顺序编号，随机布局不依赖甲板岛或三角面的遍历顺序。
+      for(auto &f:fingers)if(f.along!=Vec3{}&&f.origin.x*sign>=0){
+        f.finger=1;
+        for(const auto &other:fingers)
+          if(other.along!=Vec3{}&&other.origin.x*sign>=0&&other.origin.y<f.origin.y)++f.finger;
+      }
+      // 以食指、小指根部之间的跨度标定掌宽。左右手和不同体型各自定位。
+      if(count!=4)continue;
+      const auto along=unit(direction),volar=unit(cross(along,radial-ulnar))*sign;
+      const auto across=cross(volar,along)*sign;
+      const float width=dot(radial-ulnar,across);
+      if(width<1)continue;
+      auto &palm=palms[side];
+      palm.scale=61.f/width;
+      palm.origin=(radial+ulnar)*.5f-along*(34.f/palm.scale);
+      palm.along=along;palm.across=across;palm.volar=volar;
+      for(int j=0;j<4;++j){
+        const auto offset=(roots[j]-palm.origin)*palm.scale;
+        palm.roots[j]={dot(offset,along),dot(offset,across)};
+      }
+      std::sort(palm.roots.begin(),palm.roots.end(),[](auto a,auto b){return a.y<b.y;});
+    }
+  }
+};
+// 沿皮肤的连通边从甲板向指趾根部传播，避免隔空选中相邻的指甲或趾甲。
+std::vector<Vec3> nails(const Surface &s,std::vector<Vertex> &vertices,HandCharts &hands){
   std::unordered_map<uint32_t,uint32_t> parent;
   auto root=[&](uint32_t i){while(parent.at(i)!=i)i=parent.at(i);return i;};
   for(const auto &f:s.faces)if(f.zone==Zone::fingernail||f.zone==Zone::toenail){
@@ -144,15 +239,69 @@ std::vector<Vec3> nails(const Surface &s){
   }
   std::map<uint32_t,std::pair<Vec3,unsigned>> islands;
   for(auto [v,_]:parent){auto &[centre,n]=islands[root(v)];centre=centre+s.rest[v];++n;}
+  if(islands.empty())return {};
   std::vector<Vec3> result;
-  for(auto &[key,data]:islands)result.push_back(data.first*(1000.f/data.second));
+  std::map<uint32_t,uint32_t> ids;
+  for(auto &[key,data]:islands){
+    result.push_back(data.first*(1000.f/data.second));
+    ids[key]=uint32_t(result.size());
+  }
+  struct Node {
+    std::vector<uint32_t> neighbours;
+    float distance=std::numeric_limits<float>::max();
+    unsigned segments=0;
+  };
+  std::unordered_map<uint32_t,Node> graph;
+  for(const auto &f:s.faces)if(f.zone==Zone::finger||f.zone==Zone::toe){
+    for(int j=0;j<3;++j){
+      const auto a=f.vertices[j],b=f.vertices[(j+1)%3];
+      graph[a].neighbours.push_back(b);graph[b].neighbours.push_back(a);
+      if(f.finger_segment)graph[a].segments|=1u<<f.finger_segment;
+    }
+  }
+  using Step=std::pair<float,uint32_t>;
+  std::priority_queue<Step,std::vector<Step>,std::greater<Step>> queue;
+  for(const auto &[v,_]:parent){
+    vertices[v].chart=ids.at(root(v));
+    if(auto it=graph.find(v);it!=graph.end()){it->second.distance=0;queue.emplace(0.f,v);}
+  }
+  while(!queue.empty()){
+    const auto [d,i]=queue.top();queue.pop();
+    const auto &node=graph.at(i);
+    if(d>node.distance)continue;
+    for(auto j:node.neighbours){
+      const float next=d+length(vertices[i].rest-vertices[j].rest);
+      auto &distance=graph.at(j).distance;
+      if(next>=distance)continue;
+      distance=next;vertices[j].chart=vertices[i].chart;queue.emplace(next,j);
+    }
+  }
+  // 个别附件的甲板与皮面不共边。只在基面顶点选择后备纹心，细分点仍继承混合权重。
+  for(const auto &[i,_]:graph)if(!vertices[i].chart){
+    float best=std::numeric_limits<float>::max();
+    for(size_t j=0;j<result.size();++j){
+      const auto offset=vertices[i].rest-result[j];
+      const float d=dot(offset,offset);
+      if(d<best){best=d;vertices[i].chart=uint32_t(j+1);}
+    }
+  }
+  // 每个共边顶点只计一次。指根与掌面的分界环在 Thumb2，其余四指在第 1 节。
+  std::vector<HandCharts::Landmarks> marks(result.size());
+  for(const auto &[i,_]:parent){
+    auto &dorsal=marks[vertices[i].chart-1].dorsal;
+    dorsal=dorsal+vertices[i].normal;
+  }
+  for(const auto &[i,node]:graph)if(node.segments){
+    const auto &v=vertices[i];
+    auto &rings=marks[v.chart-1].rings;
+    for(int j=0;j<3;++j){
+      const bool previous=(node.segments&(1u<<j))||v.weight[size_t(Zone::palm)]>0;
+      if(previous&&(node.segments&(2u<<j)))rings[j].push_back(v.rest);
+    }
+  }
+  hands.fit(result,marks);
   return result;
 }
-struct Vertex {
-  Vec3 rest,normal,deformed,view;
-  std::array<float,size_t(Zone::count)> weight{};
-  float compression=0,height=0;
-};
 struct Root {
   Vec3 rest,position,normal,direction,axis;
   float radius,diameter,length;
@@ -307,14 +456,48 @@ void strand(Detail &out,const Root &root,Vec3 base,const View &view,uint32_t slo
 }
 // 边总是挂到编号较大的端点。每个新增顶点自身就是一条二分边的记录，
 // 大多数顶点只需检查几条相邻边，避免逐边分配、哈希和销毁数百万个节点。
-struct EdgeLink {
-  uint32_t head=0,other=0,next=0;
-};
+using EdgeLink=SampleTable::Edge;
+std::array<Face,2> divide(Face f,int side,uint32_t m){
+  const int end=(side+1)%3;const auto a=f.uv[side],b=f.uv[end];
+  Face g=f;f.vertices[end]=g.vertices[side]=m;
+  f.uv[end]=g.uv[side]={(a.x+b.x)*.5f,(a.y+b.y)*.5f};
+  return {f,g};
+}
+void stitch(Detail &out,const std::vector<EdgeLink> &edges,std::stop_token stop){
+  // 只改写存在悬挂顶点的少数叶片。追加的另一半也会在同一轮被检查。
+  for(size_t i=0;i<out.faces.size();++i){
+    if((i&4095)==0&&stop.stop_requested())return;
+    for(int j=0;j<3;){
+      const auto &f=out.faces[i];
+      if(const auto m=SampleTable::find(edges,f.vertices[j],f.vertices[(j+1)%3])){
+        const auto children=divide(f,j,m);
+        out.faces[i]=children[0];out.faces.push_back(children[1]);j=0;
+      }else ++j;
+    }
+  }
+}
 struct Builder {
   const Surface &s;const View &view;Settings settings;std::stop_token stop;
   std::vector<Vertex> vertices;
   std::vector<Vec3> centres;
+  HandCharts hands;
+  std::vector<ChartMix> blends;
+  uint32_t blend_charts(uint32_t a,uint32_t b){
+    if(a==b||!b)return a;
+    if(!a)return b;
+    ChartMix result;
+    for(auto id:{a,b}){
+      if(id<=centres.size())result.add(id,.5f);
+      else{
+        const auto &mix=blends[id-centres.size()-1];
+        for(int j=0;j<3;++j)result.add(mix.ids[j],mix.weights[j]*.5f);
+      }
+    }
+    blends.push_back(result);
+    return uint32_t(centres.size()+blends.size());
+  }
   std::vector<EdgeLink> edges;
+  std::vector<uint32_t> cuts;
   Follicles follicles;
   Detail out;
   float spacing=1;
@@ -325,11 +508,12 @@ struct Builder {
     for(size_t i=0;i<vertices.size();++i){
       if((i&4095)==0&&stop.stop_requested())return;
       auto &v=vertices[i];v.rest=s.rest[i]*1000;v.view=view.project(s.positions[i]);
+      if(settings.previous)v.previous=uint32_t(i);
     }
     for(const auto &f:s.faces){
       if(stop.stop_requested())return;
       const auto [a,b,c]=f.vertices;
-      if(f.zone!=Zone::none&&view.span(nearest)>blend_start){
+      if(f.zone!=Zone::none){
         const auto x=vertices[a].view,y=vertices[b].view,z=vertices[c].view;
         const auto depth=std::min({x.z,y.z,z.z});
         if(depth<nearest&&!(view.outside(x)&view.outside(y)&view.outside(z)))nearest=depth;
@@ -379,9 +563,24 @@ struct Builder {
     }
   }
   uint32_t find_midpoint(uint32_t a,uint32_t b)const{
-    const auto other=std::min(a,b);
-    for(auto i=edges[std::max(a,b)].head;i;i=edges[i].next)if(edges[i].other==other)return i;
-    return 0;
+    return SampleTable::find(edges,a,b);
+  }
+  // 整手入镜时，只在指腹关节和掌褶附近缩短采样步长。离开褶线逐渐恢复原网格，
+  // 仍受同一视图总预算限制，避免几道相近的短褶被一个三角形跨过。
+  float hand_step(const Vertex &v)const{
+    const bool finger=v.weight[size_t(Zone::finger)]&&v.chart&&v.chart<=hands.fingers.size();
+    if(!finger&&!v.weight[size_t(Zone::palm)])return 1;
+    const auto &h=finger?hands.fingers[v.chart-1]:hands.palms[v.rest.x<0];
+    const float mid=smooth(116,blend_end,view.span(v.view.z));
+    if(!mid||h.along==Vec3{})return 1;
+    const float pad=smooth(.05f,.74f,dot(unit(v.normal),h.volar));
+    if(!pad)return 1;
+    if(!finger)return 1-.48f*mid*pad*(1-smooth(2.f,5.f,palm_fold_distance(h,v.rest)));
+    const float u=dot(v.rest-h.origin,h.along);
+    float nearest=7;
+    for(int j=0;j<3;++j)if(h.joints[j].radius>0)
+      nearest=std::min(nearest,std::abs(u-h.crease_centre(j)));
+    return 1-.54f*mid*pad*(1-smooth(3.4f,6.5f,nearest));
   }
   uint32_t midpoint(uint32_t a,uint32_t b){
     if(const auto index=find_midpoint(a,b))return index;
@@ -389,6 +588,10 @@ struct Builder {
     const auto hi=std::max(a,b);
     edges.push_back({0,std::min(a,b),edges[hi].head});edges[hi].head=index;
     const auto &p=vertices[a],&q=vertices[b];Vertex m;
+    m.chart=blend_charts(p.chart,q.chart);
+    // 基于二分边的拓扑身份定位，避免把两层相距很近的表面当作同一个顶点。
+    if(settings.previous&&p.previous!=UINT32_MAX&&q.previous!=UINT32_MAX)
+      if(auto old=SampleTable::find(settings.previous->edges,p.previous,q.previous))m.previous=old;
     m.rest=(p.rest+q.rest)*.5f;m.view=(p.view+q.view)*.5f;
     m.normal=(p.normal+q.normal)*.5f;m.deformed=(p.deformed+q.deformed)*.5f;
     m.compression=(p.compression+q.compression)*.5f;
@@ -404,12 +607,6 @@ struct Builder {
     vertices.push_back(m);
     out.positions.push_back(point);
     return index;
-  }
-  static std::array<Face,2> divide(Face f,int side,uint32_t m){
-    const int end=(side+1)%3;const auto a=f.uv[side],b=f.uv[end];
-    Face g=f;f.vertices[end]=g.vertices[side]=m;
-    f.uv[end]=g.uv[side]={(a.x+b.x)*.5f,(a.y+b.y)*.5f};
-    return {f,g};
   }
   // 最长边二分。第一遍只看镜头，第二遍把同一条边的所有分点带给另一侧，包括 UV 缝和附件。
   bool split(const Face &f,int depth,float factor=1){
@@ -428,27 +625,19 @@ struct Builder {
         const auto r=dot(d,d);if(r>longest){longest=r;side=j;}
       }
       const float size=std::sqrt(longest);
-      if(view.sees(centre,.75f*size+.04f+.032f*std::max(0.f,centre.z))&&size>view.step(centre)*spacing*factor){
+      float step=view.step(centre)*spacing*factor;
+      if((f.zone==Zone::finger||f.zone==Zone::palm)&&size<=step&&size>.46f*step)
+        step*=std::min({hand_step(vertices[ids[0]]),hand_step(vertices[ids[1]]),hand_step(vertices[ids[2]])});
+      if(view.sees(centre,.75f*size+.04f+.032f*std::max(0.f,centre.z))&&size>step){
         if(vertices.size()-s.positions.size()>=budget)return false;
         const auto m=midpoint(ids[side],ids[(side+1)%3]);
+        if(settings.retain_samples)cuts.push_back((m<<2)|(side+1));
         for(auto child:divide(f,side,m))if(!split(child,depth+1,factor))return false;
         return true;
       }
     }
+    if(settings.retain_samples)cuts.push_back(0);
     out.faces.push_back(f);return true;
-  }
-  void stitch(){
-    // 只改写存在悬挂顶点的少数叶片。追加的另一半也会在同一轮被检查。
-    for(size_t i=0;i<out.faces.size();++i){
-      if((i&4095)==0&&stop.stop_requested())return;
-      for(int j=0;j<3;){
-        const auto &f=out.faces[i];
-        if(const auto m=find_midpoint(f.vertices[j],f.vertices[(j+1)%3])){
-          const auto children=divide(f,j,m);
-          out.faces[i]=children[0];out.faces.push_back(children[1]);j=0;
-        }else ++j;
-      }
-    }
   }
   // 只平滑微观位移，不收缩基面或改变接缝。着色法线在原有平滑法线上
   // 叠加位移带来的方向变化，避免把细分前的三角面法线重新印在高光上。
@@ -489,17 +678,55 @@ struct Builder {
       out.positions[i]=out.positions[i]+normal*v.height;
     }
   }
+  void pack_vertices(SampleTable &table,const std::vector<SampleTable::Height> &heights)const{
+    constexpr auto count=SampleTable::page_size;
+    const auto &old=settings.previous;
+    table.address.resize(out.positions.size(),UINT32_MAX);
+    if(old){
+      std::vector<uint32_t> used(old->pages.size());
+      for(size_t i=0;i<vertices.size();++i){
+        const auto id=vertices[i].previous;
+        if(id==UINT32_MAX)continue;
+        const auto &r=old->at(id);
+        if(r.height!=heights[i]||r.position!=out.positions[i]||r.normal!=out.normals[i])continue;
+        table.address[i]=old->address[id];
+        ++used[table.address[i]/count];
+      }
+      // 太稀疏的旧页重新打包，避免移动数次后只为一个顶点保留整页。
+      for(size_t i=0;i<used.size();++i){
+        if(used[i]<count/2){used[i]=UINT32_MAX;continue;}
+        used[i]=uint32_t(table.pages.size())*count;table.pages.push_back(old->pages[i]);
+      }
+      for(auto &a:table.address)if(a!=UINT32_MAX){
+        const auto base=used[a/count];a=base==UINT32_MAX?UINT32_MAX:base+a%count;
+      }
+    }
+    std::shared_ptr<SampleTable::Page> page;
+    uint32_t next=uint32_t(table.pages.size())*count;
+    for(size_t i=0;i<table.address.size();++i)if(table.address[i]==UINT32_MAX){
+      if((i&4095)==0&&stop.stop_requested())return;
+      if(next%count==0){page=std::make_shared<SampleTable::Page>();table.pages.push_back(page);}
+      (*page)[next%count]={out.positions[i],out.normals[i],i<heights.size()?heights[i]:SampleTable::Height{}};
+      table.address[i]=next++;
+    }
+  }
   Detail build(){
+    auto fits=[&](size_t points,size_t faces,size_t skin,size_t splits){
+      return SampleTable::minimum_bytes(points,faces,skin,splits,settings.need_base_normals)+out.ridge.capacity()*sizeof(ir::Vec2)<=settings.cache_limit;
+    };
+    if(!fits(s.positions.size(),s.faces.size(),s.positions.size(),s.faces.size()))settings.retain_samples=false;
+    if(settings.previous&&(settings.previous->base_vertices!=s.positions.size()||
+                           settings.previous->profile!=settings.profile))settings.previous.reset();
     normals();if(stop.stop_requested()||!std::isfinite(nearest))return {};
     const auto &q=view.quality;
     const float middle=view.middle(nearest);
-    // 纯中景的边缘渐隐带足以容纳毫米级微移。含近景时继续按微米检查。
-    if(middle==1)out.reuse_mm=std::clamp(nearest*.006f,.005f,1.5f);
+    // 按最靠近镜头的表面限制横移。预留的高精度边缘带还要容纳小幅旋转。
+    out.reuse_mm=std::clamp(nearest*.006f,.005f,middle==1?1.5f:.25f);
     budget=size_t(std::lerp(double(q.budget),double(q.mid_budget),double(middle)));
     const auto capacity=s.positions.size()+budget;
     vertices.reserve(capacity);edges.reserve(capacity);out.positions.reserve(capacity);
     out.faces.reserve(s.faces.size()+2*budget);
-    centres=nails(s);
+    centres=nails(s,vertices,hands);
     if(middle<1)for(const auto &f:s.faces){if(stop.stop_requested())return {};pores(f);}
     if(settings.local_origin){
       const auto &c=view.camera.transform.value;
@@ -510,22 +737,51 @@ struct Builder {
     // 超预算时整块降级，避免遍历顺序导致半个视野没有细节。
     for(;;){
       out.positions=s.positions;for(auto &v:out.positions)v=v-out.origin;
-      vertices.resize(s.positions.size());out.faces.clear();edges.assign(s.positions.size(),{});
+      vertices.resize(s.positions.size());out.faces.clear();edges.assign(s.positions.size(),{});blends.clear();
+      cuts.clear();
       bool done=true;
       for(const auto &f:s.faces)if(!split(f,0)){done=false;break;}
       if(stop.stop_requested())return {};
       if(done)break;
       spacing*=1.38f;
     }
-    if(vertices.size()!=s.positions.size())stitch();
+    if(vertices.size()!=s.positions.size())stitch(out,edges,stop);
     if(stop.stop_requested())return {};
-    std::vector<EdgeLink>().swap(edges);
+    std::shared_ptr<SampleTable> table;
+    std::vector<SampleTable::Height> heights;
+    if(settings.retain_samples&&fits(vertices.size(),out.faces.size(),vertices.size(),cuts.size())){
+      table=std::make_shared<SampleTable>();
+      table->profile=settings.profile;
+      table->base_vertices=s.positions.size();
+      table->base_faces=s.faces.size();
+      table->edges=std::move(edges);
+      table->cuts=std::move(cuts);
+      heights.resize(vertices.size());
+    }else std::vector<EdgeLink>().swap(edges);
+    std::atomic_size_t reused=0;
     const auto &profile=settings.profile;
     const float amount=float(profile.strength);
     if(settings.need_base_normals)out.base_normals.resize(vertices.size());
+    const auto ridge_zone=[](const Vertex &v){
+      const auto finger=v.weight[size_t(Zone::finger)],palm=v.weight[size_t(Zone::palm)];
+      if(finger>palm)return Zone::finger;
+      if(palm>0)return Zone::palm;
+      if(v.weight[size_t(Zone::toe)]>0)return Zone::toe;
+      return Zone::none;
+    };
+    const float pixels=float(std::min(view.camera.width,view.camera.height));
+    // 极近景的网格已足够密，远景会超过像素采样极限。两端和其它部位都无需属性缓冲。
+    if(profile.ridge_mid>0&&profile.ridges>0&&amount>0&&
+       std::any_of(vertices.begin(),vertices.end(),[&](const Vertex &v){
+         const Zone zone=ridge_zone(v);
+         if(zone==Zone::none||v.view.z<=0||view.fade(v.view)<=0)return false;
+         const float period=ridge_period(zone,profile);
+         return view.span(v.view.z)<pixels*period/1.65f&&
+                (view.middle(v.view.z)>0||view.step(v.view)*spacing*(1.25f+.36f*float(profile.ridge_warp))>.094f*period);
+       }))out.ridge.resize(vertices.size());
     // Cycles 的 Normal 插口使用世界空间。只转换存在的法线，避免普通网格将缺省零向量归一化。
     const auto inv=settings.need_base_normals?ir::inverse(view.placement).value:ir::Transform{}.value;
-    auto sample_vertex=[&](size_t i){
+    auto sample_vertex=[&](size_t i,size_t &hits){
       auto &v=vertices[i];const float fade=view.fade(v.view);
       if(settings.need_base_normals){
         auto axis=[&](int j){return inv[j]*v.deformed.x+inv[j+4]*v.deformed.y+inv[j+8]*v.deformed.z;};
@@ -533,14 +789,64 @@ struct Builder {
       }
       if(fade<=0||v.view.z<-.2f||v.weight[0]==1)return;
       const float mix=view.middle(v.view.z);
-      const float d=view.step(v.view)*spacing*view.back_scale(v.view,v.deformed);
+      const float d=view.step(v.view)*spacing*view.back_scale(v.view,v.deformed)*hand_step(v);
       const Sample sample{v.rest,unit(v.normal),d,v.compression,centres,profile};
-      float h=0;
-      for(size_t z=1;z<v.weight.size();++z)if(v.weight[z]>0){
-        const float close=mix<1?height_mm(Zone(z),sample):0;
-        const float broad=mix>0?mid_height_mm(Zone(z),sample):0;
-        h+=v.weight[z]*std::lerp(close,broad,mix);
+      auto local_sample=[&](Zone zone,uint32_t id){
+        auto local=sample;
+        if(id)local.nail_centres=sample.nail_centres.subspan(id-1,1);
+        if(zone==Zone::palm){
+          const auto &palm=hands.palms[v.rest.x<0];
+          if(palm.along!=Vec3{})local.hand=&palm;
+        }else if(zone==Zone::finger&&id&&hands.fingers[id-1].along!=Vec3{})local.hand=&hands.fingers[id-1];
+        return local;
+      };
+      const auto *old=v.previous==UINT32_MAX?nullptr:&settings.previous->at(v.previous).height;
+      const bool reuse=old&&old->step==d&&old->mix==mix;
+      // 掌面共享一个相位场。相邻手指的相位彼此独立，双纹心过渡带只保留几何。
+      const auto candidate=ridge_zone(v);
+      const auto pad=out.ridge.empty()||(v.chart>centres.size()&&candidate!=Zone::palm)?Zone::none:candidate;
+      RidgeBump bump{};
+      if(pad!=Zone::none){
+        const float facing=std::abs(dot(unit(view.direction(v.deformed)),unit(v.view)));
+        bump.pixel_mm=view.span(v.view.z)/(pixels*std::max(.001f,facing));bump.middle=mix;
+        if(reuse||mix==1){
+          ridge_bump(pad,local_sample(pad,pad==Zone::palm?0:v.chart),bump);
+        }
       }
+      float h=0;
+      if(reuse){
+        h=old->value;++hits;
+      }else{
+        for(size_t z=1;z<v.weight.size();++z)if(v.weight[z]>0){
+          const auto zone=Zone(z);
+          auto eval=[&](uint32_t id){
+            const auto local=local_sample(zone,id);
+            const float close=mix<1?height_mm(zone,local,zone==pad?&bump:nullptr):0;
+            const float broad=mix>0?mid_height_mm(zone,local):0;
+            return std::lerp(close,broad,mix);
+          };
+          if(zone==Zone::palm)h+=v.weight[z]*eval(0);
+          else if(v.chart<=centres.size())h+=v.weight[z]*eval(v.chart);
+          else{
+            // 分别求值再平滑交叉淡化。插值纹心坐标会拉伸纹脊并改变脊距。
+            const auto &charts=blends[v.chart-centres.size()-1];
+            float total=0,value=0;
+            for(int j=0;j<3&&charts.ids[j];++j){
+              const float amount=smooth(0,1,charts.weights[j]);
+              total+=amount;value+=amount*eval(charts.ids[j]);
+            }
+            h+=v.weight[z]*value/total;
+          }
+        }
+      }
+      // 毛囊集合、视锥边缘和邻域会随取景变化，不能复用最终顶点高度或法线。
+      if(pad!=Zone::none){
+        const float w=v.weight[size_t(pad)];
+        // 避免在指根交界处跨越两个相差几十个周期的相位场。
+        bump.value.y*=w*amount*fade*(pad==Zone::toe?1:smooth(.52f,.78f,w));
+        out.ridge[i]=bump.value;
+      }
+      if(table)heights[i]={d,mix,h};
       if(mix<1)h+=(1-mix)*follicles.pits(v.rest,sample.d,profile);
       v.height=.001f*h*amount*fade;
     };
@@ -548,11 +854,13 @@ struct Builder {
     {
       std::atomic_size_t next=0;
       auto sample_block=[&]{
+        size_t hits=0;
         while(!stop.stop_requested()){
           const size_t begin=next.fetch_add(512,std::memory_order_relaxed);
-          if(begin>=vertices.size())return;
-          for(size_t i=begin;i<std::min(begin+512,vertices.size());++i)sample_vertex(i);
+          if(begin>=vertices.size())break;
+          for(size_t i=begin;i<std::min(begin+512,vertices.size());++i)sample_vertex(i,hits);
         }
+        reused.fetch_add(hits,std::memory_order_relaxed);
       };
       std::vector<std::jthread> pool;
       const unsigned threads=vertices.size()<64000?1:std::clamp(std::thread::hardware_concurrency()/2,1u,6u);
@@ -560,13 +868,31 @@ struct Builder {
       sample_block();
     }
     if(stop.stop_requested())return {};
+    if(!out.ridge.empty()){
+      // 指蹼上的顶点可能继承不同的甲板编号，但在掌侧仍属于同一片纹流。
+      const auto ridge_chart=[&](uint32_t i){
+        return ridge_zone(vertices[i])==Zone::palm?UINT32_MAX:vertices[i].chart;
+      };
+      // 纹心、甲面和视锥边缘存在没有有效相位的顶点。避免跨边对两个无关相位求导。
+      for(const auto &f:out.faces){
+        for(int j=0;j<3;++j){
+          const auto a=f.vertices[j],b=f.vertices[(j+1)%3];
+          if(ridge_chart(a)!=ridge_chart(b)||std::abs(out.ridge[a].x-out.ridge[b].x)>18.85f)
+            out.ridge[a].y=out.ridge[b].y=0;
+        }
+      }
+      if(std::none_of(out.ridge.begin(),out.ridge.end(),[](auto v){return v.y>0;}))
+        std::vector<ir::Vec2>().swap(out.ridge);
+    }
     shade();if(stop.stop_requested())return {};
     const auto skin_faces=out.faces.size();
     for(const auto &r:follicles.roots)if(r.hair){
       if(stop.stop_requested())return {};
       const float d=view.step(view.project(r.position))*spacing;
       const float h=height_mm(Zone::limb,{r.rest,{},d,0,{},profile})+follicles.pits(r.rest,d,profile);
+      const SampleTable::Strand start{r.seed,uint32_t(out.positions.size()),uint32_t(out.faces.size())};
       strand(out,r,r.position-out.origin+r.normal*(.001f*h*amount),view,settings.hair_slot,profile);
+      if(table&&out.positions.size()!=start.vertex)table->strands.push_back(start);
     }
     out.normals.resize(out.positions.size());
     for(size_t i=skin_faces;i<out.faces.size();++i){
@@ -575,6 +901,15 @@ struct Builder {
       for(auto j:f.vertices)out.normals[j]=out.normals[j]+n;
     }
     for(size_t i=vertices.size();i<out.normals.size();++i)out.normals[i]=unit(out.normals[i]);
+    if(table&&fits(out.positions.size(),out.faces.size(),vertices.size(),table->cuts.size())){
+      // 细分时按档位预留的容量可能远超实际视野，只在空间明显浪费时收紧。
+      auto compact=[](auto &v){if(v.capacity()>v.size()+v.size()/4)v.shrink_to_fit();};
+      compact(table->cuts);compact(table->edges);compact(out.base_normals);
+      pack_vertices(*table,heights);
+      if(stop.stop_requested())return {};
+      table->pack_faces(out);
+      out.samples=std::move(table);out.reused=reused.load();
+    }
     return std::move(out);
   }
 };
@@ -590,9 +925,162 @@ Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Ca
   // 仅对求值副本设置数值安全界限，保留文件中和参数面板内的原值。
   for(const auto &field:fields){
     double &v=settings.profile.*field.value;
-    v=field.value==&Profile::seed?std::round(std::fmod(v,1.e8)):std::clamp(v,0.,5.);
+    const bool seed=field.value==&Profile::seed||field.value==&Profile::fold_seed||field.value==&Profile::ridge_seed;
+    v=seed?std::round(std::fmod(v,1.e8)):std::clamp(v,0.,5.);
   }
   const View view(placement,camera,settings.profile.lod);
   return Builder{surface,view,settings,stop}.build();
+}
+
+namespace {
+// 各视图有相同的基面顺序。同步遍历它们的二分树，优先采用当前镜头的切分，
+// 只在视锥外接入历史分支。顶点按共边焊接，不把两个完整角色叠在一起。
+struct PatchCursor {
+  const Detail &detail;
+  const SampleTable &table;
+  Vec3 offset;
+  size_t index=0;
+  void skip_children(){
+    size_t pending=2;
+    while(pending){--pending;if(table.cuts[index++])pending+=2;}
+  }
+};
+struct Composition {
+  const View &view;
+  std::stop_token stop;
+  Detail out;
+  std::vector<EdgeLink> edges;
+  std::vector<float> history_weight;
+  std::vector<uint8_t> assigned;
+  std::array<std::vector<PatchCursor*>,40> stack;
+  bool base_normals;
+  float weight(Vec3 local)const{
+    const auto p=view.project(local+out.origin);
+    if(p.z<=0)return 1;
+    const float side=std::max(std::abs(p.x)-view.hx*p.z,std::abs(p.y)-view.hy*p.z);
+    // 在当前网格开始淡出前完成过渡，视口内的着色和几何保持不变。
+    return smooth(.002f+.003f*p.z,.018f+.024f*p.z,side);
+  }
+  // 同一纹心的相位由基型决定，与视角无关。只混合振幅，零振幅不带入无效相位。
+  static ir::Vec2 blend_ridge(ir::Vec2 current,const Detail &old,uint32_t v,float w){
+    const auto other=old.ridge.empty()?ir::Vec2{}:old.ridge[v];
+    return {current.y>0||other.y==0?current.x:other.x,std::lerp(current.y,other.y,w)};
+  }
+  void inherit(uint32_t id,const PatchCursor &layer,uint32_t v){
+    const float w=history_weight[id];
+    if(!w||assigned[id])return;
+    const auto &old=layer.table.at(v);
+    if(!old.height.step)return;
+    out.positions[id]=out.positions[id]*(1-w)+(old.position+layer.offset)*w;
+    out.normals[id]=unit(out.normals[id]*(1-w)+old.normal*w);
+    if(!out.ridge.empty())out.ridge[id]=blend_ridge(out.ridge[id],layer.detail,v,w);
+    assigned[id]=1;
+  }
+  uint32_t extend(uint32_t a,uint32_t b,const PatchCursor &layer,uint32_t v){
+    if(auto id=SampleTable::find(edges,a,b))return id;
+    const auto id=uint32_t(edges.size()),hi=std::max(a,b);
+    edges.push_back({0,std::min(a,b),edges[hi].head});edges[hi].head=id;
+    const auto &old=layer.table.at(v);
+    const auto pos=old.position+layer.offset;
+    const auto w=weight(pos);
+    out.positions.push_back((out.positions[a]+out.positions[b])*(.5f*(1-w))+pos*w);
+    out.normals.push_back(unit((out.normals[a]+out.normals[b])*(.5f*(1-w))+old.normal*w));
+    if(base_normals)out.base_normals.push_back(layer.detail.base_normals[v]);
+    if(!out.ridge.empty()){
+      const auto x=out.ridge[a],y=out.ridge[b];
+      out.ridge.push_back(blend_ridge({.5f*(x.x+y.x),.5f*(x.y+y.y)},layer.detail,v,w));
+    }
+    history_weight.push_back(w);assigned.push_back(old.height.step!=0);
+    return id;
+  }
+  void visit(const Face &f,size_t depth){
+    if(stop.stop_requested())return;
+    auto &children=stack[depth+1];children.clear();
+    unsigned side=3;uint32_t m=0;
+    for(auto *layer:stack[depth]){
+      const auto code=layer->table.cuts[layer->index++];
+      if(!code)continue;
+      const auto edge=(code&3u)-1;
+      if(side==3){
+        const auto [a,b,c]=f.vertices;
+        if(layer!=stack[0][0]&&!history_weight[a]&&!history_weight[b]&&!history_weight[c]){
+          layer->skip_children();continue;
+        }
+        side=edge;
+        m=layer==stack[0][0]?code>>2:extend(f.vertices[side],f.vertices[(side+1)%3],*layer,code>>2);
+      }
+      // 等长边在旋转后可能选中不同的对角线。保留优先级较高的一棵，防止交叉。
+      if(side!=edge){layer->skip_children();continue;}
+      if(layer!=stack[0][0])inherit(m,*layer,code>>2);
+      children.push_back(layer);
+    }
+    if(!m){out.faces.push_back(f);return;}
+    for(const auto &child:divide(f,side,m))visit(child,depth+1);
+  }
+  void hairs(){
+    std::unordered_set<uint32_t> seen;
+    for(auto *layer:stack[0]){
+      const auto &t=layer->table;
+      for(size_t i=0;i<t.strands.size();++i){
+        if(stop.stop_requested())return;
+        const auto &s=t.strands[i];
+        if(!seen.insert(s.seed).second)continue;
+        const bool more=i+1<t.strands.size();
+        const size_t end=more?t.strands[i+1].vertex:t.address.size();
+        const size_t last=more?t.strands[i+1].face:t.triangles.size();
+        const auto start=uint32_t(out.positions.size());
+        for(size_t j=s.vertex;j<end;++j){
+          const auto &v=t.at(j);out.positions.push_back(v.position+layer->offset);out.normals.push_back(v.normal);
+        }
+        for(size_t j=s.face;j<last;++j){
+          const auto &tri=t.triangles[j];
+          auto ids=tri.vertices;for(auto &id:ids)id=start+(id-s.vertex);
+          out.faces.push_back({ids,{},tri.flags&~SampleTable::smooth_bit,Zone::none,bool(tri.flags&SampleTable::smooth_bit)});
+        }
+        ++out.hairs;
+      }
+    }
+  }
+};
+}
+Detail compose(std::span<const Face> base,const ir::Transform &placement,const ir::Camera &camera,
+               const Detail &current,std::span<const Detail *const> history,std::stop_token stop){
+  if(!current.samples||history.empty()||stop.stop_requested())return {};
+  const auto &t=*current.samples;
+  if(t.base_faces!=base.size())return {};
+  const View view(placement,camera,t.profile.lod);
+  Composition c{view,stop};
+  c.base_normals=!current.base_normals.empty();
+  std::vector<PatchCursor> layers{{current,t,{}}};
+  size_t capacity=t.address.size(),faces=t.triangles.size();
+  for(auto *d:history)if(d&&d->samples&&d->samples!=current.samples){
+    const auto &old=*d->samples;
+    if(old.base_vertices!=t.base_vertices||old.profile!=t.profile||
+       old.base_faces!=base.size()||d->base_normals.empty()!=current.base_normals.empty())continue;
+    layers.push_back({*d,old,d->origin-current.origin});
+    capacity+=old.address.size()-old.base_vertices;
+    faces+=old.triangles.size()-base.size();
+  }
+  if(layers.size()<2)return {};
+  for(auto &l:layers)c.stack[0].push_back(&l);
+  auto &out=c.out;out.origin=current.origin;out.reuse_mm=current.reuse_mm;
+  c.edges.reserve(capacity);c.edges=t.edges;
+  c.history_weight.reserve(capacity);c.assigned.reserve(capacity);
+  out.positions.reserve(capacity);out.normals.reserve(capacity);out.faces.reserve(faces);
+  if(c.base_normals){out.base_normals.reserve(capacity);out.base_normals=current.base_normals;}
+  if(std::any_of(layers.begin(),layers.end(),[](const auto &l){return !l.detail.ridge.empty();})){
+    out.ridge.reserve(capacity);out.ridge=current.ridge;out.ridge.resize(t.edges.size());
+  }
+  for(uint32_t i=0;i<t.edges.size();++i){
+    if((i&4095)==0&&stop.stop_requested())return {};
+    const auto &v=t.at(i);out.positions.push_back(v.position);out.normals.push_back(v.normal);
+    c.history_weight.push_back(c.weight(v.position));c.assigned.push_back(0);
+    if(i<t.base_vertices)for(size_t j=1;j<layers.size();++j)c.inherit(i,layers[j],i);
+  }
+  for(const auto &f:base){if(stop.stop_requested())return {};c.visit(f,0);}
+  stitch(out,c.edges,stop);
+  c.hairs();
+  if(stop.stop_requested())return {};
+  return std::move(out);
 }
 }

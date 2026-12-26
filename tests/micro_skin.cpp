@@ -1,8 +1,10 @@
 #include "skin/relief.h"
+#include "skin/vertex_pages.h"
 #include "runtime/graft_surface.h"
+#include "runtime/view_cache.h"
 #include "runtime/picking.h"
 #include "bench/graft_fixture.h"
-#include "bench/camera.h"
+#include "bench/fixtures.h"
 #include "editor/scene_extension.h"
 #include <iostream>
 #include <fstream>
@@ -20,6 +22,169 @@ ir::Camera camera(float distance){
 Surface plane(Zone z){
   Surface s;s.rest=s.positions={{-.008f,-.008f,0},{-.008f,.008f,0},{.008f,.008f,0},{.008f,-.008f,0}};
   s.faces={{{0,1,2},{},0,z,true},{{2,3,0},{},1,z,true}};return s;
+}
+void hand_folds(){
+  Profile p;p.ridges=p.secondary=p.coarse=p.fine=p.grain=p.pore_depth=0;
+  p.folds=3;
+  HandChart chart{{600,-40,1000},{.8f,.6f,0},{.6f,-.8f,0},{0,0,-1}};
+  chart.joints={{{-67,0,10},{-39,0,9},{-17,0,8}}};
+  auto sample=[&](float u,float v,const Profile &profile){
+    return Sample{chart.origin+chart.along*u+chart.across*v,chart.volar,.48f,0,{},profile,&chart};
+  };
+  // 中景横截面上分别数指节两侧的谷。随机数应按手、手指和关节分配，不能随采样点重抽。
+  auto valleys=[&](float v){
+    int count=0;bool inside=false;
+    for(int k=-160;k<=160;++k){
+      const auto s=sample(-40+.05f*k,v,p);
+      const float h=mid_height_mm(Zone::finger,s);
+      require(h==height_mm(Zone::finger,s)&&std::isfinite(h)&&h>-.55f,"指节褶在远近档之间移动或出现平底截断");
+      if(h<-.083f&&!inside){++count;inside=true;}
+      if(h>-.042f)inside=false;
+    }
+    return count;
+  };
+  bool left=false,right=false,multiple=false;
+  std::unordered_set<int> counts;
+  for(int seed:{0,1,41,42,28019}){
+    p.fold_seed=seed;
+    for(chart.finger=1;chart.finger<=5;++chart.finger){
+      const auto a=valleys(-3.7f),b=valleys(3.7f);
+      counts.insert(valleys(0));
+      left|=a>b;right|=a<b;multiple|=a>=3||b>=3;
+    }
+  }
+  require(left&&right&&multiple&&counts.size()>=2,"中景副褶数量固定或只能出现在指节一侧");
+  auto other=p;other.fold_seed+=1;
+  auto global=p;global.seed=37;
+  for(auto zone:{Zone::palm,Zone::finger}){
+    float changed=0,whole=0,hand=0;
+    for(int k=0;k<320;++k){
+      const float u=(zone==Zone::palm?-12.f:-48.f)+.1f*k;
+      auto h=[&](const Profile &profile){return mid_height_mm(zone,sample(u,0,profile));};
+      const float original=h(p);
+      changed+=std::abs(original-h(other));whole+=std::abs(original-h(global));
+      chart.origin.x*=-1;hand+=std::abs(original-h(p));chart.origin.x*=-1;
+      require(original==h(p),"恢复同一手部种子后褶线不稳定");
+    }
+    require(changed>1&&whole>1&&hand>1,"手部种子、全局种子或左右手未独立生成布局");
+  }
+  for(auto zone:{Zone::toe,Zone::sole,Zone::limb,Zone::fingernail}){
+    const Sample s{{225,-51,0},{0,0,-1},.01f,0,{},p};
+    const Sample t{s.p,s.normal,s.d,0,{},other};
+    require(height_mm(zone,s)==height_mm(zone,t)&&mid_height_mm(zone,s)==mid_height_mm(zone,t),
+            "手部褶皱种子改变了手外皮纹或甲面");
+  }
+}
+void finger_axis(){
+  // 基型中斜放的试片，变形后水平摆放。甲面与皮面分离，关节位置仅由面组共边确定。
+  ir::Mesh mesh;mesh.material_slots={"Arms","Fingernails"};
+  mesh.polygon_groups={"lHand","lIndex1","lIndex2","lIndex3","lThumb1","rThumb2"};
+  require(region(mesh,0,4)==Zone::palm&&region(mesh,0,5)==Zone::finger,"拇指掌骨被当成第三节手指");
+  Surface s;
+  for(float u:{-8.f,0.f,8.f,16.f,24.f,32.f,40.f,46.f,54.f,62.f})
+    for(float v:{-8.f,0.f,8.f})s.positions.push_back({(u-30)*.001f,v*.001f,0});
+  for(unsigned i=0;i<9;++i)for(unsigned j=0;j<2;++j){
+    const auto k=i*3+j,group=i==0?0u:i<4?1u:i<7?2u:3u;
+    mesh.triangles.push_back({{k,k+1,k+3},{},0,group});
+    mesh.triangles.push_back({{k+3,k+1,k+4},{},0,group});
+  }
+  s.positions.insert(s.positions.end(),{{.025f,-.004f,.01f},{.031f,0,.01f},{.025f,.004f,.01f}});
+  mesh.triangles.push_back({{30,31,32},{},1,3});
+  for(auto v:s.positions)s.rest.push_back({.59f+.6f*v.x-.8f*v.y,-.04f+.8f*v.x+.6f*v.y,1+v.z});
+  s.append(mesh,mesh.triangles);
+  Settings settings;auto &p=settings.profile;p.folds=3;p.coarse=p.fine=p.grain=p.secondary=p.ridges=p.pore_depth=0;
+  auto c=camera(.12f);c.width=c.height=900;
+  const auto d=refine(s,{},c,settings);
+  for(float centre:{5.8f,22.5f,43.1f})for(float across:{-3.f,0.f,3.f}){
+    float deepest=0;
+    for(const auto &v:d.positions)if(std::abs(v.x*1000+30-centre)<1.65f&&std::abs(v.y*1000-across)<.26f)
+      deepest=std::max(deepest,v.z*1000);
+    require(deepest>.11f,"指节褶没有沿各节面组横向分布");
+  }
+}
+void hand_ridges(){
+  HandChart h{{600,0,1000},{0,1,0},{-1,0,0},{0,0,-1}};
+  h.joints={{{-67,0,10},{-39,0,9},{-17,0,8}}};
+  Profile p;p.folds=p.secondary=p.ridge_warp=p.ridge_breaks=0;
+  auto sample=[&](float u,float v){
+    return Sample{h.origin+h.along*u+h.across*v,h.volar,.32f,0,{},p,&h};
+  };
+  auto ridge=[&](float u,float v,Zone zone=Zone::palm){
+    RidgeBump b{.07f,1};ridge_bump(zone,sample(u,v),b);return b.value;
+  };
+  for(int seed:{0,1,42,28019}){
+    p.ridge_seed=seed;
+    for(h.finger=1;h.finger<=5;++h.finger){
+      const float tip=ridge(-4,1,Zone::finger).y,base=ridge(-64,1,Zone::finger).y;
+      require(tip>1.5f*base&&base>0,"指腹纹脊未向指根平滑减弱");
+    }
+    const float centre=ridge(-20,0).y;
+    require(centre>0&&ridge(-20,-37).y>centre&&ridge(-20,36).y>centre,"掌心或掌缘缺少分区权重");
+    // 三叉上方的纹脊横过指垫，下方分成两个方向。检查相位的纵横变化，避免退化成平行线。
+    for(auto root:h.roots){
+      auto phase=[&](float x,float y){return ridge(root.x-9+x,root.y+y).x;};
+      require(phase(6,0)-phase(4,0)>12&&phase(-5,0)-phase(-5,-4)>12&&phase(-5,0)-phase(-5,4)>12,
+              "指根下方未形成三叉纹流");
+    }
+    float along=0,across=0;
+    for(int i=-740;i<=740;++i){
+      const float v=.05f*i;
+      const auto t=ridge(-20,v);
+      across+=std::abs(t.x-ridge(-20,v+.05f).x);
+      along+=std::abs(t.x-ridge(-19.95f,v).x);
+      require(std::abs(ridge(27,v).x-ridge(27,v+.05f).x)<2.5f,"相邻掌垫之间的纹脊相位跳变");
+    }
+    require(across>2*along,"近腕侧的掌纹未转为纵向");
+  }
+  p.folds=2;p.fold_warp=0;
+  require(ridge(4,0).y==0,"中景纹脊覆盖了掌面主褶");
+  for(auto zone:{Zone::palm,Zone::finger,Zone::toe,Zone::sole}){
+    const float u=zone==Zone::finger?-7.f:-18.f;
+    auto before=ridge(u,3,zone);
+    const float large=mid_height_mm(zone,sample(u,3));
+    ++p.ridge_seed;
+    auto after=ridge(u,3,zone);
+    const bool hand=zone==Zone::palm||zone==Zone::finger;
+    require((before.x!=after.x)==hand&&(before.y!=after.y)==hand&&large==mid_height_mm(zone,sample(u,3)),
+            "手部纹脊种子没有独立改变手部细纹");
+    --p.ridge_seed;
+    require(ridge(u,3,zone)==before,"恢复纹脊种子后布局改变");
+  }
+}
+void mid_ridges(){
+  for(auto zone:{Zone::finger,Zone::palm,Zone::toe}){
+    auto s=plane(zone);
+    for(auto &v:s.rest)v=v+(zone==Zone::toe?P{.225f,0,0}:P{.5422f,-.0237f,1.05f});
+    auto c=camera(0);c.width=c.height=900;
+    auto frame=[&](float fraction){c.transform.value[11]=-.016f/(2*std::tan(.5f*c.fov)*fraction);};
+    Settings settings;settings.retain_samples=true;
+    for(float share:{.10f,.20f}){
+      frame(share);
+      const auto mid=refine(s,{},c,settings);
+      require(mid.samples&&mid.ridge.size()==mid.positions.size(),"中景缺失手掌或指趾相位");
+      double sum=0;
+      for(auto r:mid.ridge){
+        require(std::isfinite(r.x)&&r.y>=0&&r.y<.0001f,"中景指纹振幅异常");
+        sum+=r.y;
+      }
+      require(sum>mid.positions.size()*2.e-6,"中景指纹被过度滤除");
+      auto disabled=settings;disabled.profile.ridge_mid=0;
+      const auto off=refine(s,{},c,disabled);
+      require(off.ridge.empty()&&off.positions==mid.positions&&off.normals==mid.normals&&
+              off.faces.size()==mid.faces.size(),"开关中景指纹不应改变几何");
+      require(mid.bytes()>=off.bytes()+mid.ridge.size()*sizeof(ir::Vec2),"缓存遗漏中景指纹占用");
+      auto reuse=settings;reuse.previous=mid.samples;
+      const auto next=refine(s,{},c,reuse);
+      require(next.reused&&next.ridge==mid.ridge,"复用高度时丢失中景指纹");
+      const Detail *past[]={&mid};
+      const auto display=compose(s.faces,{},c,next,past);
+      require(display.ridge==mid.ridge,"合并历史页后中景指纹发生变化");
+    }
+    frame(.1f);c.width=c.height=320;
+    require(refine(s,{},c,settings).ridge.empty(),"像素不足时没有滤除纹脊");
+    frame(.95f);c.width=c.height=900;
+    require(refine(s,{},c,settings).ridge.empty(),"近景几何与中景凹凸重复");
+  }
 }
 void profile(){
   using Z=Zone;
@@ -206,6 +371,72 @@ void hand_distance(){
   far.fov=2*std::atan(std::tan(c.fov*.5f)/3);
   require(refine(hand,{},far,{}).faces.size()==arm.faces.size(),"长焦相同构图未保留中景细节");
 }
+void partial_view(){
+  auto s=plane(Zone::finger);
+  s.faces[1].uv.fill({1,1});
+  auto c=camera(.006f);c.width=c.height=240;
+  Settings settings;settings.retain_samples=true;
+  const auto first=refine(s,{},c,settings);
+  require(first.samples&&first.bytes()>0&&!first.reused,"第一次求值未建立采样表");
+  c.transform.value[3]=.00085f;
+  settings.previous=first.samples;
+  const auto second=refine(s,{},c,settings);
+  const auto fresh=refine(s,{},c,{});
+  auto tiny=settings;tiny.cache_limit=1024;
+  const auto uncached=refine(s,{},c,tiny);
+  require(!uncached.samples&&uncached.positions==fresh.positions&&uncached.normals==fresh.normals,
+          "容量不足仍然打包历史页，或当前视野的细节被降低");
+  require(second.reused>second.positions.size()/3&&second.positions==fresh.positions&&second.normals==fresh.normals,
+          "平移时未复用重叠区，或复用后几何与全量求值不同");
+  const auto &table=*second.samples;
+  std::unordered_set<const SampleTable::Page*> originals;
+  for(const auto &page:first.samples->pages)originals.insert(page.get());
+  size_t shared=0;
+  for(const auto &page:table.pages)shared+=originals.count(page.get());
+  require(shared>0&&table.address.size()==fresh.positions.size(),"未共享未改变的顶点页");
+  for(size_t i=0;i<table.address.size();++i)
+    require(table.at(i).position==fresh.positions[i]&&table.at(i).normal==fresh.normals[i],"复用页内的坐标或法线改变");
+  size_t seam=0;
+  require(table.triangles.size()==fresh.faces.size()&&!table.seams.empty(),"打包丢失接缝或三角形");
+  for(size_t i=0;i<fresh.faces.size();++i){
+    const auto &f=fresh.faces[i];const auto &tri=table.triangles[i];
+    require(tri.vertices==f.vertices&&(tri.flags&~SampleTable::smooth_bit)==f.slot,"打包改变了材质或索引");
+    for(size_t j=0;j<3;++j){
+      const auto uv=seam<table.seams.size()&&table.seams[seam].corner==3*i+j?table.seams[seam++].uv:table.uv[f.vertices[j]];
+      require(uv==f.uv[j],"接缝 UV 改变");
+    }
+  }
+  std::cout<<"shared pages "<<shared<<"/"<<table.pages.size()<<", reused "<<second.reused<<"/"<<table.address.size()<<"\n";
+  settings.profile.ridges=0;
+  require(!refine(s,{},c,settings).reused,"修改纹脊参数后仍复用旧高度");
+  settings.profile=defaults;
+  c.transform.value[11]=-.004f;
+  const auto close=refine(s,{},c,settings);
+  const auto detailed=refine(s,{},c,{});
+  require(!close.reused&&close.positions==detailed.positions&&close.normals==detailed.normals,
+          "推近镜头后错误使用了低精度样本");
+}
+void adjacent_nails(){
+  for(auto zone:{Zone::finger,Zone::toe}){
+    const auto nail=zone==Zone::finger?Zone::fingernail:Zone::toenail;
+    const auto origin=zone==Zone::finger?P{.545f,-.024f,1.05f}:P{.225f,0,0};
+    auto s=plane(zone);
+    s.positions.insert(s.positions.end(),{{-.010f,-.008f,0},{-.010f,.008f,0}});
+    s.rest=s.positions;
+    for(auto &v:s.rest)v=v+origin;
+    s.faces.push_back({{4,5,1},{},0,nail,true});
+    const auto c=camera(.005f);
+    const auto a=refine(s,{},c,{});
+    // 另一根指趾的甲板在静止空间中更近，但不与这块指腹连通。
+    s.positions.insert(s.positions.end(),{{.040f,-.002f,0},{.040f,.002f,0},{.043f,0,0}});
+    for(size_t i=6;i<9;++i)s.rest.push_back(s.positions[i]+origin-P{.034f,0,0});
+    s.faces.push_back({{6,7,8},{},0,nail,true});
+    const auto b=refine(s,{},c,{});
+    require(a.positions.size()>6&&a.positions.size()+3==b.positions.size(),"相邻指趾测试未覆盖预期细分区域");
+    for(size_t i=6;i<a.positions.size();++i)
+      require(a.positions[i]==b.positions[i+3],"纹心跨过指趾间的空隙，造成指腹纹路断层");
+  }
+}
 void closeup(){
   // 特写时用 20 纳米的采样步长跨越随机晶格的内部边界，防止次近种子切换形成高度断层。
   float jump=0;
@@ -259,8 +490,58 @@ int64_t topology(const std::vector<Face> &faces){
   }
   return int64_t(points.size()+faces.size())-int64_t(edges.size());
 }
+// 在向上返回途中检查上次挂载的实际网格。此时还没有停稳，不能依赖再次生成。
+void pan_check(const Surface &s,const ir::Transform &xf,Profile profile,CameraState start,bool translate=false){
+  const auto a=render_camera(start,841,888);
+  auto down=start;
+  if(translate)down.move(0,1,0,.045f);else down.look(0,85);
+  const auto b=render_camera(down,a.width,a.height);
+  auto visible=[](const ir::Camera &c,P point,float margin){
+    const auto v=ir::inverse(c.transform).point(point);
+    const float f=std::tan(.5f*c.fov)/std::min(c.width,c.height);
+    return v.z>0&&std::abs(v.x)<v.z*f*c.width*margin&&std::abs(v.y)<v.z*f*c.height*margin;
+  };
+  auto count=[&](const Detail &d,const ir::Camera &inside,const ir::Camera &outside){
+    size_t n=0;
+    for(const auto &f:d.faces)if(f.zone!=Zone::none){
+      const auto p=xf.point(d.positions[f.vertices[0]]+d.origin);
+      if(visible(inside,p,.93f)&&!visible(outside,p,1.25f))++n;
+    }
+    return n;
+  };
+  Settings cfg{profile,99,true,true,true};cfg.cache_limit=runtime::default_view_cache_bytes;
+  auto first=refine(s,xf,a,cfg);
+  cfg.previous=first.samples;
+  auto second=refine(s,xf,b,cfg);
+  const auto top=count(first,a,b),bottom=count(second,b,a);
+  std::cout<<"pan: original="<<top<<" new="<<bottom<<" top_during_return="<<count(second,a,b)
+           <<" reused="<<second.reused<<" bytes="<<first.bytes()<<","<<second.bytes()<<std::endl;
+  require(first.samples&&second.samples&&first.bytes()+second.bytes()<=cfg.cache_limit,"两次取景超出测试缓存");
+  const Detail *past[]={&first};
+  const auto display=compose(s.faces,xf,b,second,past);
+  const auto kept=count(display,a,b),fresh=count(display,b,a);
+  std::cout<<"navigation: kept="<<kept<<" new="<<fresh<<" geometry="<<display.positions.size()<<" faces="<<display.faces.size()<<std::endl;
+  require(top>100&&bottom>100&&kept>=top*.9&&fresh>=bottom*.99,"回看途中丢失上一个视野或降低当前精度");
+  require(topology(display.faces)==topology(second.faces)+int64_t(display.hairs)-int64_t(second.hairs),"历史区域拼接破坏了拓扑");
+  if(translate){
+    // 连续跨过三个取景区域后，第一块区域仍应能从非最近的 LRU 条目拼回。
+    down.move(0,1,0,.045f);const auto c=render_camera(down,a.width,a.height);
+    cfg.previous=second.samples;
+    const auto third=refine(s,xf,c,cfg);
+    const Detail *older[]={&second,&first};
+    const auto joined=compose(s.faces,xf,c,third,older);
+    require(count(joined,a,b)>=top*.9&&topology(joined.faces)==topology(s.faces),"连续平移后第一块历史细节消失或撕裂");
+    require(joined.normals.size()==joined.positions.size()&&joined.base_normals.size()==joined.positions.size(),"拼接后法线数量错误");
+    for(auto &face:joined.faces){
+      const auto [u,v,w]=face.vertices;
+      require(cross(joined.positions[v]-joined.positions[u],joined.positions[w]-joined.positions[u]).z<0,
+              "拼接后出现翻转或退化面");
+      for(auto uv:face.uv)require(uv.x==float(face.slot),"接缝两侧材质 UV 被混合");
+    }
+  }
+}
 // 可选真实 DUFEX 验证只读取数据，不保存场景或渲染角色。
-void inspect(const char *file,const char *project){
+void inspect(const char *file,const char *project,bool pan){
   nlohmann::json config;std::ifstream(project)>>config;
   std::vector<std::filesystem::path> paths;for(auto &r:config.at("content_roots"))paths.push_back(std::filesystem::u8path(r.get<std::string>()));
   auto loaded=editor::load_scene_extension(std::filesystem::u8path(file),paths,1);
@@ -273,6 +554,32 @@ void inspect(const char *file,const char *project){
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   poses.evaluate(snapshot.values,snapshot.poses);
+  if(pan){
+    require(snapshot.view.has_value(),"文件没有保存机位");
+    const auto &v=*snapshot.view;
+    CameraState start;start.target={v[0],v[1],v[2]};start.distance=v[3];start.yaw=v[4];start.pitch=v[5];start.roll=snapshot.view_roll;
+    for(size_t i=0;i<doc.catalog.targets.size();++i){
+      const auto &p=snapshot.values[i].micro_skin;
+      if(!p.enabled)continue;
+      const auto id=doc.catalog.targets[i].instance;
+      const auto &actor=scene.instances[id];Surface s;
+      for(auto members:runtime::graft_groups(scene))if(members[0]==id){
+        runtime::GraftSurface g(scene,members,false);std::vector<std::span<const P>> rest;
+        for(size_t j=0;j<members.size();++j){
+          const auto mesh=scene.instances[members[j]].mesh;rest.emplace_back(doc.loaded.scene.meshes[mesh].positions);
+          if(scene.instances[members[j]].visible)s.append(scene.meshes[mesh],g.triangles(j),g.vertices(j));
+        }
+        s.rest=g.interpolate(rest);s.positions=g.positions();
+      }
+      if(s.faces.empty()){
+        const auto &m=scene.meshes[actor.mesh];runtime::Subdivision subd(m);
+        s.rest=subd.evaluate(doc.loaded.scene.meshes[actor.mesh].positions);s.positions=subd.evaluate(m.positions);
+        s.append(m,subd.active()?subd.triangles():m.triangles);
+      }
+      pan_check(s,actor.transform,p,start);return;
+    }
+    throw std::runtime_error("没有启用微观皮肤的角色");
+  }
   std::map<int,size_t> zones;size_t bodies=0,groups=0;
   for(auto &m:scene.meshes){
     if(figure(m))++bodies;else if(!m.graft_target_vertices)continue;
@@ -334,7 +641,12 @@ void inspect(const char *file,const char *project){
 }
 }
 int main(int argc,char **argv)try{
-  profile();tessellation();hand_distance();closeup();weld();
-  if(argc==3)inspect(argv[1],argv[2]);
+  if(argc==4&&std::string_view(argv[3])=="--saved-pan"){inspect(argv[1],argv[2],true);return 0;}
+  profile();tessellation();mid_ridges();hand_ridges();hand_folds();finger_axis();hand_distance();partial_view();adjacent_nails();closeup();weld();
+  CameraState start;start.target={};start.yaw=0;start.pitch=-std::numbers::pi_v<float>*.5f;start.distance=.006f;
+  auto tile=plane(Zone::palm);tile.faces[1].uv.fill({1,1});
+  auto p=defaults;p.lod=0;
+  pan_check(tile,{},p,start);pan_check(tile,{},p,start,true);
+  if(argc==3)inspect(argv[1],argv[2],false);
   std::cout<<"micro skin passed\n";return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}

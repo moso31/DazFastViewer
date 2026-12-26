@@ -19,6 +19,7 @@
 #include <QCursor>
 #include <QTreeWidget>
 #include <QSpinBox>
+#include <QScopedValueRollback>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <tuple>
@@ -31,14 +32,14 @@ class Context final:public QObject {
   QWidget *root_;
   QString selected_;
   QPointer<QLabel> selected_label_;
-  bool wheel_=false;
+  bool wheel_=false,forwarding_=false;
   void select(const QString &key,QLabel *label=nullptr) {
     if(selected_label_)selected_label_->setStyleSheet({});selected_=key;selected_label_=label;
     if(label&&!key.isEmpty())label->setStyleSheet("QLabel { background-color: palette(highlight); color: palette(highlighted-text); font-weight: bold; }");
   }
 protected:
   bool eventFilter(QObject *object,QEvent *event) override {
-    if(!wheel_)return false;
+    if(!wheel_||forwarding_)return false;
     const auto type=event->type();
     if(type!=QEvent::MouseButtonPress&&type!=QEvent::MouseButtonDblClick&&type!=QEvent::Wheel&&type!=QEvent::Hide&&type!=QEvent::EnabledChange)return false;
     auto *w=qobject_cast<QWidget *>(object);if(!w)return false;
@@ -58,6 +59,8 @@ protected:
       }
     }
     if(type==QEvent::Wheel&&inside){
+      // QScrollArea 会把事件再次发送给内部滚动条，整条转发链只处理一次。
+      QScopedValueRollback<bool> forwarding(forwarding_,true);
       auto *control=w;while(control&&control!=root_&&!qobject_cast<QAbstractSpinBox *>(control)&&!qobject_cast<QComboBox *>(control))control=control->parentWidget();
       if(!key.isEmpty()&&key==selected_&&control&&control!=root_&&control->isEnabled()){
         // 数值框的文本区也属于已选中行，由原生 spin box 统一处理步进。
@@ -68,7 +71,9 @@ protected:
         }
         return false;
       }
-      QScrollArea *outer=nullptr;for(auto *p=root_->parentWidget();p;p=p->parentWidget())if(auto *s=qobject_cast<QScrollArea *>(p))outer=s;
+      // 项目设置的滚动页在对话框内部，属性面板的滚动页在模块外部。
+      QScrollArea *outer=nullptr;for(auto *p=w->parentWidget();p;p=p->parentWidget())if(auto *s=qobject_cast<QScrollArea *>(p))outer=s;
+      if(outer&&w==outer->viewport())return false;
       if(outer){auto *e=static_cast<QWheelEvent *>(event);QWheelEvent forwarded(outer->viewport()->mapFromGlobal(e->globalPosition()),e->globalPosition(),e->pixelDelta(),e->angleDelta(),e->buttons(),e->modifiers(),e->phase(),e->inverted(),e->source());QApplication::sendEvent(outer->viewport(),&forwarded);event->accept();}else event->ignore();return true;
     }
     return false;

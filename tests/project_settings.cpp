@@ -1,4 +1,6 @@
 #include "editor/project.h"
+#include "editor/cache_inspector.h"
+#include <QTreeWidget>
 #include "editor/physics_panel.h"
 #include "editor/ground_panel.h"
 #include "render_ir/material_quality.h"
@@ -71,6 +73,10 @@ int main(int argc,char **argv) {
     require(loaded.history_limit==50,"旧项目默认历史条数不是 50");loaded.history_limit=80;loaded.save();require(dfv::editor::ProjectSettings::load(file).history_limit==80,"历史上限没有保存");
     loaded.history_limit=0;rejected=false;try{loaded.save();}catch(...){rejected=true;}require(rejected&&dfv::editor::ProjectSettings::load(file).history_limit==80,"无效历史上限损坏配置");loaded.history_limit=80;
     const auto preferences_file=temp.filePath("application.ini");
+    {QSettings legacy(preferences_file,QSettings::IniFormat);legacy.setValue("render/viewCacheMultiplier",0);}
+    require(dfv::editor::ApplicationSettings::load(preferences_file).view_cache_mb==0,"旧配置关闭的缓存被重新启用");
+    {QSettings legacy(preferences_file,QSettings::IniFormat);legacy.setValue("render/viewCacheMultiplier",8);}
+    require(dfv::editor::ApplicationSettings::load(preferences_file).view_cache_mb==1024,"旧倍率被当作 MB 读取");
     {QSettings legacy(preferences_file,QSettings::IniFormat);legacy.setValue("ui/scalePercent",125);legacy.setValue("viewport/renderPercent",67);legacy.setValue("viewport/reconstruction","bilinear");}
     auto preferences=dfv::editor::ApplicationSettings::load(preferences_file);
     require(preferences.ui_percent==125&&preferences.viewport.percent==67&&preferences.viewport.reconstruction==dfv::Reconstruction::bilinear,"旧菜单偏好没有继承");
@@ -82,7 +88,8 @@ int main(int argc,char **argv) {
     auto dialog_test=[&](auto action) {
       std::exception_ptr failure;
       QTimer::singleShot(30,[&]{auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());try{require(dialog,"项目设置没有创建对话框");action(dialog);}catch(...){failure=std::current_exception();if(dialog)dialog->reject();}});
-      const bool accepted=dfv::editor::edit_project_settings(nullptr,loaded,preferences,preferences_file,true,[&](bool saved){++apply_count;if(saved)++save_count;active_preferences=preferences;active_roots=loaded.content_roots;});
+      const bool accepted=dfv::editor::edit_project_settings(nullptr,loaded,preferences,preferences_file,true,[&](bool saved){++apply_count;if(saved)++save_count;active_preferences=preferences;active_roots=loaded.content_roots;},
+        []{dfv::runtime::CacheSummary s;s.vram=64000000;s.device="OptiX Test";return s;});
       if(failure)std::rethrow_exception(failure);return accepted;
     };
     auto buttons=[](QDialog *d){return d->findChild<QDialogButtonBox *>("ProjectSettingsButtons");};
@@ -94,6 +101,24 @@ int main(int argc,char **argv) {
       require(libraries&&save_file&&libraries->isChecked()&&save_file->isChecked(),"资源页缺少两个折叠模块");
       if(argc>1){QDir().mkpath(QString::fromLocal8Bit(argv[1]));d->grab().save(QString::fromLocal8Bit(argv[1])+"/resources.png");}
       libraries->click();require(d->findChild<QWidget *>("librariesSection")->isHidden(),"资源路径模块没有折叠");tabs->setCurrentIndex(1);
+      auto *cache=d->findChild<QDoubleSpinBox *>("ViewCacheMB");
+      auto *usage=d->findChild<QLabel *>("ViewCacheUsage");
+      auto *page=qobject_cast<QScrollArea *>(tabs->currentWidget());
+      require(page&&cache&&usage&&cache->value()==1024&&usage->text().contains("/ 32.00 MB"),"缓存容量或估算错误");
+      d->resize(760,490);QApplication::processEvents();
+      auto *editor=cache->findChild<QLineEdit *>();page->verticalScrollBar()->setValue(0);
+      auto wheel=[&](int delta){QWheelEvent e(QPointF(2,2),editor->mapToGlobal(QPoint(2,2)),{},QPoint(0,delta),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(editor,&e);};
+      wheel(-120);require(cache->value()==1024&&page->verticalScrollBar()->value()>0,"未选中缓存参数时滚轮未滚动渲染页");
+      page->ensureWidgetVisible(cache);QApplication::processEvents();
+      const auto style=cache->styleSheet();
+      QMouseEvent press(QEvent::MouseButtonPress,QPointF(2,2),editor->mapToGlobal(QPoint(2,2)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+      QApplication::sendEvent(editor,&press);wheel(120);
+      require(cache->value()>1024&&style==cache->styleSheet(),"点击选中后未调节缓存容量或数值框样式改变");
+      tabs->setCurrentIndex(0);tabs->setCurrentIndex(1);const double amount=cache->value();wheel(120);
+      require(cache->value()==amount,"切换页签未清除缓存参数选择");
+      editor->setText("12.5");cache->interpretText();
+      require(cache->value()==12.5&&usage->text().contains("/ 12.50 MB"),"设置的物理容量未生效");
+      d->resize(760,660);QApplication::processEvents();page->verticalScrollBar()->setValue(page->verticalScrollBar()->maximum());
       auto *limit=d->findChild<QComboBox *>("RenderTextureLimit");require(limit&&limit->count()==5&&limit->currentData().toInt()==0,"纹理档位或默认值错误");
       for(int value:{512,1024,2048,4096,0}) require(limit->findData(value)>=0,"纹理档位缺失");
       limit->setCurrentIndex(limit->findData(2048));d->findChild<QSpinBox *>("UiScalePercent")->setValue(140);
@@ -109,10 +134,12 @@ int main(int argc,char **argv) {
     require(preferences.viewport.sharpen==3.5f,"锐化强度没有保存");
     require(!loaded.physics.ground&&!dfv::editor::ProjectSettings::load(file).physics.ground&&dfv::editor::ProjectSettings::load(file).physics.refresh_hz==75,"物理项目设置没有保存");
     require(preferences.render.texture_limit==2048&&!preferences.render.subsurface&&!preferences.render.bump_and_normal&&preferences.render.transparent_bounces==8,"渲染参数没有保存");
+    require(dfv::editor::ApplicationSettings::load(preferences_file).view_cache_mb==12.5,"缓存容量没有保存");
     const auto before=preferences;const auto before_roots=loaded.content_roots;
     require(!dialog_test([&](QDialog *d){
       require(d->findChild<QTabWidget *>("ProjectSettingsTabs")->currentIndex()==1&&!d->findChild<QToolButton *>("librariesCollapse")->isChecked(),"对话框没有恢复页签与折叠状态");
       require(d->findChild<QComboBox *>("RenderTextureLimit")->currentData().toInt()==2048,"对话框纹理值没有恢复");
+      auto *cache=d->findChild<QDoubleSpinBox *>("ViewCacheMB");require(cache->value()==12.5,"缓存容量没有恢复");cache->setValue(0);
       require(d->findChild<QSlider *>("ViewportSharpenStrength")->value()==350,"对话框锐化值没有恢复");d->findChild<QSlider *>("ViewportSharpenStrength")->setValue(900);
       d->findChild<QComboBox *>("RenderTextureLimit")->setCurrentIndex(0);d->findChild<QListWidget *>("ProjectContentRoots")->clear();buttons(d)->button(QDialogButtonBox::Cancel)->click();
     }),"取消错误地保存了设置");
@@ -161,6 +188,53 @@ int main(int argc,char **argv) {
     require(material.subsurface==.7f&&material.bump_texture==4,"渲染质量写回了原场景材质");
     material.thin_walled=true;material.translucency=.4f;
     const auto thin=dfv::ir::viewport_material(material,{0,32,false,true});require(thin.translucency_texture==3&&thin.translucency==.4f,"关闭皮肤 SSS 破坏薄壁透光");
+    {
+      dfv::runtime::CacheSnapshot data;
+      data.summary.device="OptiX Test";data.summary.vram=16000000000ull;
+      data.summary.device_bytes=1900000000;
+      data.summary.skin.bytes=160000000;data.summary.skin.entries=2;
+      for(int i=0;i<2;++i){
+        auto &view=data.views.emplace_back();
+        view.id=2-i;view.active=i==0;view.bytes=100000000;
+        view.models.push_back({"Hand",2,196608,392000,1536,96500,196608,215});
+        for(int j=0;j<1536;++j)view.pages.push_back({size_t(j+1),4608,size_t(1+(j%3==0))});
+      }
+      data.events={"写入 #2","写入 #1"};
+      QWidget host;
+      auto open=[&]{dfv::editor::show_cache_inspector(&host,[&]{return data;});};
+      open();open();QApplication::processEvents();
+      auto *d=host.findChild<QDialog*>("DeveloperCacheInspector");
+      require(d&&host.findChildren<QDialog*>("DeveloperCacheInspector").size()==1&&!d->isModal(),"开发者窗口没有复用");
+      auto *tree=d->findChild<QTreeWidget*>("ResidentViews");
+      auto *address=d->findChild<QLabel*>("CachePageAddress");
+      require(tree&&tree->topLevelItemCount()==2&&address&&address->text().contains("#1"),"缺少驻留数据或物理页映射");
+      require(!tree->verticalScrollBar()->maximum()&&!tree->horizontalScrollBar()->maximum(),"开发者表格有嵌套滚动条");
+      if(argc>1)d->grab().save(QString::fromLocal8Bit(argv[1])+"/cache.png");
+      tree->setCurrentItem(tree->topLevelItem(1));
+      require(d->findChild<QLabel*>("CacheModelInfo")->text().startsWith("#1"),"切换历史视图失败");
+      for(auto *b:d->findChildren<QPushButton*>())if(b->text()==QStringLiteral("下一组"))b->click();
+      require(address->text().contains("#1025"),"下一组顶点页未显示");
+      auto *pause=d->findChild<QCheckBox*>("PauseCacheRefresh");pause->click();
+      for(int id=3;id<=45;++id){
+        auto &v=data.views.emplace_back();v.id=id;v.crowd=true;v.bytes=15371236;
+        v.models.push_back({"Crowd",-1,21832,41601});
+      }
+      ++data.revision;pause->click();QApplication::processEvents();
+      // 表格高度改变后，Qt 在下一轮事件中更新外层滚动范围。
+      QApplication::processEvents();
+      auto *outer=d->findChild<QScrollArea*>();
+      require(outer&&outer->verticalScrollBar()->maximum()>0,"长列表外层页面未展开");
+      require(!tree->verticalScrollBar()->maximum(),"长列表内部发生垂直滚动");
+      require(!tree->horizontalScrollBar()->maximum(),"长列表内部发生水平滚动");
+      require(!outer->horizontalScrollBar()->maximum(),"长列表超出页面宽度");
+      outer->ensureWidgetVisible(tree->viewport());
+      const auto last=tree->visualItemRect(tree->topLevelItem(44));
+      require(!last.isEmpty()&&tree->viewport()->rect().contains(last.center()),"最后一个缓存节点被截断");
+      pause->click();
+      data.views.clear();++data.revision;pause->click();
+      require(tree->topLevelItemCount()==0&&!address->isVisible(),"缓存清空后仍显示旧顶点页");
+      d->close();
+    }
     QFile corrupt(file);require(corrupt.open(QIODevice::WriteOnly),"无法写入损坏用例");corrupt.write("{");corrupt.close();
     rejected=false;try {dfv::editor::ProjectSettings::load(file);} catch(...) {rejected=true;}require(rejected,"损坏配置被静默覆盖");
     std::cout<<"项目选项卡、折叠模块、应用/保存/取消、旧偏好继承、全部纹理档位、材质降级与原场景保护：PASS\n";

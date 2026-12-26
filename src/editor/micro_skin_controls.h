@@ -43,8 +43,11 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
     if(c.group==prefix+"胸部与乳晕")c.detail="仅调整胸部及对应 GeoGraft 的表面纹理。1 为默认效果，与四肢、腹部和外生殖部位独立。";
     if(c.group==prefix+"外生殖部位")c.detail="仅调整已识别的外部 GeoGraft 表面。1 为默认效果，不影响内层、躯干和胸部。";
     if(field.value==&skin::Profile::seed)c.detail="更换稳定的纹路、孔位和毛发分布，按整数取样。";
+    if(field.value==&skin::Profile::fold_seed)c.detail="按整数取样。每只手、每根手指和每个关节分别生成褶线的数量、位置、长短和交错方式。只换手部褶皱，保留其他部位的纹路。";
     if(field.value==&skin::Profile::lod)c.detail="镜头停稳后按画幅和距离细分。越高越能保留沟壁、汗孔和高光细节，也需要更多内存与加载时间。";
     if(field.value==&skin::Profile::secondary)c.detail="控制主褶旁较短的支线和横向细褶。主褶经过时，中纹会逐渐让开。";
+    if(field.value==&skin::Profile::ridge_seed)c.detail="按整数取样。单独更换指腹和掌面细纹的走向、疏密和各区强弱。保留手部大褶和脚部纹路。";
+    if(field.value==&skin::Profile::ridge_mid)c.detail="中景用逐像素凹凸补足手指、手掌和脚趾上网格无法表现的纹脊。0 关闭，1 默认，调高不增加细分。像素不足时自动淡出。需在渲染设置中启用“凹凸与法线”。";
     if(field.value==&skin::Profile::ridge_breaks)c.detail="控制细脊在褶皱边缘的转向、分支和间断。0 为连续纹脊。";
     if(field.value==&skin::Profile::pore_depth)c.detail="同时调整毛囊开口和脊上汗孔的深度。0 可抹平凹陷，2 以上用于突出漏斗形轮廓。";
     if(field.value==&skin::Profile::pore_density)c.detail="改变孔口数量。四肢细毛从这些孔口生长，毛发数量也会随之变化。";

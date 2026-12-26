@@ -32,6 +32,7 @@
 namespace dfv::editor {
 Renderer::Renderer(HWND host,int width,int height,const std::filesystem::path &output,SamplingSettings sampling):output_(output),sampling_(sampling),telemetry_(output) {
   requested_render_quality_=sampling;
+  requested_cache_mb_=sampling.view_cache_mb;
   window_=std::make_unique<Window>(width,height,false,&telemetry_,0,host);
   window_->micro_focus=[this]{
     std::lock_guard lock(mutex_);
@@ -239,6 +240,12 @@ void Renderer::run(std::stop_token stop) {
       }
       if(!found) throw std::runtime_error("视口没有使用可互操作的 NVIDIA 显卡。请在 Windows 设置 → 系统 → 屏幕 → 显示卡中，将 DazFastViewer.exe 设为高性能 NVIDIA GPU，然后重新启动程序。");
     }
+    // 使用与视口互操作的实际 OptiX 卡。只查询设备容量，不在 UI 线程创建 CUDA 上下文。
+    size_t vram=0;
+    if(!cuDeviceTotalMem||cuDeviceTotalMem(&vram,device.num)!=CUDA_SUCCESS)vram=0;
+    MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);
+    const size_t ram=GlobalMemoryStatusEx(&memory)?memory.ullTotalPhys:0;
+    view_cache_->configure(device.description,vram,runtime::cache_bytes(requested_cache_mb_.load()),ram);
     std::shared_ptr<const Document> current,group_source,group_document;GroupTransforms applied_groups;std::optional<GroupFrames> group_frames;std::vector<ir::AreaLight> source_lights;
     // The runtime holds references into the document it was constructed with.
     std::shared_ptr<const Document> runtime_document,runtime_source;GroupTransforms document_groups;
@@ -432,6 +439,7 @@ void Renderer::run(std::stop_token stop) {
             for(;;){if(stop.stop_requested()||cancel_prepare)return;pending_resources=pending_runtime->prepare(snapshot.values,snapshot.poses,retry_payloads);if(!pending_resources.error.empty())return;if(!pending_resources.pending)break;std::this_thread::sleep_for(std::chrono::milliseconds(10));}
             diagnostics::Scope scope("initial_evaluate");pending_runtime->evaluate(scene_properties(*document,snapshot),snapshot.poses,snapshot.abdomen_compression);
             crowd_runtime={};crowd_ground=wanted_physics.ground_height;
+            crowd_runtime.cache_pool(view_cache_);
             crowd_runtime.update(document->crowds,snapshot.crowds,*pending_scene,true,nullptr,crowd_ground);
             crowd_camera_epoch=initial_camera.epoch;crowd_view=initial_camera;crowd_preview_time=0;
           });continue;
@@ -480,6 +488,7 @@ void Renderer::run(std::stop_token stop) {
           if(std::string_view(name)=="path_trace") {const auto *gpu=static_cast<GPUDevice *>(session->device.get());gpu_device_bytes=gpu->dfv_device_bytes();gpu_host_bytes=gpu->dfv_host_bytes();}
         };
           const auto begin=now();adapter=std::make_unique<CyclesAdapter>(*session->scene,false,sampling_.prune_hidden,sampling_);
+          adapter->skin_cache_pool(view_cache_);
           adapter->defer_skin();adapter->skin_reference(document->loaded.scene,active_skin);adapter->load(*pending_scene);timing("adapter_load",begin);
           auto driver=std::make_unique<Display>(*window_,telemetry_,session->dfv_render_epoch,session->dfv_render_samples,false);
           display=driver.get();display->set_options(desired.options);session->set_display_driver(std::move(driver));
@@ -747,6 +756,11 @@ void Renderer::run(std::stop_token stop) {
       const bool edit_pending=desired.generation==current->generation&&desired.revision!=attempted_revision;
       // 移动时只提交相机。即使很小的人群网格也会让 Cycles 重新同步大型地图。
       // 后台算出的临时补点由呈现线程直接画在对应的相机帧上。
+      // 降低容量立即回收历史记录。已挂载的额外几何超限时，在下一次停稳后卸下。
+      if(const double mb=requested_cache_mb_.load();!physics_commit.valid()&&sampling_.view_cache_mb!=mb){
+        sampling_.view_cache_mb=mb;
+        adapter->skin_cache_limit(runtime::cache_bytes(mb));
+      }
       bool crowd_ready=false,crowd_wait=false,crowd_preview=false;
       if(edit_pending||size_changed||crowd_dirty)crowd_supplement.clear();
       if(crowd_ground!=wanted_physics.ground_height){
@@ -862,7 +876,8 @@ void Renderer::run(std::stop_token stop) {
           else {
             if(!crowd_result->items.empty())telemetry_.event("crowd_lod",{},crowd_result->ms);
             for(auto &item:crowd_result->items){
-              crowd_runtime.remember(item.id,item.config,item.world);
+              crowd_runtime.remember(item.id,item.config,item.world,item.library,crowd_result->key.ground_height,
+                                     crowd_result->geometry.camera,item.request);
               if(!crowd_runtime.install(item.id,render_scene.meshes[item.mesh],crowd_result->geometry.meshes[item.mesh],
                   std::move(item.stats),item.ranges))continue;
               queued.dynamic_mesh(item.mesh);
@@ -987,7 +1002,8 @@ void Renderer::run(std::stop_token stop) {
                  camera_epoch==camera.epoch&&applied_revision==desired.revision&&
                  now()>=std::max(skin_idle_after,camera.input_seconds+.19)){
           if(!skin_start){skin_start=now();telemetry_.event("micro_prepare");}
-          if(adapter->prepare_skin()&&telemetry_.displayed_epoch.load()>=epoch){
+          if(adapter->prepare_skin()&&(telemetry_.displayed_epoch.load()>=epoch||
+             (adapter->cached_skin_ready()&&session->ready_to_reset()))){
             thread_scoped_lock lock(session->scene->mutex,std::try_to_lock);
             if(lock.owns_lock()){
               bool stale=window_->mailbox.latest().epoch!=camera.epoch;
@@ -1332,6 +1348,8 @@ void Renderer::run(std::stop_token stop) {
       state.gpu_device_bytes=gpu_device_bytes;state.gpu_host_bytes=gpu_host_bytes;
       state.sampling=sampling_;
       state.frames=telemetry_.submitted.load();state.samples=telemetry_.displayed_samples.load();if(!physics_commit.valid())state.adapter=adapter->stats();state.evaluation=runtime->morph_stats();
+      const auto cache=view_cache_->snapshot(false).summary;
+      state.crowd_cache=cache.crowd;state.adapter.skin_cache=cache.skin;
       if(now()>=next_state_report) {
         next_state_report=now()+2;
         const auto &c=state.camera;
@@ -1341,6 +1359,9 @@ void Renderer::run(std::stop_token stop) {
           {"render_size",{state.render_width,state.render_height}},{"viewport_size",{state.width,state.height}},
           {"camera",{c.target.x,c.target.y,c.target.z,c.distance,c.yaw,c.pitch}},
           {"gpu_device_bytes",state.gpu_device_bytes},{"gpu_host_bytes",state.gpu_host_bytes},
+          {"cache_device",cache.device},{"cache_vram_bytes",cache.vram},{"cache_limit_bytes",cache.limit()},
+          {"cache_host_bytes",cache.bytes()},{"cache_history_vertices",state.adapter.micro_history_vertices},{"cache_device_estimate_bytes",state.adapter.micro_history_bytes},{"micro_ridge_bytes",state.adapter.micro_ridge_bytes},{"skin_cache_entries",cache.skin.entries},
+          {"skin_cache_hits",cache.skin.hits},{"skin_cache_evictions",cache.skin.evictions},{"skin_cache_active",cache.skin.active},
           {"triangles",state.adapter.triangles},{"curves",state.adapter.curves},
           {"sampling",{{"adaptive_threshold",sampling_.adaptive_threshold},{"samples",sampling_.samples},{"prune_hidden",sampling_.prune_hidden},
             {"texture_limit",sampling_.texture_limit},{"subsurface",sampling_.subsurface},{"bump_and_normal",sampling_.bump_and_normal},{"transparent_bounces",sampling_.transparent_bounces},
@@ -1407,10 +1428,18 @@ void Renderer::run(std::stop_token stop) {
     std::lock_guard lock(mutex_);for(auto &request:liquid_requests_)request.result.set_exception(std::make_exception_ptr(std::runtime_error(state.error)));liquid_requests_.clear();
     for(auto &request:ragdoll_requests_)request.result.set_exception(std::make_exception_ptr(std::runtime_error(state.error)));ragdoll_requests_.clear();
   }
+  const auto cache_device=view_cache_->snapshot(false).summary;
   nlohmann::json report={{"generation",state.generation},{"applied_revision",state.applied_revision},{"presented_revision",state.presented_revision},
     {"mesh_creations",state.adapter.meshes},{"instances",state.adapter.instances},{"unique_triangles",state.adapter.unique_triangles},{"instanced_triangles",state.adapter.triangles},{"curves",state.adapter.curves},{"geometry_updates",state.adapter.geometry_updates},{"instance_updates",state.adapter.instance_updates},
     {"camera_updates",state.adapter.camera_updates},{"morph_evaluations",state.evaluation.morph_evaluations},{"offsets_visited",state.evaluation.offsets_visited},
     {"micro_skin",window_->micro_skin.load()},{"micro_triangles",state.adapter.micro_triangles},{"micro_hairs",state.adapter.micro_hairs},
+    {"view_cache_mb",sampling_.view_cache_mb},{"micro_cache_bytes",state.adapter.skin_cache.bytes},
+    {"cache_device",cache_device.device},{"cache_vram_bytes",cache_device.vram},{"cache_history_vertices",state.adapter.micro_history_vertices},{"cache_device_estimate_bytes",state.adapter.micro_history_bytes},{"micro_ridge_bytes",state.adapter.micro_ridge_bytes},
+    {"micro_cache_entries",state.adapter.skin_cache.entries},{"micro_cache_active",state.adapter.skin_cache.active},
+    {"micro_cache_evictions",state.adapter.skin_cache.evictions},{"micro_cache_shared_bytes",state.adapter.skin_cache.shared},
+    {"micro_cache_limit",state.adapter.skin_cache.limit},{"micro_cache_hits",state.adapter.skin_cache.hits},
+    {"micro_reused_samples",state.adapter.micro_reused},{"crowd_cache_bytes",state.crowd_cache.bytes},
+    {"crowd_cache_limit",state.crowd_cache.limit},{"crowd_cache_hits",state.crowd_cache.hits},
     {"skin_evaluations",state.skinning.evaluations},{"skin_vertices",state.skinning.vertices},
     {"conform_bound_vertices",state.conform.bindings},{"conform_authored_morphs",state.conform.authored_morphs},{"conform_evaluations",state.conform.evaluations},
     {"collision_evaluations",state.collision.evaluations},{"collision_corrected_vertices",state.collision.corrected_vertices},{"collision_cache_hits",state.collision.cache_hits},

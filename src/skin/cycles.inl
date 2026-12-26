@@ -1,7 +1,29 @@
 // 在 adapter.cpp 的 dfv 命名空间内包含。工作线程只持有几何快照，绝不访问
 // Cycles、编辑器或会被下一次增量更新覆盖的 source_。
 namespace {
+double skin_view_distance(const ir::Camera &a,const ir::Camera &b,double limit_sq,bool within){
+  const auto reject=std::numeric_limits<double>::infinity();
+  if(a.width!=b.width||a.height!=b.height||a.fov!=b.fov)return reject;
+  double translation=0,rotation=0;
+  for(int i=0;i<12;++i){
+    const double d=double(a.transform.value[i])-b.transform.value[i];
+    (i%4==3?translation:rotation)+=d*d;
+  }
+  // 用视锥角和已有的完整细分余量约束误差。基准始终是首次生成的相机，
+  // 超宽视口可容许的转角更小。抬头再低头时也允许少量手动定位误差。
+  const double pixel=std::tan(.5*a.fov)/std::min(a.width,a.height);
+  const double corner2=pixel*pixel*(double(a.width)*a.width+double(a.height)*a.height);
+  const double angle=.017/(1+corner2);
+  if(within&&(rotation>2*angle*angle||translation>limit_sq))return reject;
+  return rotation/(2*angle*angle)+translation/std::max(1.e-30,limit_sq);
+}
+double skin_limit_sq(const ir::Transform &placement,float mm){
+  const double scale=std::cbrt(std::abs(ir::linear_determinant(placement)));
+  const double limit=scale*mm*.001;
+  return limit*limit;
+}
 struct SkinInput {
+  std::string name;
   struct Part {
     ir::Mesh mesh;
     std::vector<ir::Vec3> rest;
@@ -20,37 +42,80 @@ struct SkinInput {
   std::optional<runtime::GraftSurface> graft;
   ir::Transform xf;
   skin::Settings settings;
-  skin::Detail evaluate(const ir::Camera &camera,std::stop_token stop)const{
+  skin::Surface surface(const ir::Camera &camera,bool topology_only,std::stop_token stop)const{
     skin::Surface s;
     if(graft){
-      if(!skin::near_surface(graft->positions(),xf,camera))return {};
+      if(!topology_only&&!skin::near_surface(graft->positions(),xf,camera))return {};
       std::vector<std::span<const ir::Vec3>> refs;
       for(size_t i=0;i<parts.size();++i){
         if(stop.stop_requested())return {};
         const auto &part=parts[i];refs.emplace_back(part.rest);
         if(part.visible)s.append(part.mesh,graft->triangles(i),graft->vertices(i),part.offset);
       }
-      if(s.faces.empty()||stop.stop_requested())return {};
+      if(topology_only||s.faces.empty()||stop.stop_requested())return s;
       s.rest=graft->interpolate(refs);s.positions=graft->positions();
     }else{
       const auto &part=parts.front();const auto &mesh=part.mesh;
-      if(!skin::near_surface(mesh.positions,xf,camera))return {};
-      s.positions=subd.evaluate(mesh.positions);s.rest=subd.evaluate(part.rest);
+      if(!topology_only){
+        if(!skin::near_surface(mesh.positions,xf,camera))return {};
+        s.positions=subd.evaluate(mesh.positions);s.rest=subd.evaluate(part.rest);
+      }
       s.append(mesh,subd.active()?subd.triangles():mesh.triangles);
     }
-    return skin::refine(s,xf,camera,settings,stop);
+    return s;
   }
 };
 }
+struct CyclesAdapter::SkinBatch {
+  std::vector<skin::Detail> details;
+  std::vector<std::string> names;
+  ir::Camera camera;
+  double limit_sq=std::numeric_limits<double>::max();
+  size_t bytes=0,reused=0;
+  bool complete=true;
+  void describe(std::vector<runtime::CacheModel> &models,const std::string &)const{
+    for(size_t i=0;i<details.size();++i){
+      const auto &d=details[i];
+      if(!d.samples)continue;
+      const auto &table=*d.samples;
+      auto &m=models.emplace_back();
+      m.name=names[i];m.lod=int(std::round(std::clamp(table.profile.lod,0.,3.)));
+      m.vertices=table.address.size();m.triangles=table.triangles.size();
+      m.pages=table.pages.size();m.reused=d.reused;m.uv=table.uv.size();m.seams=table.seams.size();
+    }
+  }
+  void for_pages(auto visit)const{
+    for(const auto &d:details)if(d.samples)
+      for(const auto &page:d.samples->pages)visit(page.get(),sizeof(*page));
+  }
+};
 struct CyclesAdapter::SkinWork {
   struct Target {ccl::Object *object;std::vector<ccl::Shader *> shaders;ir::Transform placement;};
   std::vector<Target> targets;
-  std::future<std::vector<skin::Detail>> task;
+  std::shared_ptr<const SkinBatch> cached;
+  struct Built {
+    std::shared_ptr<const SkinBatch> batch;
+    std::vector<skin::Detail> display;
+    size_t extra_vertices=0,extra_bytes=0;
+  };
+  std::future<Built> task;
   std::stop_source stop;
   ~SkinWork(){stop.request_stop();}
 };
+void CyclesAdapter::skin_cache_limit(size_t value){
+  skin_cache_.resize(value);stats_.skin_cache=skin_cache_.usage();
+  if(skin_work_)cancel_skin();
+  if(stats_.micro_history_bytes>skin_cache_.limit())skin_dirty_=true;
+}
+bool CyclesAdapter::cached_skin_ready()const{
+  return skin_work_&&skin_work_->cached&&!skin_work_->stop.stop_requested();
+}
+void CyclesAdapter::invalidate_skin_cache(const char *reason){
+  skin_cache_.clear(reason);stats_.skin_cache=skin_cache_.usage();stats_.micro_reused=0;
+}
 
 void CyclesAdapter::skin_reference(const ir::Scene &rest,skin::Profiles profiles){
+  cancel_skin();invalidate_skin_cache("切换场景或参考网格");
   skin_profiles_=std::move(profiles);
   skin_reference_.clear();
   if(!skin_enabled())return;
@@ -58,6 +123,7 @@ void CyclesAdapter::skin_reference(const ir::Scene &rest,skin::Profiles profiles
 }
 bool CyclesAdapter::skin_options(skin::Profiles profiles,const ir::Scene &rest){
   if(profiles==skin_profiles_)return false;
+  invalidate_skin_cache("皮肤参数或 LOD 变化");
   if(skin_enabled()&&!profiles.empty())skin_profiles_=std::move(profiles);
   else skin_reference(rest,std::move(profiles));
   update_skin();return true;
@@ -65,38 +131,28 @@ bool CyclesAdapter::skin_options(skin::Profiles profiles,const ir::Scene &rest){
 void CyclesAdapter::cancel_skin(){
   if(skin_work_)skin_work_->stop.request_stop();
 }
-bool CyclesAdapter::clear_skin(){
+bool CyclesAdapter::clear_skin(bool invalidate){
   cancel_skin();
+  if(invalidate)invalidate_skin_cache();
   skin_camera_.reset();
+  stats_.micro_history_vertices=stats_.micro_history_bytes=0;
   if(skin_views_.empty())return false;
   for(const auto &v:skin_views_){
     v.object->set_tfm(v.holder->get_tfm());
     v.object->set_geometry(v.base);v.object->tag_update(&scene_);
     scene_.delete_node(v.holder);scene_.delete_node(v.detail);
   }
-  skin_views_.clear();stats_.micro_triangles=stats_.micro_hairs=0;
+  skin_views_.clear();stats_.micro_triangles=stats_.micro_hairs=stats_.micro_ridge_bytes=0;
   return true;
 }
 void CyclesAdapter::update_skin(bool camera_only){
   cancel_skin();
-  if(!camera_only)skin_camera_.reset();
+  if(!camera_only){skin_camera_.reset();invalidate_skin_cache();}
   if(deferred_skin_&&skin_camera_&&!skin_views_.empty()){
-    const auto &a=*skin_camera_,&b=source_.camera;
-    if(a.width==b.width&&a.height==b.height&&a.fov==b.fov){
-      // 以已安装网格的相机为准，避免多次小步移动累积成越界。
-      // 平移容差取可见区域最窄过渡带的一小部分，转向容差约为千分之二弧度。
-      double translation=0,rotation=0;
-      for(int i=0;i<12;++i){
-        const double d=double(a.transform.value[i])-b.transform.value[i];
-        (i%4==3?translation:rotation)+=d*d;
-      }
-      if(rotation<8.e-6&&std::all_of(skin_views_.begin(),skin_views_.end(),[&](const auto &v){
-        const double scale=std::cbrt(std::abs(ir::linear_determinant(v.placement)));
-        const double limit=scale*v.reuse_mm*.001;
-        return translation<=limit*limit;
-      })){
-        skin_dirty_=false;return;
-      }
+    double limit_sq=std::numeric_limits<double>::max();
+    for(const auto &v:skin_views_)limit_sq=std::min(limit_sq,skin_limit_sq(v.placement,v.reuse_mm));
+    if(std::isfinite(skin_view_distance(*skin_camera_,source_.camera,limit_sq,true))){
+      skin_dirty_=false;return;
     }
   }
   skin_dirty_=skin_enabled()||!skin_views_.empty();
@@ -112,8 +168,31 @@ bool CyclesAdapter::prepare_skin(){
   }
   if(!skin_dirty_)return false;
   auto work=std::make_shared<SkinWork>();
+  // 仅保留纯 CPU 数据。每次取回时重新绑定当前场景的对象与材质，避免持有旧 GPU 资源。
+  auto nearest=[&](bool within){
+    return skin_cache_.nearest([&](const SkinBatch &b){
+      return skin_view_distance(b.camera,source_.camera,b.limit_sq,within);
+    });
+  };
+  work->cached=nearest(true);
+  const auto previous=work->cached?nullptr:nearest(false);
+  // LRU 命中表示能直接恢复整幅。另取仍在内存中的相邻区域用于导航，
+  // 这样抬头回看时不必等到镜头落在旧相机的容差内。
+  auto history=deferred_skin_?skin_cache_.recent():std::vector<std::shared_ptr<const SkinBatch>>{};
+  const auto &centre=work->cached?work->cached->camera:source_.camera;
+  std::erase_if(history,[&](const auto &old){
+    if(old==work->cached)return true;
+    // 三倍以内仍在两侧过渡带，过远的机位只在 CPU 留存，避免把整场景挂入显存。
+    const auto d=skin_view_distance(old->camera,centre,old->limit_sq,false);
+    return !std::isfinite(d)||d<9||d>512.*512.;
+  });
+  const bool geometry=!work->cached||!history.empty();
   std::vector<SkinInput> inputs;
   auto add=[&](ccl::Object *object,std::vector<ccl::Shader *> shaders,SkinInput input){
+    const size_t i=work->targets.size();
+    if(previous&&i<previous->details.size())input.settings.previous=previous->details[i].samples;
+    if(!render_quality_.bump_and_normal)input.settings.profile.ridge_mid=0;
+    input.settings.retain_samples=skin_cache_.enabled();
     input.settings.hair_slot=uint32_t(shaders.size());
     input.settings.need_base_normals=std::any_of(shaders.begin(),shaders.end(),[](auto *shader){
       return shader->get_displacement_method()!=ccl::DISPLACE_BUMP;
@@ -129,9 +208,11 @@ bool CyclesAdapter::prepare_skin(){
       const auto index=instance.mesh;const auto &mesh=source_.meshes[index];
       auto it=skin_reference_.find(mesh.id);
       if(it==skin_reference_.end()||it->second.size()!=mesh.positions.size()||!skin::figure(mesh))continue;
-      SkinInput input;input.settings.profile=profile;input.subd=subdivisions_[index];input.xf=instance.transform;
-      auto &part=input.parts.emplace_back(mesh,it->second);part.mesh.positions=mesh.positions;
-      if(!input.subd.active())part.mesh.triangles=mesh.triangles;
+      SkinInput input;input.name=instance.id;input.settings.profile=profile;input.subd=subdivisions_[index];input.xf=instance.transform;
+      if(geometry){
+        auto &part=input.parts.emplace_back(mesh,it->second);part.mesh.positions=mesh.positions;
+        if(!input.subd.active())part.mesh.triangles=mesh.triangles;
+      }
       std::vector<ccl::Shader *> shaders;for(auto m:instance.materials)shaders.push_back(shaders_[m]);
       // figure() 排除曲线网格，因此此处只有一个 Mesh 对象。
       add(objects_[i].front(),std::move(shaders),std::move(input));
@@ -142,7 +223,8 @@ bool CyclesAdapter::prepare_skin(){
       auto profile=skin_profiles_.find(owner);
       if(profile==skin_profiles_.end()||!profile->second.enabled)continue;
       if(!skin::figure(source_.meshes[source_.instances[group.members()[0]].mesh]))continue;
-      SkinInput input;input.settings.profile=profile->second;input.graft=group;input.xf=graft_transform(group,source_,render.parts);
+      SkinInput input;input.name=source_.instances[owner].id+" + GeoGraft";input.settings.profile=profile->second;input.graft=group;input.xf=graft_transform(group,source_,render.parts);
+      if(!geometry){add(render.object,render.shaders,std::move(input));continue;}
       uint32_t offset=0;
       for(size_t p=0;p<group.members().size();++p){
         const auto &instance=source_.instances[group.members()[p]];const auto &mesh=source_.meshes[instance.mesh];
@@ -152,14 +234,70 @@ bool CyclesAdapter::prepare_skin(){
       if(input.parts.size()==group.members().size())add(render.object,render.shaders,std::move(input));
     }
   }
-  if(!inputs.empty()){
-    auto build=[inputs=std::move(inputs),camera=source_.camera,stop=work->stop.get_token()]{
-      std::vector<skin::Detail> results;results.reserve(inputs.size());
-      for(const auto &input:inputs){
-        if(stop.stop_requested())break;
-        results.push_back(input.evaluate(camera,stop));
+  if(!inputs.empty()&&geometry){
+    auto build=[inputs=std::move(inputs),camera=centre,stop=work->stop.get_token(),cached=work->cached,
+                history=std::move(history),limit=skin_cache_.limit()]{
+      SkinWork::Built result;
+      auto fresh=cached?nullptr:std::make_shared<SkinBatch>();
+      if(fresh){fresh->camera=camera;fresh->details.reserve(inputs.size());}
+      std::vector<std::vector<skin::Face>> bases(inputs.size());
+      for(size_t i=0;i<inputs.size();++i){
+        if(stop.stop_requested())return SkinWork::Built{};
+        const auto &input=inputs[i];
+        auto s=input.surface(camera,bool(cached),stop);
+        if(fresh){
+          fresh->names.push_back(input.name);
+          auto settings=input.settings;
+          settings.cache_limit=limit-std::min(limit,fresh->bytes);
+          auto &d=fresh->details.emplace_back(skin::refine(s,input.xf,camera,settings,stop));
+          if(!d.samples&&!d.faces.empty())fresh->complete=false;
+          if(!d.faces.empty())fresh->limit_sq=std::min(fresh->limit_sq,skin_limit_sq(input.xf,d.reuse_mm));
+          if(d.samples){
+            std::vector<ir::Vec3>().swap(d.positions);std::vector<ir::Vec3>().swap(d.normals);
+            std::vector<skin::Face>().swap(d.faces);
+          }
+          fresh->bytes+=d.bytes();fresh->reused+=d.reused;
+        }
+        bases[i]=std::move(s.faces);
       }
-      return results;
+      result.batch=cached?cached:fresh;
+      if(history.empty()||!result.batch->complete||result.batch->bytes>=limit||result.batch->details.size()!=inputs.size())return result;
+      // 只从能与新视图一起驻留的历史记录中选择。预先按未去重的总顶点数
+      // 给附加几何、UV、三角形和加速结构留空间，不挤占当前镜头的细分额度。
+      // 每个历史顶点按两个三角形计，预留位置、法线、面角属性和 BVH 的开销。
+      constexpr size_t bytes_per_vertex=320+sizeof(ir::Vec2);
+      // 历史视图可能首次带入凹凸属性，届时原网格也要为每个顶点留一项。
+      size_t ridge_bytes=0;
+      std::vector<bool> have_ridge;
+      for(const auto &current:result.batch->details)have_ridge.push_back(!current.ridge.empty());
+      size_t remaining=limit-result.batch->bytes,geometry_left=limit;
+      std::vector<std::vector<const skin::Detail*>> layers(inputs.size());
+      for(const auto &old:history){
+        if(old->bytes>remaining)break;
+        if(old->names!=result.batch->names)continue;
+        remaining-=old->bytes;
+        for(size_t i=0;i<inputs.size();++i){
+          const auto &d=old->details[i];
+          if(!d.samples||!result.batch->details[i].samples)continue;
+          const auto extra=d.samples->address.size()-d.samples->base_vertices;
+          const auto attribute=!d.ridge.empty()&&!have_ridge[i]?
+            result.batch->details[i].samples->address.size()*sizeof(ir::Vec2):0;
+          if(attribute>geometry_left||extra>(geometry_left-attribute)/bytes_per_vertex)continue;
+          if(attribute){have_ridge[i]=true;ridge_bytes+=attribute;}
+          geometry_left-=extra*bytes_per_vertex+attribute;layers[i].push_back(&d);
+        }
+      }
+      result.display.resize(inputs.size());
+      for(size_t i=0;i<inputs.size();++i)if(!layers[i].empty()){
+        if(stop.stop_requested())return SkinWork::Built{};
+        const auto &current=result.batch->details[i];
+        auto &d=result.display[i];
+        d=skin::compose(bases[i],inputs[i].xf,camera,current,layers[i],stop);
+        if(d.positions.size()>current.samples->address.size())
+          result.extra_vertices+=d.positions.size()-current.samples->address.size();
+      }
+      result.extra_bytes=result.extra_vertices*bytes_per_vertex+ridge_bytes;
+      return result;
     };
     work->task=std::async(deferred_skin_?std::launch::async:std::launch::deferred,std::move(build));
   }
@@ -170,11 +308,27 @@ bool CyclesAdapter::commit_skin(){
   using namespace ccl;
   if(!skin_work_||skin_work_->stop.stop_requested())return false;
   auto work=std::move(skin_work_);
-  auto results=work->task.valid()?work->task.get():std::vector<skin::Detail>{};
-  bool changed=clear_skin();skin_dirty_=false;
-  skin_camera_=source_.camera;
+  auto built=work->task.valid()?work->task.get():SkinWork::Built{work->cached};
+  const auto &batch=built.batch;
+  if(batch&&batch->details.size()!=work->targets.size())throw std::runtime_error("微观网格与角色数量不匹配");
+  if(batch&&!batch->bytes&&!skin_views_.empty()&&skin_camera_&&skin_cache_.enabled()&&
+     stats_.micro_history_bytes<=skin_cache_.limit()&&
+     std::isfinite(skin_view_distance(*skin_camera_,batch->camera,1,false))){
+    // 原地转向空白处，原网格可一直留在场景中。远离角色则正常回收。
+    double shift=0;
+    for(int i:{3,7,11}){const double d=skin_camera_->transform.value[i]-batch->camera.transform.value[i];shift+=d*d;}
+    if(shift<1.e-10){skin_dirty_=false;return false;}
+  }
+  bool changed=clear_skin(false);skin_dirty_=false;
+  if(!batch)return changed;
+  skin_camera_=batch->camera;
+  const auto &results=batch->details;
   for(size_t i=0;i<results.size();++i){
-    const auto &result=results[i];if(result.faces.empty())continue;
+    const auto &result=!built.display.empty()&&!built.display[i].faces.empty()?built.display[i]:results[i];
+    const auto *table=result.samples.get();
+    const auto vertex_count=table?table->address.size():result.positions.size();
+    const auto face_count=table?table->triangles.size():result.faces.size();
+    if(!face_count)continue;
     auto &[object,shaders,placement]=work->targets[i];
     if(result.hairs){
       if(!vellus_shader_){
@@ -185,28 +339,39 @@ bool CyclesAdapter::commit_skin(){
       shaders.push_back(vellus_shader_);
     }
     auto *detail=scene_.create_node<Mesh>();
-    detail->resize_mesh(int(result.positions.size()),int(result.faces.size()));
+    detail->resize_mesh(int(vertex_count),int(face_count));
     auto *positions=detail->get_position_for_write();
-    for(size_t v=0;v<result.positions.size();++v)positions[v]=vector(result.positions[v]);
     auto *normals=detail->attributes.add(ATTR_STD_VERTEX_NORMAL)->data_for_write<packed_normal>();
-    for(size_t v=0;v<result.normals.size();++v){
-      const auto n=vector(result.normals[v]);
+    for(size_t v=0;v<vertex_count;++v){
+      const auto *r=table?&table->at(v):nullptr;
+      positions[v]=vector(r?r->position:result.positions[v]);
+      const auto n=vector(r?r->normal:result.normals[v]);
       normals[v]=packed_normal(dot(n,n)>.5f?n:make_float3(0,0,1));
     }
     if(!result.base_normals.empty()){
       auto *normal=detail->attributes.add(ustring(skin_base_normal),TypeVector,ATTR_ELEMENT_VERTEX)->data_for_write<packed_float3>();
       for(size_t v=0;v<result.base_normals.size();++v)normal[v]=vector(result.base_normals[v]);
-      for(size_t v=result.base_normals.size();v<result.positions.size();++v)normal[v]=zero_float3();
+      for(size_t v=result.base_normals.size();v<vertex_count;++v)normal[v]=zero_float3();
+    }
+    if(!result.ridge.empty()){
+      auto *phase=detail->attributes.add(ustring(skin_ridge),TypeFloat2,ATTR_ELEMENT_VERTEX)->data_for_write<float2>();
+      for(size_t v=0;v<result.ridge.size();++v)phase[v]=make_float2(result.ridge[v].x,result.ridge[v].y);
+      for(size_t v=result.ridge.size();v<vertex_count;++v)phase[v]=make_float2(0,0);
+      stats_.micro_ridge_bytes+=vertex_count*sizeof(float2);
     }
     auto *uv=detail->attributes.add(ATTR_STD_UV,ustring("UVMap"))->data_for_write<float2>();
-    for(size_t f=0;f<result.faces.size();++f){
-      const auto &face=result.faces[f];
+    for(size_t f=0;f<face_count;++f){
+      const auto &ids=table?table->triangles[f].vertices:result.faces[f].vertices;
       for(int j=0;j<3;++j){
-        detail->get_triangles()[3*f+j]=int(face.vertices[j]);
-        uv[3*f+j]=make_float2(face.uv[j].x,face.uv[j].y);
+        detail->get_triangles()[3*f+j]=int(ids[j]);
+        const auto tex=table?table->uv[ids[j]]:result.faces[f].uv[j];
+        uv[3*f+j]=make_float2(tex.x,tex.y);
       }
-      detail->get_shader()[f]=int(face.slot);detail->get_smooth()[f]=face.smooth;
+      const auto flag=skin::SampleTable::smooth_bit;
+      detail->get_shader()[f]=int(table?table->triangles[f].flags&~flag:result.faces[f].slot);
+      detail->get_smooth()[f]=table?bool(table->triangles[f].flags&flag):result.faces[f].smooth;
     }
+    if(table)for(const auto &seam:table->seams)uv[seam.corner]=make_float2(seam.uv.x,seam.uv.y);
     bind_geometry_shaders(scene_,*detail,shaders);
     detail->tag_position_modified();detail->compute_bounds();detail->tag_update(&scene_,true);
     // Cycles 对场景内全部被修改的 Mesh 执行真实置换，即使没有可见实例。
@@ -218,8 +383,12 @@ bool CyclesAdapter::commit_skin(){
     skin_views_.push_back({object,holder,base,detail,placement,result.origin,result.reuse_mm});
     object->set_tfm(skin_transform(placement,render_origin_,result.origin));
     object->set_geometry(detail);object->tag_update(&scene_);
-    stats_.micro_triangles+=result.faces.size()-base->num_triangles();stats_.micro_hairs+=result.hairs;
+    stats_.micro_triangles+=face_count-base->num_triangles();stats_.micro_hairs+=result.hairs;
     changed=true;
   }
+  skin_cache_.commit(batch->camera,batch->complete?batch:nullptr,batch->bytes,bool(work->cached));
+  stats_.skin_cache=skin_cache_.usage();
+  stats_.micro_history_vertices=built.extra_vertices;stats_.micro_history_bytes=built.extra_bytes;
+  stats_.micro_reused=work->cached?0:batch->reused;
   return changed;
 }

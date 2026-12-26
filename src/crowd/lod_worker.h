@@ -27,6 +27,7 @@ public:
     FaceRanges ranges;
     std::vector<ir::Vec3> palette;
     bool empty=false;
+    ViewRequest request;
   };
   struct Result {
     Key key;
@@ -122,6 +123,8 @@ public:
     auto &copy=input->geometry;
     const auto base=render_camera(previous,key.width,key.height);
     copy.camera=render_camera(view,key.width,key.height);copy.meshes.resize(scene.meshes.size());
+    if(!key.preview)for(auto &item:input->items)
+      item.request=runtime.request(item.id,item.config,item.world,*item.library,key.ground_height,copy.camera);
     if(!key.preview)copy.instances.resize(scene.instances.size());
     for(size_t i=0;i<copy.instances.size();++i){
       const auto &a=scene.instances[i];auto &b=copy.instances[i];
@@ -133,10 +136,15 @@ public:
         auto &scene=result->geometry;
         ir::Delta dirty;
         for(auto &item:result->items){
-          item.stats=build(*item.library,item.config,scene.camera,item.world,result->key.ground_height,
-                           scene.meshes[item.mesh],item.ranges,item.stats,result->key.preview);
-          if(result->key.preview)supplement(*result,item,base);
-          else dirty.meshes.push_back({item.mesh,{}});
+          if(result->key.preview){
+            item.stats=build(*item.library,item.config,scene.camera,item.world,result->key.ground_height,
+                             scene.meshes[item.mesh],item.ranges,item.stats,true);
+            supplement(*result,item,base);
+          }else{
+            item.stats=item.request.evaluate(*item.library,item.config,scene.camera,item.world,result->key.ground_height,
+                                              scene.meshes[item.mesh],item.ranges,item.stats);
+            dirty.meshes.push_back({item.mesh,{}});
+          }
         }
         if(!result->key.preview){
           result->picking.prepare_delta(scene,dirty,pickable);
