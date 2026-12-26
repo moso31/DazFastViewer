@@ -32,7 +32,7 @@ ApplicationSettings ApplicationSettings::load(const QString &file) {
     catch(const std::exception &){value.skin_lod=skin::default_lod;}
   }
   value.settings_tab=std::clamp(s->value("projectDialog/tab",0).toInt(),0,3);
-  for(const auto *key:{"libraries","saveFile","display","textures","materials","viewCache","skinLod","physics","characterDeformation"}) value.expanded[key]=s->value(QStringLiteral("projectDialog/expanded/")+key,true).toBool();
+  for(const auto *key:{"libraries","saveFile","display","textures","materials","viewCache","physics","characterDeformation"}) value.expanded[key]=s->value(QStringLiteral("projectDialog/expanded/")+key,true).toBool();
   return value;
 }
 void ApplicationSettings::save(const QString &file) const {

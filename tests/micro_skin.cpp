@@ -451,6 +451,136 @@ void detail_distance(){
   require(!near_surface(palm.positions,{},distant,far)&&refine(palm,{},distant,{far}).faces.empty(),
           "细节距离倍率改变了视锥范围");
 }
+void preview_hairs(){
+  const auto arm=plane(Zone::limb);
+  auto c=camera(.003f);c.width=c.height=384;
+  Settings settings;settings.hair_slot=2;settings.lod.first_budget=12000;
+  settings.retain_samples=true;settings.local_origin=true;
+  const auto original=refine(arm,{},c,settings);
+  require(original.hairs&&original.cuticle_steps&&original.samples,"四肢特写缺少毛干、毛鳞片或缓存");
+  auto hair_faces=[](const Detail &d){
+    return std::count_if(d.faces.begin(),d.faces.end(),[](const Face &f){return f.slot==2;});
+  };
+  int phases=0;size_t previous=0;
+  settings.preview=[&](Detail &&d,int pass){
+    require(pass==++phases&&d.hairs==original.hairs&&!d.cuticle_steps&&!d.samples,"近处预览没有保留全部细毛或提前生成了毛鳞片");
+    const size_t count=hair_faces(d);
+    require(count>previous&&count<size_t(hair_faces(original))&&d.positions.size()==d.normals.size(),"预览毛干几何没有按轮次细化");
+    previous=count;
+  };
+  const auto final=refine(arm,{},c,settings);
+  require(phases==2&&final.hairs==original.hairs&&final.cuticle_steps==original.cuticle_steps&&
+          final.positions==original.positions&&final.normals==original.normals&&
+          final.samples&&final.samples->strands.size()==original.hairs,"预览影响了最终细毛或重复写入缓存");
+  for(size_t i=0;i<original.hairs;++i)
+    require(final.samples->strands[i].seed==original.samples->strands[i].seed,"预览改变了毛根随机种子");
+  for(int mode=0;mode<2;++mode){
+    std::stop_source stop;
+    settings.profile.hair=mode!=0;settings.profile.hair_density=mode?0:1;
+    settings.preview=[&](Detail &&d,int pass){
+      require(pass==1&&!d.hairs&&!hair_faces(d),"关闭细毛或生毛比例为零时预览仍生成毛干");
+      stop.request_stop();
+    };
+    const auto cancelled=refine(arm,{},c,settings,stop.get_token());
+    require(stop.stop_requested()&&cancelled.faces.empty(),"毛发预览取消后仍然生成了完整网格");
+  }
+}
+void focus_preview(){
+  auto hand=plane(Zone::palm);
+  for(auto &p:hand.rest)p=p+P{.5422f,-.0237f,1.05f};
+  auto c=camera(.024f);c.width=c.height=640;
+  Settings settings;settings.lod.first_budget=12000;settings.lod.tiles=8;
+  const auto original=refine(hand,{},c,settings);
+  size_t last=0;
+  int phases=0;
+  settings.preview=[&](Detail &&d,int pass){
+    require(pass==++phases&&!d.samples&&d.positions.size()>last,"临时网格顺序错误或进入了精细视图缓存");
+    require(d.positions.size()<=hand.positions.size()+(pass==1?12000:48000),"预览顶点超出本轮上限");
+    if(pass==1){
+      const auto core=std::count_if(d.positions.begin(),d.positions.end(),[](auto p){
+        return std::abs(p.x)<.004f&&std::abs(p.y)<.004f;
+      });
+      require(core>d.positions.size()/2,"同一深度的首轮网格没有优先集中在画面中间");
+    }
+    last=d.positions.size();
+  };
+  const auto final=refine(hand,{},c,settings);
+  require(phases==2&&final.positions==original.positions&&final.normals==original.normals&&
+          final.faces.size()==original.faces.size(),"临时预览改变了最终精细几何");
+  std::stop_source cancel;
+  settings.preview=[&](Detail &&,int pass){require(pass==1,"取消后继续发布了网格");cancel.request_stop();};
+  require(refine(hand,{},c,settings,cancel.get_token()).faces.empty()&&cancel.stop_requested(),"取消预览仍然发布了最终结果");
+  // 左侧较近的窄片与居中的远处平面同时入镜。首轮应把大部分细分给窄片。
+  auto layers=hand;
+  for(const auto &p:hand.positions)layers.positions.push_back(p*.16f+P{-.0029f,0,-.014f});
+  layers.rest.insert(layers.rest.end(),hand.rest.begin(),hand.rest.end());
+  for(auto face:hand.faces){
+    for(auto &v:face.vertices)v+=4;
+    layers.faces.push_back(face);
+  }
+  cancel=std::stop_source{};
+  settings.preview=[&](Detail &&d,int pass){
+    const auto closer=std::count_if(d.positions.begin(),d.positions.end(),[](auto p){return p.z<-.01f;});
+    require(pass==1&&closer>d.positions.size()/2,"首轮没有优先细分侧面的近处皮肤");
+    cancel.request_stop();
+  };
+  refine(layers,{},c,settings,cancel.get_token());
+  require(cancel.stop_requested(),"前后两层皮肤未生成预览");
+  settings.lod.priority=false;phases=0;
+  settings.preview=[&](Detail &&,int){++phases;};
+  require(refine(hand,{},c,settings).positions==original.positions&&!phases,"关闭预览没有保留原渲染方式");
+}
+void progress_mesh(){
+  PreparedSurface prepared{plane(Zone::body)};
+  auto &s=prepared.surface;
+  for(auto &f:s.faces)for(auto &uv:f.uv)uv.x=float(f.slot);
+  auto c=camera(.024f);c.width=c.height=512;
+  Settings settings;settings.profile.pore_density=0;settings.need_base_normals=true;
+  settings.lod.first_budget=12000;settings.lod.passes=1;
+  auto &q=settings.lod.levels[2];q.budget=2300000;q.grid=1152;q.samples=4;
+  settings.prepared=&prepared;
+  settings.lod.progress=false;
+  int count=0;
+  settings.preview=[&](Detail &&,int pass){require(pass==++count,"预览顺序错误");};
+  auto original=refine(s,{},c,settings);
+  require(prepared.basis&&original.positions.size()>2000000&&count==1&&!original.progress_points,
+          "关闭部分显示时仍发布了中间网格，或者没有保存基面");
+  original.faces.clear();original.faces.shrink_to_fit();
+  auto basis=prepared.basis;
+  count=0;size_t picked=0;
+  settings.lod.progress=true;settings.retain_samples=true;
+  settings.preview=[&](Detail &&d,int pass){
+    require(pass==++count&&!d.samples,"临时网格重复提交或写入缓存");
+    if(pass==1)return;
+    require(pass==2&&d.positions.size()>12004&&d.positions.size()<original.positions.size()&&
+            d.normals.size()==d.positions.size()&&d.base_normals.size()==d.positions.size(),
+            "中间网格没有细化或丢失法线");
+    picked=d.positions.size()-s.positions.size();
+    std::map<std::pair<uint32_t,uint32_t>,int> seam;
+    for(const auto &f:d.faces)for(int k=0;k<3;++k){
+      const auto i=f.vertices[k],j=f.vertices[(k+1)%3];
+      require(i<d.positions.size()&&j<d.positions.size()&&f.uv[k].x==float(f.slot),"中间网格 UV 接缝或编号错误");
+      const auto a=d.positions[i],b=d.positions[j];
+      if(a.x==a.y&&b.x==b.y)++seam[std::minmax(i,j)];
+    }
+    require(seam.size()>10&&std::all_of(seam.begin(),seam.end(),[](const auto &e){return e.second==2;}),
+            "中间网格的基面对角线存在裂缝");
+  };
+  auto final=refine(s,{},c,settings);
+  require(count==2&&picked==final.progress_points&&picked&&prepared.basis==basis&&final.samples&&
+    final.positions==original.positions&&final.normals==original.normals,"优先采样改变了最终几何或未复用中间顶点");
+  original={};final={};
+  // 相机移动时基面可以共用，投影和可见区域必须重新计算。
+  c.transform.value[3]=.003f;
+  q.grid=420;settings.retain_samples=false;settings.lod.passes=2;
+  settings.keep_first=true;count=0;
+  settings.preview=[&](Detail &&,int pass){require(pass==2&&++count==1,"小幅平移后重复生成首轮");};
+  auto moved=refine(s,{},c,settings);
+  settings.prepared=nullptr;settings.preview={};
+  auto independent=refine(s,{},c,settings);
+  require(count==1&&moved.positions==independent.positions&&moved.normals==independent.normals,
+          "沿用基面后新视角与独立求值不一致");
+}
 void hand_distance(){
   auto hand=plane(Zone::palm);
   for(auto &v:hand.positions){v.x*=5;v.y*=10;}
@@ -765,7 +895,7 @@ void inspect(const char *file,const char *project,bool pan){
 }
 int main(int argc,char **argv)try{
   if(argc==4&&std::string_view(argv[3])=="--saved-pan"){inspect(argv[1],argv[2],true);return 0;}
-  profile();tessellation();mid_ridges();hand_ridges();hand_folds();finger_axis();foot_details();detail_distance();hand_distance();partial_view();adjacent_nails();closeup();weld();
+  profile();tessellation();mid_ridges();hand_ridges();hand_folds();finger_axis();foot_details();detail_distance();focus_preview();preview_hairs();progress_mesh();hand_distance();partial_view();adjacent_nails();closeup();weld();
   CameraState start;start.target={};start.yaw=0;start.pitch=-std::numbers::pi_v<float>*.5f;start.distance=.006f;
   auto tile=plane(Zone::palm);tile.faces[1].uv.fill({1,1});
   auto p=defaults;p.lod=0;

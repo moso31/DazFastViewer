@@ -22,8 +22,8 @@
 #include <atomic>
 
 namespace dfv::editor {
-enum class CaptureLayer {scene_thumbnail,ragdoll_pins,crowd_preview,viewport_stats};
-struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std::array<float,6> view{};float roll=0;};
+enum class CaptureLayer {scene_thumbnail,ragdoll_pins,crowd_preview,viewport_stats,skin_priority};
+struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std::array<float,6> view{};float roll=0;int skin_pass=0;};
 // 采样参数和可重建的视口画质；诊断可覆盖，降噪始终关闭。
 struct SamplingSettings : RenderQuality {
   double view_cache_mb=runtime::default_view_cache_mb;
@@ -159,7 +159,7 @@ class Renderer {
   struct RagdollRequest {uint64_t generation,revision;size_t target;std::vector<uint32_t> obstacles;std::promise<runtime::RagdollInputs> result;};
   std::deque<RagdollRequest> ragdoll_requests_;
   std::map<std::string,std::shared_ptr<const ir::Mesh>> liquid_frames_;
-  void capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera,CaptureLayer layer=CaptureLayer::scene_thumbnail);
+  void capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera,CaptureLayer layer=CaptureLayer::scene_thumbnail,int skin_pass=0);
   RenderQuality requested_render_quality_;
   skin::LodSettings requested_skin_lod_;
   std::atomic<double> requested_cache_mb_{runtime::default_view_cache_mb};

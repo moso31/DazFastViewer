@@ -41,8 +41,8 @@ class SkinLodPanel final:public QWidget {
     });
   }
   void count(QFormLayout *form,int group,const QString &id,const QString &caption,int &value,int initial,
-             int step,const QString &hint){
-    auto *spin=new QSpinBox;spin->setObjectName(id);spin->setRange(1,std::numeric_limits<int>::max());
+             int step,const QString &hint,int minimum=1,int maximum=std::numeric_limits<int>::max()){
+    auto *spin=new QSpinBox;spin->setObjectName(id);spin->setRange(minimum,maximum);
     spin->setKeyboardTracking(false);spin->setFocusPolicy(Qt::StrongFocus);spin->setSingleStep(step);
     spin->setValue(value);spin->setToolTip(hint);
     auto *label=new QLabel(caption);label->setToolTip(hint);form->addRow(label,spin);
@@ -55,6 +55,27 @@ class SkinLodPanel final:public QWidget {
 public:
   SkinLodPanel(QWidget *dialog,const skin::LodSettings &lod):draft_(lod),dialog_(dialog){
     auto *body=new QVBoxLayout(this);body->setContentsMargins(0,0,0,0);
+    auto *priority=parameter_widgets::checkbox(QStringLiteral("大网格优先显示近处细节"),"SkinLodPriority");
+    priority->setChecked(draft_.priority);body->addWidget(priority);
+    auto *options=new QWidget;auto *fields=new QFormLayout(options);fields->setContentsMargins(0,0,0,0);body->addWidget(options);
+    const auto &defaults=skin::default_lod;
+    count(fields,4,"SkinLodTiles",QStringLiteral("每边分区数"),draft_.tiles,defaults.tiles,1,
+      QStringLiteral("按画面深度和离中心的距离选取优先区域。8 表示 8 × 8 个分区，分区越多，首轮越集中。"),2,128);
+    count(fields,4,"SkinLodFirstBudget",QStringLiteral("首轮新增中点上限"),draft_.first_budget,defaults.first_budget,10000,
+      QStringLiteral("首轮临时网格的中点预算。降低可以更快看到纹理，增加可以保留更多细节。"));
+    count(fields,4,"SkinLodPasses",QStringLiteral("快速预览轮数"),draft_.passes,defaults.passes,1,
+      QStringLiteral("先显示近处，再扩大精细区域。每轮都会重新采样。使用 1 轮可尽快开始最终网格。"),1,3);
+    auto *progress=parameter_widgets::checkbox(QStringLiteral("最终细分时提前显示部分结果"),"SkinLodProgress");
+    progress->setChecked(draft_.progress);
+    progress->setToolTip(QStringLiteral("在足够大的网格上优先计算一批最终顶点，先显示更清晰的近处细节，再补齐其余部分。会增加一次网格上传。"));
+    fields->addRow(progress);
+    connect(progress,&QCheckBox::toggled,this,[this](bool on){draft_.progress=on;});
+    resets_[4].push_back([progress]{progress->setChecked(skin::default_lod.progress);});
+    options->setEnabled(draft_.priority);
+    connect(priority,&QCheckBox::toggled,this,[this,options](bool on){draft_.priority=on;options->setEnabled(on);});
+    resets_[4].push_back([priority]{priority->setChecked(skin::default_lod.priority);});
+    auto *guide=new QLabel(QStringLiteral("仅在高预算视图首次细分时预览，移动镜头会取消旧任务。最终网格仍按下方 LOD 参数生成。"));
+    guide->setWordWrap(true);body->addWidget(guide);
     auto *note=new QLabel(QStringLiteral("按画面短边覆盖的皮肤基型尺寸切换，单位为毫米。数值越大，细节保留得越远。全局倍率与每个角色的细节距离倍率相乘。"));
     note->setWordWrap(true);body->addWidget(note);
     auto *global=new QFormLayout;body->addLayout(global);

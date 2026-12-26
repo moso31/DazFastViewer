@@ -133,7 +133,8 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
   note(materials,QStringLiteral("关闭可减少材质计算，但毛孔、织物等表面细节会变平。几何置换保持原设置。"));
   auto *transparent=new QSpinBox;transparent->setObjectName("RenderTransparentBounces");transparent->setRange(1,32);transparent->setValue(application.render.transparent_bounces);materials->addRow(QStringLiteral("透明层数上限"),transparent);
   note(materials,QStringLiteral("默认 32。降低后可能加快重叠透明头发的计算，但较深层的发片、睫毛或透明物体可能变暗或不再透光。"));
-  auto *cache_form=new QFormLayout(section(render,"viewCache",QStringLiteral("皮肤与人群视图缓存")));
+  auto *skin_group=new QVBoxLayout(section(render,"viewCache",QStringLiteral("微观皮肤 LOD 与皮肤、人群视图缓存（本机全局）")));
+  auto *cache_form=new QFormLayout;skin_group->addLayout(cache_form);
   auto *capacity=parameter_widgets::number("ViewCacheMB");
   capacity->setMinimum(0);capacity->setDecimals(2);capacity->setSingleStep(64);capacity->setSuffix(QStringLiteral(" MB"));capacity->setValue(application.view_cache_mb);
   cache_form->addRow(QStringLiteral("缓存容量上限"),capacity);
@@ -145,8 +146,7 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
   QObject::connect(capacity,&QDoubleSpinBox::valueChanged,&dialog,show_usage);
   auto *timer=new QTimer(&dialog);QObject::connect(timer,&QTimer::timeout,&dialog,show_usage);timer->start(500);
   note(cache_form,QStringLiteral("皮肤和人群共用此上限，0 MB 关闭历史缓存。实际上限不超过物理内存和显存各自的一半。当前场景和渲染工作区另计。"));
-  auto *lod_layout=new QVBoxLayout(section(render,"skinLod",QStringLiteral("微观皮肤 LOD（本机全局）")));
-  auto *lod=new SkinLodPanel(&dialog,application.skin_lod);lod_layout->addWidget(lod);
+  auto *lod=new SkinLodPanel(&dialog,application.skin_lod);skin_group->addWidget(lod);
   auto *physics_page=page(QStringLiteral("物理"),"ProjectPhysicsPage");
   auto *physics_form=new QFormLayout(section(physics_page,"physics",QStringLiteral("快速物理")));
   auto *paused=new QCheckBox(QStringLiteral("暂停所有已启用的物理"));paused->setObjectName("PhysicsPaused");paused->setChecked(settings.physics.paused);physics_form->addRow(paused);

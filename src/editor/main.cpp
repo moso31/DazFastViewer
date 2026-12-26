@@ -389,6 +389,11 @@ class Editor final:public EditorWindow {
   uint64_t stats_epoch_=0;
   bool micro_navigation_test_=false;
   bool micro_cache_test_=false;
+  bool micro_priority_test_=false;
+  float priority_shift_=.04f;
+  std::optional<CameraState> priority_view_;
+  int priority_last_=0;
+  std::future<ViewportCapture> priority_capture_;
   double micro_original_range_=0;
   size_t micro_view_id_=0,micro_page_id_=0;
   uint64_t micro_session_=0,micro_preview_=0;
@@ -2065,6 +2070,37 @@ class Editor final:public EditorWindow {
       }
       // 切换镜头后不能用上一视角的完成状态通过截图验收。
       if(state.camera.epoch!=renderer_->input_camera().epoch||state.preview||state.crowds_pending)return;
+      if(micro_priority_test_&&document_&&state.generation==document_->generation&&state.presented_revision==snapshot_.revision){
+        // 读回与界面轮询之间可能已经提交了下一轮。始终采用读回那帧的轮次。
+        if(priority_capture_.valid()){
+          if(priority_capture_.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+            const auto frame=priority_capture_.get();priority_last_=frame.skin_pass;
+            const QImage image(frame.rgba.data(),frame.width,frame.height,QImage::Format_RGBA8888);
+            const auto file="priority-"+std::to_string(test_stage_)+"-"+std::to_string(frame.skin_pass)+".png";
+            if(!frame.skin_pass||!image.mirrored().save(QString::fromStdWString((output_/file).wstring()))){
+              finish_test(false,"无法保存微观网格预览");return;
+            }
+            if(test_stage_<2){
+              if(!priority_view_){priority_view_=renderer_->input_camera();micro_session_=state.sessions;}
+              auto v=*priority_view_;if(!test_stage_)v.target.x+=v.distance*priority_shift_;
+              ++test_stage_;priority_last_=0;
+              renderer_->camera_view({v.target.x,v.target.y,v.target.z,v.distance,v.yaw,v.pitch},v.roll);
+            }
+            return;
+          }
+          if(state.skin_pending)return;
+          renderer_->cancel_capture();priority_capture_={};
+        }
+        if(state.presented_epoch==state.requested_epoch&&state.samples>=4){
+          if(state.adapter.micro_pass&&state.adapter.micro_pass!=priority_last_){
+            priority_capture_=renderer_->capture(snapshot_.generation,snapshot_.revision,CaptureLayer::skin_priority);
+            return;
+          }
+          if(!state.skin_pending&&(test_stage_<2||micro_session_!=state.sessions||!state.adapter.micro_current_triangles||!priority_last_)){
+            finish_test(false,"微观优先预览、移动取消或完整网格验证失败");return;
+          }
+        }
+      }
       if(document_&&!state.skin_pending&&state.generation==document_->generation&&state.presented_revision==snapshot_.revision&&state.presented_epoch==state.requested_epoch&&state.samples>=(capture_seconds_>0?1:capture_samples_)) {
         if(test_stage_==0&&capture_view_){
           choose(-1);auto first=*capture_view_;
@@ -2387,7 +2423,9 @@ public:
   void workflow_test() {workflow_test_=true;self_test_=true;GetCursorPos(&workflow_cursor_);}
   void head_selection_test() {workflow_test();head_selection_test_=true;}
   void capture_test(QStringList targets={},bool front=false,bool head=false,int samples=16,double seconds=0,
-                    bool micro_navigation=false,bool micro_cache=false,bool stats=false) {
+                    bool micro_navigation=false,bool micro_cache=false,bool stats=false,bool priority=false,float shift=.04f) {
+    micro_priority_test_=priority;
+    if(shift>0&&std::isfinite(shift))priority_shift_=shift;
     stats_test_=stats;
     capture_test_=true;self_test_=true;micro_navigation_test_=micro_navigation||micro_cache;micro_cache_test_=micro_cache;
     capture_targets_=std::move(targets);capture_front_=front;capture_head_=head;
@@ -2899,6 +2937,8 @@ int main(int argc,char **argv) {
   parser.addOption({"viewport-stats-test",QStringLiteral("验证视口统计开关并保存带统计的呈现帧")});
   parser.addOption({"micro-navigation-test",QStringLiteral("验证微观近景移动、停稳与渲染设置切换")});
   parser.addOption({"micro-cache-test",QStringLiteral("验证微观近景抬头、低头、顶点页复用与开发者选项")});
+  parser.addOption({"micro-priority-test",QStringLiteral("验证高预算微观网格的优先预览、移动取消及最终画面")});
+  parser.addOption({"micro-priority-shift",QStringLiteral("优先预览验收时横移距离相对相机距离的比例"),"ratio","0.04"});
   parser.addOption({"render-profile",QStringLiteral("头部特写与材质消融实验计划 JSON"),"file"});
   parser.addOption({"render-profile-start-empty",QStringLiteral("性能诊断先渲染空场景，再按普通打开流程加载文件")});
   parser.addOption({"selection-test",QStringLiteral("验证指定标签或实例 ID 的射线点击与树选择，可重复"),"label"});
@@ -3028,10 +3068,11 @@ int main(int argc,char **argv) {
     if(parser.isSet("lazy-test")) editor.lazy_test();
     if(parser.isSet("workflow-test")) editor.workflow_test();
     if(parser.isSet("head-selection-test")) editor.head_selection_test();
-    if(parser.isSet("capture-test")||parser.isSet("viewport-stats-test")||parser.isSet("micro-navigation-test")||parser.isSet("micro-cache-test"))
+    if(parser.isSet("capture-test")||parser.isSet("viewport-stats-test")||parser.isSet("micro-navigation-test")||parser.isSet("micro-cache-test")||parser.isSet("micro-priority-test"))
       editor.capture_test(parser.values("capture-target"),parser.isSet("capture-front"),parser.isSet("capture-head"),
                           parser.value("capture-samples").toInt(),capture_seconds,
-                          parser.isSet("micro-navigation-test"),parser.isSet("micro-cache-test"),parser.isSet("viewport-stats-test"));
+                          parser.isSet("micro-navigation-test"),parser.isSet("micro-cache-test"),parser.isSet("viewport-stats-test"),parser.isSet("micro-priority-test"),
+                          parser.value("micro-priority-shift").toFloat());
     if(parser.isSet("ground-test")) editor.ground_test();
     if(parser.isSet("render-profile")) editor.render_profile(file_path(parser.value("render-profile")));
     if(parser.isSet("selection-test")) editor.selection_test(parser.values("selection-test"));

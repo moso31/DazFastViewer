@@ -14,9 +14,12 @@ namespace ccl {class Scene;class Shader;class Mesh;class Hair;class Object;class
 namespace dfv {
 struct AdapterStats {size_t meshes=0,instances=0,materials=0,textures=0,unique_triangles=0,triangles=0,camera_updates=0,material_updates=0,geometry_updates=0,instance_updates=0,curves=0,topology_updates=0,scene_updates=0,origin_updates=0;
   size_t micro_triangles=0,micro_hairs=0,micro_ridge_bytes=0;
-  size_t micro_current_triangles=0;
+  size_t micro_current_triangles=0,micro_progress_points=0;
   double micro_range_min=0,micro_range_max=0;
   bool micro_budget_limited=false;
+  int micro_pass=0;
+  double micro_setup_ms=0,micro_split_ms=0,micro_sample_ms=0,micro_finish_ms=0,micro_mesh_ms=0;
+  int micro_retries=0;
   runtime::CacheUsage skin_cache;
   size_t micro_reused=0,micro_history_vertices=0,micro_history_bytes=0;
 };
@@ -53,7 +56,7 @@ class CyclesAdapter {
     ccl::Mesh *base,*detail;
     ir::Transform placement;
     ir::Vec3 anchor;
-    float reuse_mm;
+    float reuse_mm,preview_mm;
     size_t history_vertices=0,history_faces=0,history_ridge_vertices=0;
   };
   std::vector<SkinView> skin_views_;
@@ -62,7 +65,9 @@ class CyclesAdapter {
   runtime::ViewCache<SkinBatch> skin_cache_;
   struct SkinWork;
   std::shared_ptr<SkinWork> skin_work_;
-  bool deferred_skin_=false,skin_dirty_=false;
+  struct SkinBase;
+  std::shared_ptr<SkinBase> skin_base_;
+  bool deferred_skin_=false,priority_skin_=false,skin_dirty_=false;
   ccl::Shader *vellus_shader_=nullptr;
   bool clear_skin(bool invalidate=true);
   void invalidate_skin_cache(const char *reason="几何、材质或可见性变化");
@@ -98,7 +103,9 @@ public:
   void load(const ir::Scene &scene);
   void skin_reference(const ir::Scene &rest,skin::Profiles profiles);
   // 编辑器只在镜头停稳后启动后台求值。只有提交需要持有 Cycles 场景锁。
-  void defer_skin(){deferred_skin_=true;}
+  void defer_skin(bool previews=false){deferred_skin_=true;priority_skin_=previews;}
+  bool skin_preview_ready() const;
+  bool nearby_skin()const;
   void skin_cache_pool(const std::shared_ptr<runtime::ViewCachePool> &pool){skin_cache_.bind(pool,"皮肤",false);}
   bool cached_skin_ready()const;
   void skin_cache_limit(size_t value);

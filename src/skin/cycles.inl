@@ -1,5 +1,5 @@
 // 在 adapter.cpp 的 dfv 命名空间内包含。工作线程只持有几何快照，绝不访问
-// Cycles、编辑器或会被下一次增量更新覆盖的 source_。
+// Cycles 场景、编辑器或会被下一次增量更新覆盖的 source_。
 namespace {
 double skin_view_distance(const ir::Camera &a,const ir::Camera &b,double limit_sq,bool within){
   const auto reject=std::numeric_limits<double>::infinity();
@@ -89,6 +89,68 @@ struct CyclesAdapter::SkinBatch {
       for(const auto &page:d.samples->pages)visit(page.get(),sizeof(*page));
   }
 };
+// 后台只写尚未绑定场景和材质的网格。提交阶段只移交对象所有权与标记更新。
+static std::unique_ptr<ccl::Mesh> skin_mesh(const skin::Detail &result,std::stop_token stop){
+  using namespace ccl;
+  const auto *table=result.samples.get();
+  const auto vertex_count=table?table->address.size():result.positions.size();
+  const auto face_count=table?table->triangles.size():result.faces.size();
+  if(!face_count||stop.stop_requested())return {};
+  auto detail=std::make_unique<Mesh>();
+  detail->resize_mesh(int(vertex_count),int(face_count));
+  auto *positions=detail->get_position_for_write();
+  auto *normals=detail->attributes.add(ATTR_STD_VERTEX_NORMAL)->data_for_write<packed_normal>();
+  for(size_t v=0;v<vertex_count;++v){
+    if(!(v&16383)&&stop.stop_requested())return {};
+    const auto *r=table?&table->at(v):nullptr;
+    positions[v]=vector(r?r->position:result.positions[v]);
+    const auto n=vector(r?r->normal:result.normals[v]);
+    normals[v]=packed_normal(dot(n,n)>.5f?n:make_float3(0,0,1));
+  }
+  if(!result.base_normals.empty()){
+    auto *normal=detail->attributes.add(ustring(skin_base_normal),TypeVector,ATTR_ELEMENT_VERTEX)->data_for_write<packed_float3>();
+    for(size_t v=0;v<result.base_normals.size();++v)normal[v]=vector(result.base_normals[v]);
+    for(size_t v=result.base_normals.size();v<vertex_count;++v)normal[v]=zero_float3();
+  }
+  if(!result.ridge.empty()){
+    auto *phase=detail->attributes.add(ustring(skin_ridge),TypeFloat2,ATTR_ELEMENT_VERTEX)->data_for_write<float2>();
+    for(size_t v=0;v<result.ridge.size();++v)phase[v]=make_float2(result.ridge[v].x,result.ridge[v].y);
+    for(size_t v=result.ridge.size();v<vertex_count;++v)phase[v]=make_float2(0,0);
+  }
+  auto *uv=detail->attributes.add(ATTR_STD_UV,ustring("UVMap"))->data_for_write<float2>();
+  auto &indices=detail->get_triangles();
+  auto &slots=detail->get_shader();
+  auto &smooth=detail->get_smooth();
+  // 先分配全部 Cycles 属性，再并行填不重叠的连续面段。跨 UV 缝的角最后覆盖。
+  auto fill=[&](size_t begin,size_t end){
+    for(size_t f=begin;f<end;++f){
+      if(!(f&16383)&&stop.stop_requested())return;
+      const auto &ids=table?table->triangles[f].vertices:result.faces[f].vertices;
+      for(int j=0;j<3;++j){
+        indices[3*f+j]=int(ids[j]);
+        const auto tex=table?table->uv[ids[j]]:result.faces[f].uv[j];
+        uv[3*f+j]=make_float2(tex.x,tex.y);
+      }
+      const auto flag=skin::SampleTable::smooth_bit;
+      slots[f]=int(table?table->triangles[f].flags&~flag:result.faces[f].slot);
+      smooth[f]=table?bool(table->triangles[f].flags&flag):result.faces[f].smooth;
+    }
+  };
+  if(face_count>300000){
+    constexpr size_t chunk=65536;
+    concurrency::parallel_for(size_t(0),(face_count+chunk-1)/chunk,[&](size_t i){
+      fill(i*chunk,std::min(face_count,(i+1)*chunk));
+    });
+  }else fill(0,face_count);
+  if(stop.stop_requested())return {};
+  if(table)for(const auto &seam:table->seams)uv[seam.corner]=make_float2(seam.uv.x,seam.uv.y);
+  detail->tag_position_modified();detail->compute_bounds();
+  return detail;
+}
+struct CyclesAdapter::SkinBase {
+  size_t target=SIZE_MAX;
+  skin::PreparedSurface data;
+};
 struct CyclesAdapter::SkinWork {
   struct Target {ccl::Object *object;std::vector<ccl::Shader *> shaders;ir::Transform placement;};
   std::vector<Target> targets;
@@ -98,7 +160,23 @@ struct CyclesAdapter::SkinWork {
     std::shared_ptr<const SkinBatch> batch;
     std::vector<skin::Detail> display;
     size_t extra_vertices=0,extra_bytes=0;
+    int pass=0;
+    double mesh_ms=0;
+    std::vector<std::unique_ptr<ccl::Mesh>> meshes;
+    void assemble(std::stop_token stop){
+      const auto start=std::chrono::steady_clock::now();
+      meshes.reserve(batch->details.size());
+      for(size_t i=0;i<batch->details.size()&&!stop.stop_requested();++i){
+        const auto &d=!display.empty()&&!display[i].faces.empty()?display[i]:batch->details[i];
+        meshes.push_back(skin_mesh(d,stop));
+      }
+      mesh_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    }
   };
+  // 只留最新一轮，避免首次加载材质时积压多个预览。
+  using Mailbox=std::atomic<std::shared_ptr<Built>>;
+  std::shared_ptr<Mailbox> mailbox=std::make_shared<Mailbox>();
+  std::shared_ptr<Built> preview;
   std::future<Built> task;
   std::stop_source stop;
   ~SkinWork(){stop.request_stop();}
@@ -110,17 +188,34 @@ void CyclesAdapter::skin_lod(const skin::LodSettings &value){
     return item.second.enabled&&!skin_lod_.same_level(value,item.second.lod);
   });
   skin_lod_=value;
+  if(!value.priority)skin_base_.reset();
   if(affected)update_skin();
+  else if(skin_work_&&!skin_work_->cached)cancel_skin();
 }
 void CyclesAdapter::skin_cache_limit(size_t value){
+  skin_base_.reset();
   skin_cache_.resize(value);stats_.skin_cache=skin_cache_.usage();
   if(skin_work_)cancel_skin();
   if(stats_.micro_history_bytes>skin_cache_.limit())skin_dirty_=true;
+}
+bool CyclesAdapter::skin_preview_ready()const{
+  return skin_work_&&skin_work_->preview&&!skin_work_->stop.stop_requested();
+}
+bool CyclesAdapter::nearby_skin()const{
+  if(!priority_skin_||!skin_lod_.priority||!skin_camera_||skin_views_.empty())return false;
+  // 始终相对生成网格的原机位，不能逐次漂移。
+  double limit_sq=std::numeric_limits<double>::max();
+  for(const auto &v:skin_views_){
+    if(v.preview_mm<=0)return false;
+    limit_sq=std::min(limit_sq,skin_limit_sq(v.placement,v.preview_mm));
+  }
+  return std::isfinite(skin_view_distance(*skin_camera_,source_.camera,limit_sq,true));
 }
 bool CyclesAdapter::cached_skin_ready()const{
   return skin_work_&&skin_work_->cached&&!skin_work_->stop.stop_requested();
 }
 void CyclesAdapter::invalidate_skin_cache(const char *reason){
+  skin_base_.reset();
   skin_cache_.clear(reason);stats_.skin_cache=skin_cache_.usage();stats_.micro_reused=0;
 }
 
@@ -146,7 +241,9 @@ bool CyclesAdapter::clear_skin(bool invalidate){
   if(invalidate)invalidate_skin_cache();
   skin_camera_.reset();
   stats_.micro_history_vertices=stats_.micro_history_bytes=0;
-  stats_.micro_current_triangles=0;stats_.micro_budget_limited=false;
+  stats_.micro_current_triangles=0;stats_.micro_budget_limited=false;stats_.micro_pass=0;
+  stats_.micro_setup_ms=stats_.micro_split_ms=stats_.micro_sample_ms=stats_.micro_finish_ms=stats_.micro_mesh_ms=0;
+  stats_.micro_retries=0;stats_.micro_progress_points=0;
   stats_.micro_range_min=stats_.micro_range_max=0;
   if(skin_views_.empty())return false;
   for(const auto &v:skin_views_){
@@ -160,7 +257,7 @@ bool CyclesAdapter::clear_skin(bool invalidate){
 void CyclesAdapter::update_skin(bool camera_only){
   cancel_skin();
   if(!camera_only){skin_camera_.reset();invalidate_skin_cache();}
-  if(deferred_skin_&&skin_camera_&&!skin_views_.empty()){
+  if(deferred_skin_&&!stats_.micro_pass&&skin_camera_&&!skin_views_.empty()){
     double limit_sq=std::numeric_limits<double>::max();
     for(const auto &v:skin_views_)limit_sq=std::min(limit_sq,skin_limit_sq(v.placement,v.reuse_mm));
     if(std::isfinite(skin_view_distance(*skin_camera_,source_.camera,limit_sq,true))){
@@ -174,7 +271,12 @@ bool CyclesAdapter::prepare_skin(){
   // 不覆盖运行中的 future。即使用户马上又开始平移，也不会因析构 future 等待旧任务。
   if(skin_work_){
     auto &work=*skin_work_;
-    if(work.task.valid()&&work.task.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return false;
+    if(work.task.valid()&&work.task.wait_for(std::chrono::seconds(0))!=std::future_status::ready){
+      if(work.stop.stop_requested())return false;
+      if(auto latest=work.mailbox->exchange({}))work.preview=std::move(latest);
+      return bool(work.preview);
+    }
+    work.preview.reset();
     if(!work.stop.stop_requested())return true;
     skin_work_.reset();
   }
@@ -250,22 +352,62 @@ bool CyclesAdapter::prepare_skin(){
       if(input.parts.size()==group.members().size())add(render.object,render.shaders,std::move(input));
     }
   }
-  if(!inputs.empty()&&geometry){
+  if(!inputs.empty()){
+    const bool priority=priority_skin_&&skin_lod_.priority&&!work->cached;
+    if(priority&&inputs.size()==1&&nearby_skin())inputs.front().settings.keep_first=true;
+    // 旧任务退出后才启动下一次求值。换姿势等操作只断开引用，不改写工作线程的数据。
+    const bool prepare=priority&&skin_cache_.enabled();
+    if(prepare&&!skin_base_)skin_base_=std::make_shared<SkinBase>();
+    auto mailbox=work->mailbox;
     auto build=[inputs=std::move(inputs),camera=centre,stop=work->stop.get_token(),cached=work->cached,
-                history=std::move(history),limit=skin_cache_.limit()]{
+                base=prepare?skin_base_:nullptr,
+                history=std::move(history),limit=skin_cache_.limit(),priority,mailbox,geometry]{
       SkinWork::Built result;
       auto fresh=cached?nullptr:std::make_shared<SkinBatch>();
-      if(fresh){fresh->camera=camera;fresh->details.reserve(inputs.size());}
-      std::vector<std::vector<skin::Face>> bases(inputs.size());
+      if(fresh){fresh->camera=camera;fresh->details.resize(inputs.size());fresh->names.resize(inputs.size());}
+      // 按投影步长排序，缓存和提交仍使用原来的角色索引。
+      std::vector<std::pair<float,size_t>> order;
       for(size_t i=0;i<inputs.size();++i){
+        const auto &input=inputs[i];
+        float score=0;
+        if(priority&&inputs.size()>1){
+          const auto &points=input.graft?input.graft->positions():input.parts.front().mesh.positions;
+          score=skin::priority_step(points,input.xf,camera,input.settings.profile,input.settings.lod);
+        }
+        order.emplace_back(score,i);
+      }
+      std::sort(order.begin(),order.end());
+      bool sent=false;
+      std::vector<std::vector<skin::Face>> bases(inputs.size());
+      for(auto [score,i]:order){
         if(stop.stop_requested())return SkinWork::Built{};
         const auto &input=inputs[i];
-        auto s=input.surface(camera,bool(cached),stop);
+        if(!geometry)continue;
+        skin::PreparedSurface local;
+        auto *prepared=&local;
+        if(base&&!sent&&base->target==i)prepared=&base->data;
+        else{
+          local.surface=input.surface(camera,bool(cached),stop);
+          if(stop.stop_requested())return SkinWork::Built{};
+          if(base&&!sent&&!local.surface.faces.empty()&&local.fits(limit)){
+            base->target=i;base->data=std::move(local);prepared=&base->data;
+          }
+        }
+        auto &s=prepared->surface;
         if(fresh){
-          fresh->names.push_back(input.name);
+          fresh->names[i]=input.name;
           auto settings=input.settings;
+          if(prepared!=&local)settings.prepared=prepared;
           settings.cache_limit=limit-std::min(limit,fresh->bytes);
-          auto &d=fresh->details.emplace_back(skin::refine(s,input.xf,camera,settings,stop));
+          if(priority&&!sent)settings.preview=[&](skin::Detail &&preview,int pass){
+            if(stop.stop_requested())return;
+            auto batch=std::make_shared<SkinBatch>();batch->camera=camera;batch->complete=false;
+            batch->details.resize(inputs.size());batch->details[i]=std::move(preview);sent=true;
+            auto frame=std::make_shared<SkinWork::Built>();frame->batch=std::move(batch);frame->pass=pass;
+            frame->assemble(stop);
+            if(!stop.stop_requested())mailbox->store(std::move(frame));
+          };
+          auto &d=fresh->details[i];d=skin::refine(s,input.xf,camera,settings,stop);
           if(!d.samples&&!d.faces.empty())fresh->complete=false;
           if(!d.faces.empty())fresh->limit_sq=std::min(fresh->limit_sq,skin_limit_sq(input.xf,d.reuse_mm));
           if(d.samples){
@@ -274,10 +416,15 @@ bool CyclesAdapter::prepare_skin(){
           }
           fresh->bytes+=d.bytes();fresh->reused+=d.reused;
         }
-        bases[i]=std::move(s.faces);
+        if(!history.empty()){
+          if(prepared==&local)bases[i]=std::move(s.faces);
+          else bases[i]=s.faces;
+        }
       }
       result.batch=cached?cached:fresh;
-      if(history.empty()||!result.batch->complete||result.batch->bytes>=limit||result.batch->details.size()!=inputs.size())return result;
+      if(history.empty()||!result.batch->complete||result.batch->bytes>=limit||result.batch->details.size()!=inputs.size()){
+        result.assemble(stop);return result;
+      }
       // 只从能与新视图一起驻留的历史记录中选择。预先按未去重的总顶点数
       // 给附加几何、UV、三角形和加速结构留空间，不挤占当前镜头的细分额度。
       // 每个历史顶点按两个三角形计，预留位置、法线、面角属性和 BVH 的开销。
@@ -313,6 +460,7 @@ bool CyclesAdapter::prepare_skin(){
           result.extra_vertices+=d.positions.size()-current.samples->address.size();
       }
       result.extra_bytes=result.extra_vertices*bytes_per_vertex+ridge_bytes;
+      result.assemble(stop);
       return result;
     };
     work->task=std::async(deferred_skin_?std::launch::async:std::launch::deferred,std::move(build));
@@ -324,10 +472,11 @@ bool CyclesAdapter::commit_skin(){
   using namespace ccl;
   if(!skin_work_||skin_work_->stop.stop_requested())return false;
   auto work=std::move(skin_work_);
-  auto built=work->task.valid()?work->task.get():SkinWork::Built{work->cached};
+  auto built=work->preview?std::move(*work->preview):work->task.valid()?work->task.get():SkinWork::Built{work->cached};
+  work->preview.reset();
   const auto &batch=built.batch;
   if(batch&&batch->details.size()!=work->targets.size())throw std::runtime_error("微观网格与角色数量不匹配");
-  if(batch&&!batch->bytes&&!skin_views_.empty()&&skin_camera_&&skin_cache_.enabled()&&
+  if(batch&&!built.pass&&!batch->bytes&&!stats_.micro_pass&&!skin_views_.empty()&&skin_camera_&&skin_cache_.enabled()&&
      stats_.micro_history_bytes<=skin_cache_.limit()&&
      std::isfinite(skin_view_distance(*skin_camera_,batch->camera,1,false))){
     // 原地转向空白处，原网格可一直留在场景中。远离角色则正常回收。
@@ -338,6 +487,7 @@ bool CyclesAdapter::commit_skin(){
   bool changed=clear_skin(false);skin_dirty_=false;
   if(!batch)return changed;
   stats_.micro_range_min=work->min_range;stats_.micro_range_max=work->max_range;
+  stats_.micro_pass=built.pass;stats_.micro_mesh_ms=built.mesh_ms;
   skin_camera_=batch->camera;
   const auto &results=batch->details;
   for(size_t i=0;i<results.size();++i){
@@ -346,7 +496,8 @@ bool CyclesAdapter::commit_skin(){
     const auto vertex_count=table?table->address.size():result.positions.size();
     const auto face_count=table?table->triangles.size():result.faces.size();
     if(!face_count)continue;
-    auto &[object,shaders,placement]=work->targets[i];
+    // 同一个目标还要提交后续预览和最终网格，细毛材质只追加到本轮的副本。
+    auto [object,shaders,placement]=work->targets[i];
     if(result.hairs){
       if(!vellus_shader_){
         vellus_shader_=scene_.create_node<Shader>();
@@ -355,50 +506,25 @@ bool CyclesAdapter::commit_skin(){
       }
       shaders.push_back(vellus_shader_);
     }
-    auto *detail=scene_.create_node<Mesh>();
-    detail->resize_mesh(int(vertex_count),int(face_count));
-    auto *positions=detail->get_position_for_write();
-    auto *normals=detail->attributes.add(ATTR_STD_VERTEX_NORMAL)->data_for_write<packed_normal>();
-    for(size_t v=0;v<vertex_count;++v){
-      const auto *r=table?&table->at(v):nullptr;
-      positions[v]=vector(r?r->position:result.positions[v]);
-      const auto n=vector(r?r->normal:result.normals[v]);
-      normals[v]=packed_normal(dot(n,n)>.5f?n:make_float3(0,0,1));
-    }
-    if(!result.base_normals.empty()){
-      auto *normal=detail->attributes.add(ustring(skin_base_normal),TypeVector,ATTR_ELEMENT_VERTEX)->data_for_write<packed_float3>();
-      for(size_t v=0;v<result.base_normals.size();++v)normal[v]=vector(result.base_normals[v]);
-      for(size_t v=result.base_normals.size();v<vertex_count;++v)normal[v]=zero_float3();
-    }
-    if(!result.ridge.empty()){
-      auto *phase=detail->attributes.add(ustring(skin_ridge),TypeFloat2,ATTR_ELEMENT_VERTEX)->data_for_write<float2>();
-      for(size_t v=0;v<result.ridge.size();++v)phase[v]=make_float2(result.ridge[v].x,result.ridge[v].y);
-      for(size_t v=result.ridge.size();v<vertex_count;++v)phase[v]=make_float2(0,0);
-      stats_.micro_ridge_bytes+=vertex_count*sizeof(float2);
-    }
-    auto *uv=detail->attributes.add(ATTR_STD_UV,ustring("UVMap"))->data_for_write<float2>();
-    for(size_t f=0;f<face_count;++f){
-      const auto &ids=table?table->triangles[f].vertices:result.faces[f].vertices;
-      for(int j=0;j<3;++j){
-        detail->get_triangles()[3*f+j]=int(ids[j]);
-        const auto tex=table?table->uv[ids[j]]:result.faces[f].uv[j];
-        uv[3*f+j]=make_float2(tex.x,tex.y);
-      }
-      const auto flag=skin::SampleTable::smooth_bit;
-      detail->get_shader()[f]=int(table?table->triangles[f].flags&~flag:result.faces[f].slot);
-      detail->get_smooth()[f]=table?bool(table->triangles[f].flags&flag):result.faces[f].smooth;
-    }
-    if(table)for(const auto &seam:table->seams)uv[seam.corner]=make_float2(seam.uv.x,seam.uv.y);
+    auto mesh=built.meshes.empty()?skin_mesh(result,{}):std::move(built.meshes[i]);
+    auto *detail=mesh.get();
+    // 与 Scene::create_node<Mesh>() 一致，将已装配的离线节点挂入场景。
+    detail->set_owner(&scene_);scene_.geometry.push_back(std::move(mesh));
+    scene_.geometry_manager->tag_update(&scene_,GeometryManager::MESH_ADDED);
+    if(!result.ridge.empty())stats_.micro_ridge_bytes+=vertex_count*sizeof(float2);
     bind_geometry_shaders(scene_,*detail,shaders);
-    detail->tag_position_modified();detail->compute_bounds();detail->tag_update(&scene_,true);
+    detail->tag_update(&scene_,true);
     // Cycles 对场景内全部被修改的 Mesh 执行真实置换，即使没有可见实例。
     // 原网格在近景仍供常规 Delta 复用。必须保留一个有效的 Object，否则
     // mesh_displace.cpp 将 OBJECT_NONE 传入 shader_eval_displace，导致 GPU 非法访存。
     auto *base=static_cast<Mesh *>(object->get_geometry());
     auto *holder=scene_.create_node<Object>();
     holder->set_geometry(base);holder->set_tfm(object->get_tfm());holder->set_visibility(0);holder->tag_update(&scene_);
-    skin_views_.push_back({object,holder,base,detail,placement,result.origin,result.reuse_mm});
     const auto &current=results[i];
+    skin_views_.push_back({object,holder,base,detail,placement,result.origin,result.reuse_mm,current.preview_mm});
+    stats_.micro_setup_ms+=current.setup_ms;stats_.micro_split_ms+=current.split_ms;
+    stats_.micro_sample_ms+=current.sample_ms;stats_.micro_finish_ms+=current.finish_ms;
+    stats_.micro_retries+=current.retries;stats_.micro_progress_points+=current.progress_points;
     const size_t current_faces=current.samples?current.samples->triangles.size():current.faces.size();
     stats_.micro_current_triangles+=current_faces-std::min(current_faces,size_t(base->num_triangles()));
     stats_.micro_budget_limited|=current.budget_limited;
@@ -414,6 +540,10 @@ bool CyclesAdapter::commit_skin(){
     object->set_geometry(detail);object->tag_update(&scene_);
     stats_.micro_triangles+=face_count-base->num_triangles();stats_.micro_hairs+=result.hairs;
     changed=true;
+  }
+  if(built.pass){
+    skin_dirty_=true;skin_work_=std::move(work);
+    return changed;
   }
   skin_cache_.commit(batch->camera,batch->complete?batch:nullptr,batch->bytes,bool(work->cached));
   stats_.skin_cache=skin_cache_.usage();

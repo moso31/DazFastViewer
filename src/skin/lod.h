@@ -18,6 +18,8 @@ struct LodLevel {
 
 struct LodSettings {
   double multiplier=1;
+  bool priority=true,progress=true;
+  int tiles=8,first_budget=64000,passes=2;
   std::array<LodLevel,4> levels{{
     {388,1,1.5,235000,160,28000},
     {620,1.25,1.1,510000,228,54000},
@@ -31,6 +33,8 @@ struct LodSettings {
   }
 
   void validate()const{
+    if(tiles<2||tiles>128||first_budget<1||passes<1||passes>3)
+      throw std::invalid_argument("近处优先需要每边 2 至 128 个分区、正的中点上限和 1 至 3 轮预览");
     const auto positive=[](double x){return x>0&&x<=std::numeric_limits<float>::max()&&float(x)>0;};
     if(!positive(multiplier))throw std::invalid_argument("微观皮肤全局距离倍率必须为正数");
     for(size_t i=0;i<levels.size();++i){

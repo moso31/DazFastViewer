@@ -2,6 +2,7 @@
 #include "render_ir/scene.h"
 #include "skin/profile.h"
 #include "skin/lod.h"
+#include <functional>
 #include <memory>
 #include <span>
 #include <stop_token>
@@ -29,6 +30,13 @@ struct Surface {
   void append(const ir::Mesh &mesh,std::span<const ir::Triangle> triangles,
               std::span<const uint32_t> vertices={},uint32_t offset=0);
 };
+// 仅供同一个只读的角色快照连续换镜头。由串行的几何工作线程持有。
+struct Basis;
+struct PreparedSurface {
+  Surface surface;
+  std::shared_ptr<const Basis> basis;
+  bool fits(size_t limit)const;
+};
 struct SampleTable;
 struct Detail {
   std::vector<Vec3> positions;
@@ -40,10 +48,12 @@ struct Detail {
   // 仅在中景指腹可分辨时存在。未取模的相位（弧度）与对象空间凹凸振幅（米）。
   std::vector<ir::Vec2> ridge;
   size_t hairs=0,cuticle_steps=0;
-  float reuse_mm=.005f;
+  float reuse_mm=.005f,preview_mm=0;
   std::shared_ptr<const SampleTable> samples;
-  size_t reused=0;
+  size_t reused=0,progress_points=0;
   bool budget_limited=false;
+  double setup_ms=0,split_ms=0,sample_ms=0,finish_ms=0;
+  int retries=0;
   size_t bytes()const;
 };
 struct Settings {
@@ -55,9 +65,16 @@ struct Settings {
   std::shared_ptr<const SampleTable> previous;
   size_t cache_limit=SIZE_MAX;
   LodSettings lod;
+  // 只在异步视口求值时提供。中间网格不写入最终视图的缓存。
+  std::function<void(Detail &&,int)> preview;
+  PreparedSurface *prepared=nullptr;
+  bool keep_first=false;
 };
 bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera,
                   const Profile &profile=defaults,const LodSettings &lod=default_lod);
+// 多角色时先处理投影步长较小的可见皮肤。
+float priority_step(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera,
+                    const Profile &profile,const LodSettings &lod);
 // 空结果沿用原网格。只为当前镜头生成渲染几何，编辑控制笼保持不变。
 Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Camera &camera,Settings settings,
               std::stop_token stop={});

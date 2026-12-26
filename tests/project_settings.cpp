@@ -186,6 +186,24 @@ int main(int argc,char **argv) {
       auto *start=d->findChild<QDoubleSpinBox *>("SkinLod2BlendStart");
       auto *range=d->findChild<QDoubleSpinBox *>("SkinLodMultiplier");
       auto *last=d->findChild<QSpinBox *>("SkinLod2MidBudget");
+      auto *group=d->findChild<QWidget *>("viewCacheSection");
+      auto *collapse=d->findChild<QToolButton *>("viewCacheCollapse");
+      auto *priority=d->findChild<QCheckBox *>("SkinLodPriority");
+      auto *tiles=d->findChild<QSpinBox *>("SkinLodTiles");
+      auto *first=d->findChild<QSpinBox *>("SkinLodFirstBudget");
+      auto *passes=d->findChild<QSpinBox *>("SkinLodPasses");
+      auto *progress=d->findChild<QCheckBox *>("SkinLodProgress");
+      require(group&&collapse&&!d->findChild<QToolButton *>("skinLodCollapse")&&group->isAncestorOf(levels)&&
+              group->isAncestorOf(priority)&&group->findChild<QDoubleSpinBox *>("ViewCacheMB"),"微观皮肤与视图缓存未共用折叠组");
+      require(priority&&priority->isChecked()&&progress&&progress->isChecked()&&tiles&&first&&passes&&tiles->value()==8&&
+              first->value()==dfv::skin::default_lod.first_budget&&passes->value()==2,"近处优先的默认设置错误");
+      collapse->click();require(!priority->isVisible()&&!levels->isVisible(),"折叠缓存时仍显示 LOD");
+      collapse->click();priority->click();require(!tiles->isEnabled()&&!first->isEnabled()&&!passes->isEnabled()&&!progress->isEnabled(),"关闭预览仍可编辑分区");
+      priority->click();QApplication::processEvents();
+      if(argc>1){
+        page->ensureWidgetVisible(priority,50,210);QApplication::processEvents();
+        d->grab().save(QString::fromLocal8Bit(argv[1])+"/priority.png");
+      }
       require(levels&&levels->count()==4&&levels->currentIndex()==2&&!levels->findChild<QScrollArea *>()&&
               range&&start&&last&&start->value()==76&&last->value()==105000,"微观皮肤全局页的档位、滚动区或默认值错误");
       d->resize(760,460);QApplication::processEvents();page->ensureWidgetVisible(start);QApplication::processEvents();
@@ -214,6 +232,7 @@ int main(int argc,char **argv) {
       require(active_preferences.skin_lod==dfv::skin::default_lod&&d->findChild<QLabel *>("ProjectSettingsStatus")->text().contains("LOD 2"),
               "乱序的距离覆盖了当前配置或没有提示具体档位");
       end->setValue(680);last->setValue(215000);
+      tiles->setValue(12);first->setValue(72000);passes->setValue(1);progress->click();priority->click();
       d->findChild<QSpinBox *>("SkinLod0Grid")->setValue(444);
       buttons(d)->button(QDialogButtonBox::Apply)->click();
       require(active_preferences.skin_lod.multiplier==24.25&&active_preferences.skin_lod.levels[2].fade_end==680&&
@@ -224,6 +243,7 @@ int main(int argc,char **argv) {
     }),"保存微观皮肤设置失败");
     loaded=dfv::editor::ProjectSettings::load(file);preferences=dfv::editor::ApplicationSettings::load(preferences_file);
     require(preferences.skin_lod==active_preferences.skin_lod&&preferences.skin_lod.levels[0].grid==444&&
+            !preferences.skin_lod.priority&&!preferences.skin_lod.progress&&preferences.skin_lod.tiles==12&&preferences.skin_lod.first_budget==72000&&preferences.skin_lod.passes==1&&
             preferences.skin_lod.levels[2].mid_budget==215000&&preferences.skin_lod.levels[1]==dfv::skin::default_lod.levels[1],
             "微观设置重载丢失或不同档位串值");
     require(!dialog_test([&](QDialog *d){
@@ -233,7 +253,9 @@ int main(int argc,char **argv) {
       require(d->findChild<QDoubleSpinBox *>("SkinLod2FadeEnd")->value()==448&&global->value()==24.25&&
               d->findChild<QSpinBox *>("SkinLod0Grid")->value()==444,"恢复本档影响了其他档位");
       d->findChild<QPushButton *>("SkinLodResetAll")->click();
-      require(global->value()==1&&d->findChild<QSpinBox *>("SkinLod0Grid")->value()==388,"恢复全部微观档位失败");
+      require(d->findChild<QCheckBox *>("SkinLodPriority")->isChecked()&&d->findChild<QCheckBox *>("SkinLodProgress")->isChecked()&&
+              d->findChild<QSpinBox *>("SkinLodTiles")->value()==8&&
+              d->findChild<QSpinBox *>("SkinLodPasses")->value()==2&&global->value()==1&&d->findChild<QSpinBox *>("SkinLod0Grid")->value()==388,"恢复全部微观档位失败");
       buttons(d)->button(QDialogButtonBox::Cancel)->click();
     })&&preferences.skin_lod.multiplier==24.25,"取消错误地保存了重置后的微观设置");
     for(int limit:{512,1024,2048,4096,0}){preferences.render.texture_limit=limit;preferences.save(preferences_file);require(dfv::editor::ApplicationSettings::load(preferences_file).render.texture_limit==limit,"纹理精度重新启动后被重置");}

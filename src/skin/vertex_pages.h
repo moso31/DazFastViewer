@@ -47,11 +47,12 @@ struct SampleTable {
   std::vector<Triangle> triangles;
   std::vector<ir::Vec2> uv;
   std::vector<Seam> seams;
-  void pack_faces(const Detail &detail){
+  void pack_faces(const Detail &detail,std::stop_token stop){
     triangles.reserve(detail.faces.size());
     uv.resize(detail.positions.size());
     std::vector<uint8_t> assigned(uv.size());
     for(const auto &f:detail.faces){
+      if(!(triangles.size()&16383)&&stop.stop_requested())return;
       const auto start=uint32_t(3*triangles.size());
       triangles.push_back({f.vertices,f.slot|(f.smooth?smooth_bit:0u)});
       for(int j=0;j<3;++j){

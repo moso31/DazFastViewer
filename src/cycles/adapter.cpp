@@ -441,8 +441,10 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
     synchronize(next);return;
   }
   const bool skin_geometry=!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.materials.empty();
-  const bool skin_changed=skin_enabled()&&(skin_geometry||delta.camera||(!navigating&&camera_navigation_));
-  if(skin_geometry&&(!skin_views_.empty()||skin_work_||skin_cache_.usage().entries))clear_skin();
+  // 停止导航后的短暂低采样阶段可以同时计算微观网格。只变采样率时保留该任务。
+  const bool early=priority_skin_&&skin_lod_.priority;
+  const bool skin_changed=skin_enabled()&&(skin_geometry||delta.camera||(!early&&!navigating&&camera_navigation_));
+  if(skin_geometry&&(!skin_views_.empty()||skin_work_||skin_base_||skin_cache_.usage().entries))clear_skin();
   else if(skin_changed)cancel_skin();
   if(delta.options) {environment(*delta.options);source_.options=*delta.options;}
   if(delta.camera||(camera_navigation_&&!navigating)) {
@@ -533,6 +535,6 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
     }
     if(!delta.instances.empty()) {const auto matrix=transform(graft_transform(grafts_[render.group],source_,render.parts),render_origin_);if(render.object->get_tfm()!=matrix) {render.object->set_tfm(matrix);render.object->tag_update(&scene_);}}
   }
-  if(skin_changed&&!navigating)update_skin(!skin_geometry);
+  if(skin_changed&&(!navigating||early))update_skin(!skin_geometry);
 }
 }

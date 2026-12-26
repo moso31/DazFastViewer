@@ -101,13 +101,15 @@ class ViewportStats {
       range=QString::number(a.micro_range_min,'g',4);
       if(a.micro_range_min!=a.micro_range_max)range+=QStringLiteral("–")+QString::number(a.micro_range_max,'g',4);
       range+=QStringLiteral("×");
-      if(a.micro_budget_limited)range+=QStringLiteral(" · 受网格预算限制");
+      if(a.micro_pass)range+=QStringLiteral(" · 近处预览 %1").arg(a.micro_pass);
+      else if(a.micro_budget_limited)range+=QStringLiteral(" · 受网格预算限制");
       else if(!a.micro_current_triangles)range+=QStringLiteral(" · 未新增细分");
     }
-    row(178,QStringLiteral("细节距离倍率"),state.skin_pending?waiting:range);
-    row(200,QStringLiteral("当前微观新增三角面"),state.skin_pending?waiting:QLocale(QLocale::Chinese).toString(qulonglong(a.micro_current_triangles)));
+    const bool pending=state.skin_pending&&!(a.micro_pass&&ready);
+    row(178,QStringLiteral("细节距离倍率"),pending?waiting:range);
+    row(200,QStringLiteral("当前微观新增三角面"),pending?waiting:QLocale(QLocale::Chinese).toString(qulonglong(a.micro_current_triangles)));
     const auto ms=state.skin_build_ms+state.skin_commit_ms;
-    row(222,QStringLiteral("上次微观准备与提交"),state.skin_pending?waiting:ms>0?QString::number(ms,'f',1)+" ms":QStringLiteral("—"));
+    row(222,QStringLiteral("上次微观准备与提交"),pending?waiting:ms>0?QString::number(ms,'f',1)+" ms":QStringLiteral("—"));
   }
 public:
   void update(RenderStatus &state,const runtime::CacheSummary &cache,int device,double time,float dpi,bool ready){
