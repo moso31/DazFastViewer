@@ -45,7 +45,7 @@ struct SkinInput {
   skin::Surface surface(const ir::Camera &camera,bool topology_only,std::stop_token stop)const{
     skin::Surface s;
     if(graft){
-      if(!topology_only&&!skin::near_surface(graft->positions(),xf,camera))return {};
+      if(!topology_only&&!skin::near_surface(graft->positions(),xf,camera,settings.profile))return {};
       std::vector<std::span<const ir::Vec3>> refs;
       for(size_t i=0;i<parts.size();++i){
         if(stop.stop_requested())return {};
@@ -57,7 +57,7 @@ struct SkinInput {
     }else{
       const auto &part=parts.front();const auto &mesh=part.mesh;
       if(!topology_only){
-        if(!skin::near_surface(mesh.positions,xf,camera))return {};
+        if(!skin::near_surface(mesh.positions,xf,camera,settings.profile))return {};
         s.positions=subd.evaluate(mesh.positions);s.rest=subd.evaluate(part.rest);
       }
       s.append(mesh,subd.active()?subd.triangles():mesh.triangles);
@@ -92,6 +92,7 @@ struct CyclesAdapter::SkinBatch {
 struct CyclesAdapter::SkinWork {
   struct Target {ccl::Object *object;std::vector<ccl::Shader *> shaders;ir::Transform placement;};
   std::vector<Target> targets;
+  double min_range=0,max_range=0;
   std::shared_ptr<const SkinBatch> cached;
   struct Built {
     std::shared_ptr<const SkinBatch> batch;
@@ -136,6 +137,8 @@ bool CyclesAdapter::clear_skin(bool invalidate){
   if(invalidate)invalidate_skin_cache();
   skin_camera_.reset();
   stats_.micro_history_vertices=stats_.micro_history_bytes=0;
+  stats_.micro_current_triangles=0;stats_.micro_budget_limited=false;
+  stats_.micro_range_min=stats_.micro_range_max=0;
   if(skin_views_.empty())return false;
   for(const auto &v:skin_views_){
     v.object->set_tfm(v.holder->get_tfm());
@@ -190,6 +193,9 @@ bool CyclesAdapter::prepare_skin(){
   std::vector<SkinInput> inputs;
   auto add=[&](ccl::Object *object,std::vector<ccl::Shader *> shaders,SkinInput input){
     const size_t i=work->targets.size();
+    const double range=skin::detail_range(input.settings.profile);
+    work->min_range=i?std::min(work->min_range,range):range;
+    work->max_range=std::max(work->max_range,range);
     if(previous&&i<previous->details.size())input.settings.previous=previous->details[i].samples;
     if(!render_quality_.bump_and_normal)input.settings.profile.ridge_mid=0;
     input.settings.retain_samples=skin_cache_.enabled();
@@ -321,6 +327,7 @@ bool CyclesAdapter::commit_skin(){
   }
   bool changed=clear_skin(false);skin_dirty_=false;
   if(!batch)return changed;
+  stats_.micro_range_min=work->min_range;stats_.micro_range_max=work->max_range;
   skin_camera_=batch->camera;
   const auto &results=batch->details;
   for(size_t i=0;i<results.size();++i){
@@ -381,6 +388,18 @@ bool CyclesAdapter::commit_skin(){
     auto *holder=scene_.create_node<Object>();
     holder->set_geometry(base);holder->set_tfm(object->get_tfm());holder->set_visibility(0);holder->tag_update(&scene_);
     skin_views_.push_back({object,holder,base,detail,placement,result.origin,result.reuse_mm});
+    const auto &current=results[i];
+    const size_t current_faces=current.samples?current.samples->triangles.size():current.faces.size();
+    stats_.micro_current_triangles+=current_faces-std::min(current_faces,size_t(base->num_triangles()));
+    stats_.micro_budget_limited|=current.budget_limited;
+    if(&result!=&current&&current.samples){
+      auto &view=skin_views_.back();
+      const auto &now=*current.samples;
+      view.history_vertices=vertex_count-std::min(vertex_count,now.address.size());
+      view.history_faces=face_count-std::min(face_count,now.triangles.size());
+      // 历史视图若首次引入纹脊属性，当前网格的顶点也都需要分配该属性。
+      if(!result.ridge.empty()&&current.ridge.empty())view.history_ridge_vertices=vertex_count;
+    }
     object->set_tfm(skin_transform(placement,render_origin_,result.origin));
     object->set_geometry(detail);object->tag_update(&scene_);
     stats_.micro_triangles+=face_count-base->num_triangles();stats_.micro_hairs+=result.hairs;
@@ -391,4 +410,45 @@ bool CyclesAdapter::commit_skin(){
   stats_.micro_history_vertices=built.extra_vertices;stats_.micro_history_bytes=built.extra_bytes;
   stats_.micro_reused=work->cached?0:batch->reused;
   return changed;
+}
+
+size_t CyclesAdapter::skin_history_device_bytes()const{
+  using namespace ccl;
+  // 合并后的视图只有一张网格。按实际增量和本次同步的设备数组估算历史开销，
+  // 不能把 CPU 页字节数或准入时给 BVH 留的最坏预算直接从显存中扣除。
+  const auto &d=scene_.dscene;
+  auto bytes=[](const ccl::device_memory &m,size_t count){
+    return m.device_pointer&&!m.shared_pointer&&m.data_size?
+      std::min(count,m.data_size)*(m.device_size/m.data_size):size_t(0);
+  };
+  size_t total=0;
+  for(const auto &view:skin_views_){
+    const size_t v=view.history_vertices,f=view.history_faces;
+    if(!v&&!f&&!view.history_ridge_vertices)continue;
+    total+=bytes(d.tri_vindex,f)+bytes(d.tri_shader,f);
+    // 使用 Cycles 实际提交的属性表。命名 UV、切线和逐角法线都可能随材质变化。
+    for(size_t i=view.detail->attr_map_offset;i<d.attributes_map.size();i+=ATTR_PRIM_TYPES){
+      const auto &a=d.attributes_map.data()[i];
+      if(a.id==ATTR_STD_NONE)break;
+      size_t n=(a.element&ATTR_ELEMENT_VERTEX)?v:(a.element&ATTR_ELEMENT_CORNER)?3*f:(a.element&ATTR_ELEMENT_FACE)?f:0;
+      if(view.history_ridge_vertices&&a.type==NODE_ATTR_FLOAT2&&(a.element&ATTR_ELEMENT_VERTEX))
+        n=view.history_ridge_vertices;
+      if(!n)continue;
+      if(a.element&ATTR_ELEMENT_IS_NORMAL)total+=bytes(d.attributes_normal,n);
+      else if(a.element&ATTR_ELEMENT_IS_BYTE)total+=bytes(d.attributes_uchar4,n);
+      else if(a.type==NODE_ATTR_FLOAT)total+=bytes(d.attributes_float,n);
+      else if(a.type==NODE_ATTR_FLOAT2)total+=bytes(d.attributes_float2,n);
+      else if(a.type==NODE_ATTR_FLOAT3){
+        if(a.id==ATTR_STD_POSITION)total+=bytes(d.tri_verts,n);
+        else total+=bytes(d.attributes_float3,n);
+      }else total+=bytes(d.attributes_float4,a.type==NODE_ATTR_MATRIX?3*n:n);
+    }
+#ifdef WITH_OPTIX
+    // OptiX 的压缩加速结构没有逐面账目，按额外三角形的比例分摊该网格的实际大小。
+    if(auto *bvh=dynamic_cast<const ccl::BVHOptiX *>(view.detail->bvh.get());
+       bvh&&bvh->as_data&&bvh->as_data->device_pointer&&!bvh->as_data->shared_pointer&&f)
+      total+=size_t(double(bvh->as_data->device_size)*f/view.detail->num_triangles());
+#endif
+  }
+  return total;
 }

@@ -26,7 +26,7 @@ Surface plane(Zone z){
 void hand_folds(){
   Profile p;p.ridges=p.secondary=p.coarse=p.fine=p.grain=p.pore_depth=0;
   p.folds=3;
-  HandChart chart{{600,-40,1000},{.8f,.6f,0},{.6f,-.8f,0},{0,0,-1}};
+  PadChart chart{{600,-40,1000},{.8f,.6f,0},{.6f,-.8f,0},{0,0,-1}};
   chart.joints={{{-67,0,10},{-39,0,9},{-17,0,8}}};
   auto sample=[&](float u,float v,const Profile &profile){
     return Sample{chart.origin+chart.along*u+chart.across*v,chart.volar,.48f,0,{},profile,&chart};
@@ -47,7 +47,7 @@ void hand_folds(){
   std::unordered_set<int> counts;
   for(int seed:{0,1,41,42,28019}){
     p.fold_seed=seed;
-    for(chart.finger=1;chart.finger<=5;++chart.finger){
+    for(chart.digit=1;chart.digit<=5;++chart.digit){
       const auto a=valleys(-3.7f),b=valleys(3.7f);
       counts.insert(valleys(0));
       left|=a>b;right|=a<b;multiple|=a>=3||b>=3;
@@ -102,8 +102,63 @@ void finger_axis(){
     require(deepest>.11f,"指节褶没有沿各节面组横向分布");
   }
 }
+void foot_details(){
+  // 五趾共用 Toe 面组的模型也应该在自己的基型足轴上横向成褶。单独的拇趾试片
+  // 只有一块趾甲，足轴在静止空间斜放，在视口中已经沿 x 轴摆正。
+  Surface s;
+  const P origin{.231f,-.125f,.03f},along{.6f,-.8f,0},across{.8f,.6f,0};
+  auto point=[&](float u,float v,float z=0){
+    s.positions.push_back({(u+22)*.001f,v*.001f,z*.001f});
+    s.rest.push_back(origin+along*(u*.001f)+across*(v*.001f)+P{0,0,z*.001f});
+  };
+  constexpr float rows[]={-222,-160,-110,-74,-54,-38,-32,-26,-18,-12,-6,0,6};
+  for(float u:rows)for(float v:{-12.f,0.f,12.f})point(u,v);
+  for(unsigned i=0;i+1<std::size(rows);++i)for(unsigned j=0;j<2;++j){
+    const auto k=i*3+j;
+    const auto zone=rows[i]<-74?Zone::sole:Zone::toe;
+    s.faces.push_back({{k,k+1,k+3},{},0,zone,true});
+    s.faces.push_back({{k+3,k+1,k+4},{},0,zone,true});
+  }
+  const auto k=uint32_t(s.positions.size());
+  point(-3,-4,12);point(6,0,12);point(-3,4,12);
+  s.faces.push_back({{k,k+1,k+2},{},0,Zone::toenail,true});
+  Settings config;
+  auto &p=config.profile;p.folds=3;p.coarse=p.fine=p.grain=p.secondary=p.ridges=p.pore_depth=0;
+  auto c=camera(.12f);c.width=c.height=900;
+  const auto a=refine(s,{},c,config);
+  for(float centre:{-32.f,-17.6f})for(float side:{-3.f,0.f,3.f}){
+    float deepest=0;
+    for(const auto &v:a.positions)if(std::abs(v.x*1000-22-centre)<2&&std::abs(v.y*1000-side)<.3f&&v.z<.001f)
+      deepest=std::max(deepest,v.z*1000);
+    require(deepest>.10f,"拇趾根部、趾间关节未按足轴横向定位");
+  }
+  PadChart toe{origin*1000,along,across,{0,0,-1},{{{},{-32,0,13},{-18,0,12}}},1,1,{},true};
+  auto sample=[&](float u,float v){return Sample{toe.origin+along*u+across*v,toe.volar,.16f,0,{},p,&toe};};
+  float changed=0;
+  for(int i=0;i<180;++i){
+    const auto t=sample(-42+.21f*i,2);
+    const float h=height_mm(Zone::toe,t);
+    require(h==mid_height_mm(Zone::toe,t)&&h>-.55f,"拇趾屈褶在远近档位置不一致或发生截断");
+    if(i<12)require(std::abs(h)<.001f,"拇趾下方出现第三道固定褶");
+    ++p.foot_fold_seed;changed+=std::abs(h-height_mm(Zone::toe,t));--p.foot_fold_seed;
+    require(h==height_mm(Zone::toe,t),"拇趾种子恢复后褶线不稳定");
+  }
+  require(changed>1,"足部褶皱种子无效");
+  p.ridges=1;p.folds=0;p.ridge_breaks=0;
+  auto ridge=[&](Zone z,float u,float v){
+    RidgeBump b{.05f,1};ridge_bump(z,sample(u,v),b);return b.value;
+  };
+  require(ridge(Zone::toe,-4,0).y>ridge(Zone::toe,-32,0).y,"趾腹没有向根部减弱");
+  const auto arch=ridge(Zone::sole,-64,-22),heel=ridge(Zone::sole,-123,0),fore=ridge(Zone::sole,19,-31);
+  require(arch.y>0&&heel.y>arch.y&&fore.y>arch.y,"足弓、足跟、跖垫分区权重错误");
+  for(auto z:{Zone::toe,Zone::sole,Zone::palm,Zone::finger}){
+    const auto before=ridge(z,-9,3);
+    ++p.foot_ridge_seed;const auto after=ridge(z,-9,3);--p.foot_ridge_seed;
+    require((before!=after)==(z==Zone::toe||z==Zone::sole)&&before==ridge(z,-9,3),"足部纹脊种子影响手部或不可复现");
+  }
+}
 void hand_ridges(){
-  HandChart h{{600,0,1000},{0,1,0},{-1,0,0},{0,0,-1}};
+  PadChart h{{600,0,1000},{0,1,0},{-1,0,0},{0,0,-1}};
   h.joints={{{-67,0,10},{-39,0,9},{-17,0,8}}};
   Profile p;p.folds=p.secondary=p.ridge_warp=p.ridge_breaks=0;
   auto sample=[&](float u,float v){
@@ -114,7 +169,7 @@ void hand_ridges(){
   };
   for(int seed:{0,1,42,28019}){
     p.ridge_seed=seed;
-    for(h.finger=1;h.finger<=5;++h.finger){
+    for(h.digit=1;h.digit<=5;++h.digit){
       const float tip=ridge(-4,1,Zone::finger).y,base=ridge(-64,1,Zone::finger).y;
       require(tip>1.5f*base&&base>0,"指腹纹脊未向指根平滑减弱");
     }
@@ -152,9 +207,9 @@ void hand_ridges(){
   }
 }
 void mid_ridges(){
-  for(auto zone:{Zone::finger,Zone::palm,Zone::toe}){
+  for(auto zone:{Zone::finger,Zone::palm,Zone::toe,Zone::sole}){
     auto s=plane(zone);
-    for(auto &v:s.rest)v=v+(zone==Zone::toe?P{.225f,0,0}:P{.5422f,-.0237f,1.05f});
+    for(auto &v:s.rest)v=v+(zone==Zone::toe||zone==Zone::sole?P{.225f,0,0}:P{.5422f,-.0237f,1.05f});
     auto c=camera(0);c.width=c.height=900;
     auto frame=[&](float fraction){c.transform.value[11]=-.016f/(2*std::tan(.5f*c.fov)*fraction);};
     Settings settings;settings.retain_samples=true;
@@ -327,6 +382,39 @@ void tessellation(){
   std::stop_source stop;stop.request_stop();
   require(refine(arm,{},camera(.009f),{},stop.get_token()).faces.empty(),"已取消的取景生成了网格");
   require(!refine(plane(Zone::toenail),{},camera(.006f),{}).hairs,"甲板长毛");
+}
+void detail_distance(){
+  auto palm=plane(Zone::palm);
+  for(auto &p:palm.rest)p=p+P{.5422f,-.0237f,1.05f};
+  auto view=[](float width){
+    auto c=camera(0);c.width=c.height=800;c.transform.value[11]=-width/(2*std::tan(.5f*c.fov));return c;
+  };
+  auto far=defaults;far.detail_range=4;
+  const auto close=view(.042f);
+  const auto a=refine(palm,{},close,{}),b=refine(palm,{},close,{far});
+  require(defaults.detail_range==1&&!a.faces.empty()&&a.positions==b.positions&&a.normals==b.normals,"延长细节距离改变了近景");
+  const auto mid=view(.21f);
+  const auto old=refine(palm,{},mid,{}),fine=refine(palm,{},mid,{far});
+  require(!old.faces.empty()&&fine.faces.size()>old.faces.size()&&fine.positions.size()<1100005,
+          "延长细节距离没有增加实际网格细分或超过预算");
+  auto distant=view(.60f);distant.width=distant.height=320;
+  require(!near_surface(palm.positions,{},distant)&&refine(palm,{},distant,{}).faces.empty(),"默认远景未正常淡出");
+  const auto detail=refine(palm,{},distant,{far});
+  require(near_surface(palm.positions,{},distant,far)&&!detail.faces.empty()&&detail.ridge.empty(),
+          "远景未启用网格或错误地放大了亚像素纹脊");
+  Settings extended;extended.retain_samples=true;
+  for(auto [width,multiplier]:{std::pair{3.f,16.},std::pair{8.f,32.}}){
+    extended.profile.detail_range=width==3.f?5:16;
+    require(!near_surface(palm.positions,{},view(width),extended.profile),"倍率太低时未按原距离淡出");
+    extended.profile.detail_range=multiplier;
+    const auto high=refine(palm,{},view(width),extended);
+    require(near_surface(palm.positions,{},view(width),extended.profile)&&high.samples&&
+            high.samples->profile.detail_range==multiplier&&high.samples->triangles.size()>palm.faces.size()&&high.ridge.empty(),
+            "16 倍或更高的手动输入在预筛选或网格阶段被截断");
+  }
+  distant.transform.value[3]=2;
+  require(!near_surface(palm.positions,{},distant,far)&&refine(palm,{},distant,{far}).faces.empty(),
+          "细节距离倍率改变了视锥范围");
 }
 void hand_distance(){
   auto hand=plane(Zone::palm);
@@ -642,7 +730,7 @@ void inspect(const char *file,const char *project,bool pan){
 }
 int main(int argc,char **argv)try{
   if(argc==4&&std::string_view(argv[3])=="--saved-pan"){inspect(argv[1],argv[2],true);return 0;}
-  profile();tessellation();mid_ridges();hand_ridges();hand_folds();finger_axis();hand_distance();partial_view();adjacent_nails();closeup();weld();
+  profile();tessellation();mid_ridges();hand_ridges();hand_folds();finger_axis();foot_details();detail_distance();hand_distance();partial_view();adjacent_nails();closeup();weld();
   CameraState start;start.target={};start.yaw=0;start.pitch=-std::numbers::pi_v<float>*.5f;start.distance=.006f;
   auto tile=plane(Zone::palm);tile.faces[1].uv.fill({1,1});
   auto p=defaults;p.lod=0;

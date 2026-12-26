@@ -18,30 +18,35 @@ inline uint32_t mix_bits(uint32_t v){
 }
 inline float random01(uint32_t v){return float(mix_bits(v)>>8)*(1.f/16777216);}
 
-// 基型掌面和各指独立的正交坐标。指节按指根到指尖排列，拇指只用后两项。
-struct HandChart {
+// 掌跖面与各指趾独立的正交坐标。关节从根部到末节排列，拇指、拇趾只用后两项。
+struct PadChart {
   Vec3 origin,along,across,volar;
   struct Joint {float u=0,v=0,radius=0;};
   std::array<Joint,3> joints{};
   float scale=1;
-  unsigned finger=0;
+  unsigned digit=0;
   // 掌面中由小指到食指的指根坐标，按掌宽归一化。面组不足时采用基型近似值。
   std::array<ir::Vec2,4> roots{{{30.5f,-30.5f},{38,-11.4f},{40,9.5f},{37.5f,30.5f}}};
+  bool plantar=false;
+  // 前足从拇趾到小趾的趾根投影。缺少足背或趾甲的局部试片使用近似值。
+  std::array<ir::Vec2,5> toes{{{42,-32},{46,-11},{44,5},{35,19},{26,30}}};
   // 指根位于指蹼前方，指间褶向手腕侧略退。细分和采样使用相同的位置。
   float crease_centre(int i)const{
+    if(plantar)return joints[i].u;
     const bool thumb=!joints[0].radius;
     const float offset=i==0?.72f:i==1?(thumb?.32f:-.19f):-.36f;
     return joints[i].u+offset*joints[i].radius;
   }
 };
-float palm_fold_distance(const HandChart &palm,Vec3 point);
+float palm_fold_distance(const PadChart &palm,Vec3 point);
+float sole_fold_distance(const PadChart &sole,Vec3 point);
 // 统一在基型毫米空间采样。d 是一个细分边长，低于采样精度的频段逐渐淡出。
 struct Sample {
   Vec3 p,normal;
   float d,compression;
   std::span<const Vec3> nail_centres;
   const Profile &profile=defaults;
-  const HandChart *hand=nullptr;
+  const PadChart *pad=nullptr;
 };
 // 细分网格存低频相位场，Cycles 插值后才求波形。像素覆盖和几何覆盖分别滤波。
 inline float ridge_period(Zone zone,const Profile &profile){

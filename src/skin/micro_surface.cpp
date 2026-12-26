@@ -95,8 +95,10 @@ struct View {
   const ir::Camera &camera;
   Quality quality;
   float scale,hx,hy,pitch,span_per_mm,mid_pitch;
-  View(const ir::Transform &xf,const ir::Camera &c,double lod=2):placement(xf),camera(c),
-    quality(levels[int(std::round(std::clamp(lod,0.,3.)))]){
+  double range;
+  View(const ir::Transform &xf,const ir::Camera &c,const Profile &profile):placement(xf),camera(c),
+    quality(levels[int(std::round(std::clamp(profile.lod,0.,3.)))]),
+    range(detail_range(profile)){
     scale=float(std::cbrt(std::abs(ir::linear_determinant(xf))));
     const int small=std::min(c.width,c.height);
     const float pixel=std::tan(.5f*c.fov)/small;
@@ -123,18 +125,27 @@ struct View {
     return {axis(0),axis(1),axis(2)};
   }
   float span(float z)const{return z*span_per_mm;}
-  float middle(float z)const{return smooth(blend_start,blend_end,span(z));}
+  // 只调节网格、频段和淡出的尺度。视锥与像素过滤仍使用真实投影。
+  // 拉远时先保留近景末端的步长，不再加密已足够细的极近景。
+  float detail_span(float z)const{
+    const float actual=span(z);
+    const float scaled=float(actual/range);
+    return range<=1?scaled:std::min(actual,std::max(blend_start,scaled));
+  }
+  float middle(float z)const{return smooth(blend_start,blend_end,detail_span(z));}
   bool sees(Vec3 p,float r)const{
-    return p.z+r>0&&span(p.z-r)<fade_end&&std::abs(p.x)<(p.z+r)*hx+r&&std::abs(p.y)<(p.z+r)*hy+r;
+    return p.z+r>0&&detail_span(p.z-r)<fade_end&&std::abs(p.x)<(p.z+r)*hx+r&&std::abs(p.y)<(p.z+r)*hy+r;
   }
   // 只有三点都在同一裁剪面外才排除。大三角形可能横跨整个画面。
   unsigned outside(Vec3 p)const{
     const float r=.25f+std::max(0.f,p.z)*.05f;
     return (p.x>p.z*hx+r)|((p.x< -p.z*hx-r)<<1)|((p.y>p.z*hy+r)<<2)|
-           ((p.y< -p.z*hy-r)<<3)|((p.z<-.2f)<<4)|((span(p.z)>=fade_end)<<5);
+           ((p.y< -p.z*hy-r)<<3)|((p.z<-.2f)<<4)|((detail_span(p.z)>=fade_end)<<5);
   }
   float step(Vec3 p)const{
-    return std::max(quality.min_step,p.z*std::lerp(pitch,mid_pitch,middle(p.z)));
+    const float width=detail_span(p.z);
+    const float depth=width==span(p.z)?p.z:width/span_per_mm;
+    return std::max(quality.min_step,depth*std::lerp(pitch,mid_pitch,smooth(blend_start,blend_end,width)));
   }
   float back_scale(Vec3 p,Vec3 normal)const{
     const float mix=middle(p.z);
@@ -145,7 +156,7 @@ struct View {
   float fade(Vec3 p)const{
     const float side=std::max(std::abs(p.x)-hx*p.z,std::abs(p.y)-hy*p.z);
     const auto depth=std::max(0.f,p.z);
-    return (1-smooth(fade_start,fade_end,span(p.z)))*(1-smooth(.02f+.026f*depth,.12f+depth*.05f,side));
+    return (1-smooth(fade_start,fade_end,detail_span(p.z)))*(1-smooth(.02f+.026f*depth,.12f+depth*.05f,side));
   }
 };
 
@@ -164,15 +175,101 @@ struct Vertex {
   float compression=0,height=0;
   uint32_t previous=UINT32_MAX,chart=0;
 };
-struct HandCharts {
-  std::vector<HandChart> fingers;
-  std::array<HandChart,2> palms;
+struct PadCharts {
+  std::vector<PadChart> digits;
+  std::array<PadChart,2> palms,soles;
   struct Landmarks {
     Vec3 dorsal;
     std::array<std::vector<Vec3>,3> rings;
+    std::vector<Vec3> toe,web;
   };
+  // G8 的 Toe 面组还包括前脚掌，且五根趾之间没有独立的节环。趾甲沿连通边
+  // 传播后的分界止于趾蹼。在基型足底平面测量趾蹼、趾宽和趾轴，姿势不参与拟合。
+  void fit_feet(std::span<const Vec3> centres,const std::vector<Landmarks> &marks,std::vector<Vertex> &vertices){
+    for(int side=0;side<2;++side){
+      const float sign=side?-1.f:1.f;
+      std::vector<size_t> ids;
+      for(size_t i=0;i<centres.size();++i)
+        if(centres[i].x*sign>=0&&!marks[i].toe.empty())ids.push_back(i);
+      if(ids.empty())continue;
+      auto &sole=soles[side];
+      Vec3 seam{},heel{};
+      size_t count=0,rear=0;
+      float back=-1e6f;
+      for(const auto &v:vertices)if(v.rest.x*sign>=0&&v.weight[size_t(Zone::sole)]){
+        back=std::max(back,v.rest.y);
+        if(v.weight[size_t(Zone::toe)]){seam=seam+v.rest;++count;}
+      }
+      for(const auto &v:vertices)if(v.rest.x*sign>=0&&v.weight[size_t(Zone::sole)]&&v.rest.y>back-20){
+        heel=heel+v.rest;++rear;
+      }
+      Vec3 forward{.283f*sign,-.959f,0};
+      if(count>=3&&rear){
+        seam=seam*(1.f/count);heel=heel*(1.f/rear);
+        Vec3 axis=seam-heel;axis.z=0;
+        if(length(axis)>50){
+          forward=unit(axis);
+          sole.origin=seam;sole.along=forward;sole.volar={0,0,-1};sole.plantar=true;
+          sole.across={-sign*forward.y,sign*forward.x,0};
+          sole.scale=std::clamp(148.f/length(axis),.5f,2.f);
+        }
+      }
+      const Vec3 lateral{-sign*forward.y,sign*forward.x,0};
+      auto across=[&](size_t i){return dot(centres[i],lateral);};
+      std::sort(ids.begin(),ids.end(),[&](size_t a,size_t b){return across(a)<across(b);});
+      for(size_t k=0;k<ids.size();++k){
+        const size_t id=ids[k];
+        const auto &mark=marks[id];
+        const auto c=centres[id];
+        // 最近几个分界点的中值比单个斜边顶点更稳定。分趾根部缺失时按足长估计。
+        constexpr float typical[]={32,26,22,19,18};
+        const float nominal=typical[std::min(k,size_t(4))]/sole.scale;
+        std::vector<float> lengths;
+        for(auto p:mark.web)lengths.push_back(dot(c-p,forward));
+        std::sort(lengths.begin(),lengths.end());
+        const float reach=lengths.empty()?nominal:
+          std::clamp(lengths[std::min(size_t(1),lengths.size()-1)],.78f*nominal,1.18f*nominal);
+        float lo=1e6f,hi=-1e6f;
+        for(auto p:mark.toe){
+          const float t=dot(c-p,forward)/reach;
+          if(t<.42f||t>1)continue;
+          const float v=dot(p-c,lateral);
+          lo=std::min(lo,v);hi=std::max(hi,v);
+        }
+        const bool broad=k==0;
+        const float radius=(broad?13.f:8.f)/sole.scale;
+        const float width=std::clamp((hi-lo)*.5f,.77f*radius,1.16f*radius);
+        const float slope=lo<hi?std::clamp(-.5f*(lo+hi)/(.72f*reach),-.26f,.26f):0;
+        auto &toe=digits[id];
+        toe.origin=c;toe.along=unit(forward+lateral*slope);toe.plantar=true;toe.digit=unsigned(k+1);
+        // 趾甲稍向侧方旋转时允许趾腹随之转动，避免把甲尖的坡度投到足底。
+        const float roll=.42f*dot(unit(mark.dorsal),lateral);
+        toe.across=unit(lateral-forward*slope-Vec3{0,0,roll});
+        toe.volar=cross(toe.along,toe.across)*(-sign);
+        const float span=reach/dot(forward,toe.along);
+        if(!broad)toe.joints[0]={-span,0,width};
+        toe.joints[1]={-span*(broad?1.f:.64f),0,width};
+        toe.joints[2]={-span*(broad?.55f:.32f),0,width*.96f};
+        if(k<5&&ids.size()==5&&sole.along!=Vec3{}){
+          const auto root=(c-toe.along*span-sole.origin)*sole.scale;
+          sole.toes[k]={dot(root,forward),dot(root,lateral)};
+        }
+      }
+      if(sole.along==Vec3{})continue;
+      std::sort(sole.toes.begin(),sole.toes.end(),[](auto a,auto b){return a.y<b.y;});
+      // 只让趾腹拥有趾纹。把趾蹼后面的 Toe 顶点连续交回同一套前掌纹流。
+      for(auto &v:vertices)if(v.rest.x*sign>=0&&v.chart&&v.weight[size_t(Zone::toe)]){
+        const auto &toe=digits[v.chart-1];
+        if(!toe.plantar)continue;
+        const float base=toe.joints[toe.joints[0].radius?0:1].u;
+        const float t=smooth(-7.f,-.45f,(dot(v.rest-toe.origin,toe.along)-base)*sole.scale);
+        auto &w=v.weight[size_t(Zone::toe)];
+        v.weight[size_t(Zone::sole)]+=w*(1-t);w*=t;
+      }
+    }
+  }
   void fit(std::span<const Vec3> centres,const std::vector<Landmarks> &marks){
-    fingers.resize(centres.size());
+    digits.resize(centres.size());
     for(int side=0;side<2;++side){
       const float sign=side?-1.f:1.f;
       Vec3 radial{},ulnar{},direction{};
@@ -190,7 +287,7 @@ struct HandCharts {
         const auto along=unit(joint[2]-joint[1]);
         const auto across=unit(cross(along,marks[i].dorsal))*sign;
         if(length(across)<.99f)continue;
-        auto &chart=fingers[i];
+        auto &chart=digits[i];
         chart={centres[i],along,across,cross(along,across)*sign};
         for(int j=0;j<3;++j)if(rings[j].size()>=3){
           const auto delta=joint[j]-chart.origin;
@@ -206,10 +303,10 @@ struct HandCharts {
         ++count;
       }
       // 按基型从拇指到小指的顺序编号，随机布局不依赖甲板岛或三角面的遍历顺序。
-      for(auto &f:fingers)if(f.along!=Vec3{}&&f.origin.x*sign>=0){
-        f.finger=1;
-        for(const auto &other:fingers)
-          if(other.along!=Vec3{}&&other.origin.x*sign>=0&&other.origin.y<f.origin.y)++f.finger;
+      for(auto &f:digits)if(f.along!=Vec3{}&&f.origin.x*sign>=0){
+        f.digit=1;
+        for(const auto &other:digits)
+          if(other.along!=Vec3{}&&other.origin.x*sign>=0&&other.origin.y<f.origin.y)++f.digit;
       }
       // 以食指、小指根部之间的跨度标定掌宽。左右手和不同体型各自定位。
       if(count!=4)continue;
@@ -230,7 +327,7 @@ struct HandCharts {
   }
 };
 // 沿皮肤的连通边从甲板向指趾根部传播，避免隔空选中相邻的指甲或趾甲。
-std::vector<Vec3> nails(const Surface &s,std::vector<Vertex> &vertices,HandCharts &hands){
+std::vector<Vec3> nails(const Surface &s,std::vector<Vertex> &vertices,PadCharts &pads){
   std::unordered_map<uint32_t,uint32_t> parent;
   auto root=[&](uint32_t i){while(parent.at(i)!=i)i=parent.at(i);return i;};
   for(const auto &f:s.faces)if(f.zone==Zone::fingernail||f.zone==Zone::toenail){
@@ -286,20 +383,29 @@ std::vector<Vec3> nails(const Surface &s,std::vector<Vertex> &vertices,HandChart
     }
   }
   // 每个共边顶点只计一次。指根与掌面的分界环在 Thumb2，其余四指在第 1 节。
-  std::vector<HandCharts::Landmarks> marks(result.size());
+  std::vector<PadCharts::Landmarks> marks(result.size());
   for(const auto &[i,_]:parent){
     auto &dorsal=marks[vertices[i].chart-1].dorsal;
     dorsal=dorsal+vertices[i].normal;
   }
-  for(const auto &[i,node]:graph)if(node.segments){
+  for(const auto &[i,node]:graph){
     const auto &v=vertices[i];
+    if(v.weight[size_t(Zone::toe)]){
+      auto &mark=marks[v.chart-1];
+      mark.toe.push_back(v.rest);
+      if(std::any_of(node.neighbours.begin(),node.neighbours.end(),[&](auto j){return vertices[j].chart!=v.chart;}))
+        mark.web.push_back(v.rest);
+      continue;
+    }
+    if(!node.segments)continue;
     auto &rings=marks[v.chart-1].rings;
     for(int j=0;j<3;++j){
       const bool previous=(node.segments&(1u<<j))||v.weight[size_t(Zone::palm)]>0;
       if(previous&&(node.segments&(2u<<j)))rings[j].push_back(v.rest);
     }
   }
-  hands.fit(result,marks);
+  pads.fit(result,marks);
+  pads.fit_feet(result,marks,vertices);
   return result;
 }
 struct Root {
@@ -480,7 +586,7 @@ struct Builder {
   const Surface &s;const View &view;Settings settings;std::stop_token stop;
   std::vector<Vertex> vertices;
   std::vector<Vec3> centres;
-  HandCharts hands;
+  PadCharts pads;
   std::vector<ChartMix> blends;
   uint32_t blend_charts(uint32_t a,uint32_t b){
     if(a==b||!b)return a;
@@ -565,17 +671,22 @@ struct Builder {
   uint32_t find_midpoint(uint32_t a,uint32_t b)const{
     return SampleTable::find(edges,a,b);
   }
-  // 整手入镜时，只在指腹关节和掌褶附近缩短采样步长。离开褶线逐渐恢复原网格，
+  // 整手或整足入镜时，在屈褶附近缩短采样步长。离开褶线逐渐恢复原网格，
   // 仍受同一视图总预算限制，避免几道相近的短褶被一个三角形跨过。
-  float hand_step(const Vertex &v)const{
-    const bool finger=v.weight[size_t(Zone::finger)]&&v.chart&&v.chart<=hands.fingers.size();
-    if(!finger&&!v.weight[size_t(Zone::palm)])return 1;
-    const auto &h=finger?hands.fingers[v.chart-1]:hands.palms[v.rest.x<0];
-    const float mid=smooth(116,blend_end,view.span(v.view.z));
+  float pad_step(const Vertex &v)const{
+    const bool digit=(v.weight[size_t(Zone::finger)]||v.weight[size_t(Zone::toe)])&&v.chart&&v.chart<=pads.digits.size();
+    const bool sole=v.weight[size_t(Zone::sole)]>0;
+    if(!digit&&!sole&&!v.weight[size_t(Zone::palm)])return 1;
+    const auto &h=digit?pads.digits[v.chart-1]:sole?pads.soles[v.rest.x<0]:pads.palms[v.rest.x<0];
+    // 远处提高倍率后，若全身网格触及预算，仍给掌跖屈褶优先分配采样。
+    const float mid=smooth(116,blend_end,spacing>1?view.span(v.view.z):view.detail_span(v.view.z));
     if(!mid||h.along==Vec3{})return 1;
     const float pad=smooth(.05f,.74f,dot(unit(v.normal),h.volar));
     if(!pad)return 1;
-    if(!finger)return 1-.48f*mid*pad*(1-smooth(2.f,5.f,palm_fold_distance(h,v.rest)));
+    if(!digit){
+      const float distance=sole?sole_fold_distance(h,v.rest):palm_fold_distance(h,v.rest);
+      return 1-.48f*mid*pad*(1-smooth(2.f,5.f,distance));
+    }
     const float u=dot(v.rest-h.origin,h.along);
     float nearest=7;
     for(int j=0;j<3;++j)if(h.joints[j].radius>0)
@@ -614,7 +725,7 @@ struct Builder {
     if(f.zone!=Zone::none&&depth<38){
       const auto &ids=f.vertices;
       const auto centre=(vertices[ids[0]].view+vertices[ids[1]].view+vertices[ids[2]].view)*(1.f/3);
-      if(!depth&&view.span(centre.z)>blend_start){
+      if(!depth&&view.detail_span(centre.z)>blend_start){
         // 迎向镜头的手背和轮廓优先。背面的共边仍会在 stitch 中补齐。
         const auto n=vertices[ids[0]].deformed+vertices[ids[1]].deformed+vertices[ids[2]].deformed;
         factor=view.back_scale(centre,n);
@@ -626,8 +737,8 @@ struct Builder {
       }
       const float size=std::sqrt(longest);
       float step=view.step(centre)*spacing*factor;
-      if((f.zone==Zone::finger||f.zone==Zone::palm)&&size<=step&&size>.46f*step)
-        step*=std::min({hand_step(vertices[ids[0]]),hand_step(vertices[ids[1]]),hand_step(vertices[ids[2]])});
+      if((f.zone==Zone::finger||f.zone==Zone::palm||f.zone==Zone::toe||f.zone==Zone::sole)&&size<=step&&size>.46f*step)
+        step*=std::min({pad_step(vertices[ids[0]]),pad_step(vertices[ids[1]]),pad_step(vertices[ids[2]])});
       if(view.sees(centre,.75f*size+.04f+.032f*std::max(0.f,centre.z))&&size>step){
         if(vertices.size()-s.positions.size()>=budget)return false;
         const auto m=midpoint(ids[side],ids[(side+1)%3]);
@@ -726,7 +837,7 @@ struct Builder {
     const auto capacity=s.positions.size()+budget;
     vertices.reserve(capacity);edges.reserve(capacity);out.positions.reserve(capacity);
     out.faces.reserve(s.faces.size()+2*budget);
-    centres=nails(s,vertices,hands);
+    centres=nails(s,vertices,pads);
     if(middle<1)for(const auto &f:s.faces){if(stop.stop_requested())return {};pores(f);}
     if(settings.local_origin){
       const auto &c=view.camera.transform.value;
@@ -743,6 +854,7 @@ struct Builder {
       for(const auto &f:s.faces)if(!split(f,0)){done=false;break;}
       if(stop.stop_requested())return {};
       if(done)break;
+      out.budget_limited=true;
       spacing*=1.38f;
     }
     if(vertices.size()!=s.positions.size())stitch(out,edges,stop);
@@ -766,7 +878,9 @@ struct Builder {
       const auto finger=v.weight[size_t(Zone::finger)],palm=v.weight[size_t(Zone::palm)];
       if(finger>palm)return Zone::finger;
       if(palm>0)return Zone::palm;
-      if(v.weight[size_t(Zone::toe)]>0)return Zone::toe;
+      const auto toe=v.weight[size_t(Zone::toe)],sole=v.weight[size_t(Zone::sole)];
+      if(toe>sole)return Zone::toe;
+      if(sole>0)return Zone::sole;
       return Zone::none;
     };
     const float pixels=float(std::min(view.camera.width,view.camera.height));
@@ -789,28 +903,30 @@ struct Builder {
       }
       if(fade<=0||v.view.z<-.2f||v.weight[0]==1)return;
       const float mix=view.middle(v.view.z);
-      const float d=view.step(v.view)*spacing*view.back_scale(v.view,v.deformed)*hand_step(v);
+      const float d=view.step(v.view)*spacing*view.back_scale(v.view,v.deformed)*pad_step(v);
       const Sample sample{v.rest,unit(v.normal),d,v.compression,centres,profile};
       auto local_sample=[&](Zone zone,uint32_t id){
         auto local=sample;
         if(id)local.nail_centres=sample.nail_centres.subspan(id-1,1);
-        if(zone==Zone::palm){
-          const auto &palm=hands.palms[v.rest.x<0];
-          if(palm.along!=Vec3{})local.hand=&palm;
-        }else if(zone==Zone::finger&&id&&hands.fingers[id-1].along!=Vec3{})local.hand=&hands.fingers[id-1];
+        if(zone==Zone::palm||zone==Zone::sole){
+          const auto &surface=zone==Zone::sole?pads.soles[v.rest.x<0]:pads.palms[v.rest.x<0];
+          if(surface.along!=Vec3{})local.pad=&surface;
+        }else if((zone==Zone::finger||zone==Zone::toe||zone==Zone::toenail)&&id&&pads.digits[id-1].along!=Vec3{})
+          local.pad=&pads.digits[id-1];
         return local;
       };
       const auto *old=v.previous==UINT32_MAX?nullptr:&settings.previous->at(v.previous).height;
       const bool reuse=old&&old->step==d&&old->mix==mix;
       // 掌面共享一个相位场。相邻手指的相位彼此独立，双纹心过渡带只保留几何。
       const auto candidate=ridge_zone(v);
-      const auto pad=out.ridge.empty()||(v.chart>centres.size()&&candidate!=Zone::palm)?Zone::none:candidate;
+      const bool shared_pad=candidate==Zone::palm||candidate==Zone::sole;
+      const auto pad=out.ridge.empty()||(v.chart>centres.size()&&!shared_pad)?Zone::none:candidate;
       RidgeBump bump{};
       if(pad!=Zone::none){
         const float facing=std::abs(dot(unit(view.direction(v.deformed)),unit(v.view)));
         bump.pixel_mm=view.span(v.view.z)/(pixels*std::max(.001f,facing));bump.middle=mix;
         if(reuse||mix==1){
-          ridge_bump(pad,local_sample(pad,pad==Zone::palm?0:v.chart),bump);
+          ridge_bump(pad,local_sample(pad,shared_pad?0:v.chart),bump);
         }
       }
       float h=0;
@@ -825,7 +941,7 @@ struct Builder {
             const float broad=mix>0?mid_height_mm(zone,local):0;
             return std::lerp(close,broad,mix);
           };
-          if(zone==Zone::palm)h+=v.weight[z]*eval(0);
+          if(zone==Zone::palm||zone==Zone::sole)h+=v.weight[z]*eval(0);
           else if(v.chart<=centres.size())h+=v.weight[z]*eval(v.chart);
           else{
             // 分别求值再平滑交叉淡化。插值纹心坐标会拉伸纹脊并改变脊距。
@@ -843,7 +959,7 @@ struct Builder {
       if(pad!=Zone::none){
         const float w=v.weight[size_t(pad)];
         // 避免在指根交界处跨越两个相差几十个周期的相位场。
-        bump.value.y*=w*amount*fade*(pad==Zone::toe?1:smooth(.52f,.78f,w));
+        bump.value.y*=w*amount*fade*smooth(.52f,.78f,w);
         out.ridge[i]=bump.value;
       }
       if(table)heights[i]={d,mix,h};
@@ -871,7 +987,8 @@ struct Builder {
     if(!out.ridge.empty()){
       // 指蹼上的顶点可能继承不同的甲板编号，但在掌侧仍属于同一片纹流。
       const auto ridge_chart=[&](uint32_t i){
-        return ridge_zone(vertices[i])==Zone::palm?UINT32_MAX:vertices[i].chart;
+        const auto z=ridge_zone(vertices[i]);
+        return z==Zone::palm||z==Zone::sole?UINT32_MAX:vertices[i].chart;
       };
       // 纹心、甲面和视锥边缘存在没有有效相位的顶点。避免跨边对两个无关相位求导。
       for(const auto &f:out.faces){
@@ -914,21 +1031,23 @@ struct Builder {
   }
 };
 }
-bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera){
-  const View view(placement,camera);
+bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera,const Profile &profile){
+  const View view(placement,camera,profile);
   if(!(view.scale>1.e-8f))return false;
   for(auto p:positions)if(view.sees(view.project(p),40))return true;
   return false;
 }
 Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Camera &camera,Settings settings,std::stop_token stop){
-  if(stop.stop_requested()||surface.rest.size()!=surface.positions.size()||!near_surface(surface.positions,placement,camera))return {};
+  if(stop.stop_requested()||surface.rest.size()!=surface.positions.size()||!near_surface(surface.positions,placement,camera,settings.profile))return {};
   // 仅对求值副本设置数值安全界限，保留文件中和参数面板内的原值。
   for(const auto &field:fields){
     double &v=settings.profile.*field.value;
-    const bool seed=field.value==&Profile::seed||field.value==&Profile::fold_seed||field.value==&Profile::ridge_seed;
+    if(field.value==&Profile::detail_range){v=detail_range(settings.profile);continue;}
+    const bool seed=field.value==&Profile::seed||field.value==&Profile::fold_seed||field.value==&Profile::ridge_seed||
+                    field.value==&Profile::foot_fold_seed||field.value==&Profile::foot_ridge_seed;
     v=seed?std::round(std::fmod(v,1.e8)):std::clamp(v,0.,5.);
   }
-  const View view(placement,camera,settings.profile.lod);
+  const View view(placement,camera,settings.profile);
   return Builder{surface,view,settings,stop}.build();
 }
 
@@ -1048,7 +1167,7 @@ Detail compose(std::span<const Face> base,const ir::Transform &placement,const i
   if(!current.samples||history.empty()||stop.stop_requested())return {};
   const auto &t=*current.samples;
   if(t.base_faces!=base.size())return {};
-  const View view(placement,camera,t.profile.lod);
+  const View view(placement,camera,t.profile);
   Composition c{view,stop};
   c.base_normals=!current.base_normals.empty();
   std::vector<PatchCursor> layers{{current,t,{}}};

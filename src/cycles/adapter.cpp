@@ -10,6 +10,7 @@
 #include "scene/scene.h"
 #include "scene/camera.h"
 #include "scene/mesh.h"
+#include "bvh/optix.h"
 #include "scene/hair.h"
 #include "scene/object.h"
 #include "scene/shader.h"

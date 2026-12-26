@@ -66,6 +66,17 @@ static void skin_controls(QApplication &app){
   bind(first,"A");
   require(panel.edit_control("micro_skin/enabled",1)&&first.enabled,"微观主开关不可用");
   require(panel.edit_control("micro_skin/lod",3)&&first.lod==3,"细分档位没有写入");
+  require(panel.edit_control("micro_skin/detail_range",16)&&first.detail_range==16&&first.lod==3,"距离倍率与 LOD 耦合或被建议范围截断");
+  {
+    auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
+    auto *spin=rows->itemWidget(rows->currentItem(),0)->findChild<QDoubleSpinBox *>("valueSpin");
+    require(spin&&spin->value()==16,"16 倍参数行显示错误");
+    spin->setFocus();spin->selectAll();QTest::keyClicks(spin,"32");QTest::keyClick(spin,Qt::Key_Return);
+    require(first.detail_range==32&&spin->value()==32,"超出建议区间的距离倍率被截断");
+  }
+  require(panel.edit_control("micro_skin/foot_fold_seed",12879)&&first.foot_fold_seed==12879&&
+          panel.edit_control("micro_skin/foot_ridge_seed",3940)&&first.foot_ridge_seed==3940&&first.fold_seed==0&&first.ridge_seed==0,
+          "足部种子未独立保存");
   require(panel.edit_control("micro_skin/fold_seed",0),"缺少手部褶皱种子");
   {
     auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
@@ -100,6 +111,8 @@ static void skin_controls(QApplication &app){
   require(panel.edit_control("micro_skin/scale_jitter",1.65)&&first.scale_jitter==1.65&&first.scale_warp==1,"层距随机度与边缘扭曲串值");
   require(panel.edit_control("micro_skin/hair",0)&&!first.hair&&!panel.edit_control("micro_skin/scale_warp",2),"细毛开关没有联动鳞片参数");
   bind(second,"B");
+  require(second.foot_fold_seed==0&&second.foot_ridge_seed==0,"足部种子影响到其他角色");
+  require(second.detail_range==1&&first.detail_range==32,"细节距离倍率没有按角色独立保存");
   require(second.fold_seed==0&&first.fold_seed==28019&&second.ridge_seed==0&&first.ridge_seed==94,"手部种子影响到其他角色");
   require(second.chest_depth==1&&second.genital_warp==1,"局部沟槽参数影响到其他角色");
   require(!second.enabled&&panel.edit_control("micro_skin/enabled",1)&&panel.edit_control("micro_skin/ridge_warp",1.75)&&panel.edit_control("micro_skin/ridge_mid",1.3),"第二个角色参数不可用");

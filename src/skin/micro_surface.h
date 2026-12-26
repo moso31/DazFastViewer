@@ -42,6 +42,7 @@ struct Detail {
   float reuse_mm=.005f;
   std::shared_ptr<const SampleTable> samples;
   size_t reused=0;
+  bool budget_limited=false;
   size_t bytes()const;
 };
 struct Settings {
@@ -53,7 +54,8 @@ struct Settings {
   std::shared_ptr<const SampleTable> previous;
   size_t cache_limit=SIZE_MAX;
 };
-bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera);
+bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera,
+                  const Profile &profile=defaults);
 // 空结果沿用原网格。只为当前镜头生成渲染几何，编辑控制笼保持不变。
 Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Camera &camera,Settings settings,
               std::stop_token stop={});

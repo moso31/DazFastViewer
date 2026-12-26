@@ -383,7 +383,9 @@ class Editor final:public EditorWindow {
   qint64 navigation_at_=0;
   nlohmann::json navigation_checks_=nlohmann::json::array();
   bool attachment_test_=false;std::vector<std::array<int,3>> attachment_cases_;nlohmann::json attachment_report_=nlohmann::json::array();
-  bool capture_test_=false;
+  bool capture_test_=false,stats_test_=false;
+  int stats_stage_=0;
+  uint64_t stats_epoch_=0;
   bool micro_navigation_test_=false;
   bool micro_cache_test_=false;
   size_t micro_view_id_=0,micro_page_id_=0;
@@ -2045,6 +2047,11 @@ class Editor final:public EditorWindow {
       finish_test(true);return;
     }
     if(capture_test_) {
+      auto *stats_toggle=stats_test_?findChild<QToolButton *>("ViewportStatistics"):nullptr;
+      if(stats_test_&&stats_stage_==0){
+        if(!stats_toggle||!stats_toggle->isVisible()||stats_toggle->isChecked()){finish_test(false,"视口统计开关初始状态错误");return;}
+        stats_toggle->click();++stats_stage_;return;
+      }
       if(QDateTime::currentMSecsSinceEpoch()-test_started_>900000) {finish_test(false,"场景显示验证超时");return;}
       if(micro_navigation_test_&&test_stage_==2){
         // 从相机接口连续输入，途中停顿一次。不要触碰桌面鼠标。
@@ -2115,6 +2122,12 @@ class Editor final:public EditorWindow {
             if(test_stage_==6){micro_page_id_=view->pages.front().id;turn(85);return;}
             if(test_stage_==7){
               if(!s.history_vertices){finish_test(false,"旧顶点页仍在缓存，但没有用于回看途中的网格");return;}
+              if(stats_test_){
+                if(state.memory_epoch!=state.presented_epoch)return;
+                if(!state.history_device_bytes||state.frame_device_bytes+state.history_device_bytes!=state.gpu_device_bytes){
+                  finish_test(false,"历史网格与当前帧显存拆分失败");return;
+                }
+              }
               turn(-84);return;
             }
             if(!view->active||!view->hits||view->pages.front().id!=micro_page_id_){
@@ -2164,7 +2177,17 @@ class Editor final:public EditorWindow {
           save("reference");
         }
         // 独立桌面的窗口截图可能不含 OpenGL 子窗口，微观渲染对照直接读取呈现帧。
-        if(!snapshot_.crowds.empty()||micro_navigation_test_){
+        if(stats_test_&&stats_stage_==1){
+          if(!state.statistics_visible||state.memory_epoch!=state.presented_epoch||!state.frame_device_bytes)return;
+          const auto image=crowd_test_image(CaptureLayer::viewport_stats);if(image.isNull())return;
+          if(!image.save(QString::fromStdWString((output_/"statistics.png").wstring()))){finish_test(false,"统计叠层保存失败");return;}
+          stats_epoch_=state.presented_epoch;stats_toggle->click();++stats_stage_;return;
+        }
+        if(stats_test_){
+          if(state.statistics_visible)return;
+          if(stats_toggle->isChecked()||stats_epoch_!=state.presented_epoch){finish_test(false,"统计开关重置了渲染或未能关闭");return;}
+        }
+        if(!snapshot_.crowds.empty()||micro_navigation_test_||stats_test_){
           const auto image=crowd_test_image();if(image.isNull())return;
           const auto path=output_/(snapshot_.crowds.empty()?"viewport.png":"crowd-viewport.png");
           if(!image.save(QString::fromStdWString(path.wstring()))){finish_test(false,"视口保存失败");return;}
@@ -2345,7 +2368,8 @@ public:
   void workflow_test() {workflow_test_=true;self_test_=true;GetCursorPos(&workflow_cursor_);}
   void head_selection_test() {workflow_test();head_selection_test_=true;}
   void capture_test(QStringList targets={},bool front=false,bool head=false,int samples=16,double seconds=0,
-                    bool micro_navigation=false,bool micro_cache=false) {
+                    bool micro_navigation=false,bool micro_cache=false,bool stats=false) {
+    stats_test_=stats;
     capture_test_=true;self_test_=true;micro_navigation_test_=micro_navigation||micro_cache;micro_cache_test_=micro_cache;
     capture_targets_=std::move(targets);capture_front_=front;capture_head_=head;
     capture_samples_=std::clamp(samples,1,1<<20);capture_seconds_=seconds;
@@ -2554,6 +2578,11 @@ public:
     connect(create->addAction(QStringLiteral("面光源")),&QAction::triggered,this,[this] {add_light();});
     auto *view=chrome->menus()->addMenu(QStringLiteral("视图"));for(auto *d:findChildren<QDockWidget *>()) view->addAction(d->toggleViewAction());
     connect(view->addAction(QStringLiteral("重启渲染")),&QAction::triggered,this,[this] {if(renderer_)renderer_->restart_render();});
+    auto *statistics=view->addAction(QStringLiteral("性能统计"));statistics->setCheckable(true);
+    statistics->setToolTip(QStringLiteral("显示当前帧显存估算、历史网格、系统内存和整卡 GPU 负载。\n按路径追踪时的 Cycles 显存扣除合并的历史网格，包含常驻资源和工作缓冲。\n整卡读数包括其他程序，视图缓存单列在系统内存中。"));
+    auto *stats_button=new QToolButton(fly);stats_button->setObjectName("ViewportStatistics");
+    stats_button->setDefaultAction(statistics);fly->layout()->addWidget(stats_button);
+    connect(statistics,&QAction::toggled,this,[this](bool on){if(renderer_)renderer_->statistics(on);});
     auto *developer=view->addAction(QStringLiteral("开发者选项…"));developer->setObjectName("DeveloperOptions");
     connect(developer,&QAction::triggered,this,[this]{
       show_cache_inspector(this,[this]{return renderer_?renderer_->cache_snapshot():runtime::CacheSnapshot{};});
@@ -2846,6 +2875,7 @@ int main(int argc,char **argv) {
   parser.addOption({"keep-open-after-test",QStringLiteral("导航验收完成后保留客户端供手动体验")});
   parser.addOption({"attachment-test",QStringLiteral("逐一验证 Head 附件的场景树父节点并截图")});
   parser.addOption({"capture-test",QStringLiteral("场景显示验证后截图退出")});
+  parser.addOption({"viewport-stats-test",QStringLiteral("验证视口统计开关并保存带统计的呈现帧")});
   parser.addOption({"micro-navigation-test",QStringLiteral("验证微观近景移动、停稳与渲染设置切换")});
   parser.addOption({"micro-cache-test",QStringLiteral("验证微观近景抬头、低头、顶点页复用与开发者选项")});
   parser.addOption({"render-profile",QStringLiteral("头部特写与材质消融实验计划 JSON"),"file"});
@@ -2976,10 +3006,10 @@ int main(int argc,char **argv) {
     if(parser.isSet("lazy-test")) editor.lazy_test();
     if(parser.isSet("workflow-test")) editor.workflow_test();
     if(parser.isSet("head-selection-test")) editor.head_selection_test();
-    if(parser.isSet("capture-test")||parser.isSet("micro-navigation-test")||parser.isSet("micro-cache-test"))
+    if(parser.isSet("capture-test")||parser.isSet("viewport-stats-test")||parser.isSet("micro-navigation-test")||parser.isSet("micro-cache-test"))
       editor.capture_test(parser.values("capture-target"),parser.isSet("capture-front"),parser.isSet("capture-head"),
                           parser.value("capture-samples").toInt(),capture_seconds,
-                          parser.isSet("micro-navigation-test"),parser.isSet("micro-cache-test"));
+                          parser.isSet("micro-navigation-test"),parser.isSet("micro-cache-test"),parser.isSet("viewport-stats-test"));
     if(parser.isSet("ground-test")) editor.ground_test();
     if(parser.isSet("render-profile")) editor.render_profile(file_path(parser.value("render-profile")));
     if(parser.isSet("selection-test")) editor.selection_test(parser.values("selection-test"));

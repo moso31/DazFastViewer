@@ -22,7 +22,7 @@
 #include <atomic>
 
 namespace dfv::editor {
-enum class CaptureLayer {scene_thumbnail,ragdoll_pins,crowd_preview};
+enum class CaptureLayer {scene_thumbnail,ragdoll_pins,crowd_preview,viewport_stats};
 struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std::array<float,6> view{};float roll=0;};
 // 采样参数和可重建的视口画质；诊断可覆盖，降噪始终关闭。
 struct SamplingSettings : RenderQuality {
@@ -64,6 +64,12 @@ struct RenderStatus {
   SamplingSettings sampling;
   uint64_t probe_serial=0;
   size_t gpu_device_bytes=0,gpu_host_bytes=0;
+  size_t frame_device_bytes=0,history_device_bytes=0;
+  uint64_t memory_epoch=0;
+  double skin_build_ms=0,skin_commit_ms=0;
+  bool statistics_visible=false;
+  int gpu_utilization=-1;
+  size_t card_used_bytes=0,card_total_bytes=0;
   bool pose_gizmo=false,gizmo_available=false;
   int pose_light=-1;
   GizmoShape gizmo_shape;
@@ -155,6 +161,7 @@ class Renderer {
   void capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera,CaptureLayer layer=CaptureLayer::scene_thumbnail);
   RenderQuality requested_render_quality_;
   std::atomic<double> requested_cache_mb_{runtime::default_view_cache_mb};
+  std::atomic_bool show_statistics_{false};
   std::shared_ptr<runtime::ViewCachePool> view_cache_=std::make_shared<runtime::ViewCachePool>();
   runtime::PhysicsOptions physics_options_;
   std::shared_ptr<const Document> document_;
@@ -191,6 +198,7 @@ public:
   void quality(ViewportQuality value) {std::lock_guard lock(mutex_);value.percent=std::clamp(value.percent,50,100);value.sharpen=value.sharpen>=0?std::min(value.sharpen,max_viewport_sharpen):0.f;quality_=value;}
   void render_quality(RenderQuality value) {std::lock_guard lock(mutex_);requested_render_quality_=value;}
   void cache_mb(double value){requested_cache_mb_=value;}
+  void statistics(bool enabled){show_statistics_=enabled;}
   runtime::CacheSnapshot cache_snapshot(bool details=true){
     auto result=view_cache_->snapshot(details);
     std::lock_guard lock(mutex_);

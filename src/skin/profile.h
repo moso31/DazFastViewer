@@ -6,10 +6,11 @@ namespace dfv::skin {
 // 数值用原始单位保存。滑条的建议范围和实际计算的安全上限分别管理。
 struct Profile {
   bool enabled=false,hair=true;
-  double strength=1,seed=0,lod=2;
+  double strength=1,seed=0,lod=2,detail_range=1;
   double folds=1,fold_warp=1,fold_seed=0;
   double secondary=1,secondary_warp=1,ridge_breaks=1;
   double ridges=1,ridge_warp=1,ridge_spacing=1,ridge_mid=1,ridge_seed=0;
+  double foot_fold_seed=0,foot_ridge_seed=0;
   double coarse=1,coarse_warp=1,fine=1,fine_warp=1,grain=1,grain_warp=1;
   double chest_depth=1,chest_warp=1,chest_fine=1,chest_fine_warp=1,chest_grain=1,chest_grain_warp=1;
   double genital_depth=1,genital_warp=1,genital_fine=1,genital_fine_warp=1,genital_grain=1,genital_grain_warp=1;
@@ -20,6 +21,8 @@ struct Profile {
 };
 using Profiles=std::map<uint32_t,Profile>;
 inline constexpr Profile defaults{};
+// 距离是取景尺度，不是位移强度。仅保护分母，由各档网格预算约束实际开销。
+inline double detail_range(const Profile &p){return p.detail_range>.25?p.detail_range:.25;}
 struct Field {
   const char *key,*group,*label;
   double Profile::*value;
@@ -29,16 +32,19 @@ struct Field {
 };
 inline constexpr Field fields[]={
   {"lod","整体","微观细分精度（LOD）",&Profile::lod,3,1},
+  {"detail_range","整体","细节距离倍率",&Profile::detail_range,16,.1},
   {"strength","整体","表面起伏倍率",&Profile::strength},
   {"seed","整体","纹理随机种子",&Profile::seed,1000,1},
   {"folds","掌跖与关节褶皱","大褶深度",&Profile::folds},
   {"fold_warp","掌跖与关节褶皱","大褶扭曲",&Profile::fold_warp},
   {"fold_seed","掌跖与关节褶皱","手部褶皱种子",&Profile::fold_seed,1000,1},
+  {"foot_fold_seed","掌跖与关节褶皱","足部褶皱种子",&Profile::foot_fold_seed,1000,1},
   {"secondary","掌跖中纹","中纹深度",&Profile::secondary},
   {"secondary_warp","掌跖中纹","中纹扭曲",&Profile::secondary_warp},
   {"ridges","指纹与掌跖纹","纹脊深度",&Profile::ridges},
   {"ridge_mid","指纹与掌跖纹","中景纹脊强度",&Profile::ridge_mid,2},
   {"ridge_seed","指纹与掌跖纹","手部纹脊种子",&Profile::ridge_seed,1000,1},
+  {"foot_ridge_seed","指纹与掌跖纹","足部纹脊种子",&Profile::foot_ridge_seed,1000,1},
   {"ridge_spacing","指纹与掌跖纹","纹脊间距",&Profile::ridge_spacing,2},
   {"ridge_warp","指纹与掌跖纹","纹脊扭曲",&Profile::ridge_warp},
   {"ridge_breaks","指纹与掌跖纹","纹脊分叉与中断",&Profile::ridge_breaks},

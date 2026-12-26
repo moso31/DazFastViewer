@@ -114,15 +114,15 @@ struct Chart {
   Vec3 origin;
 };
 Chart chart(const Sample &s,bool foot,bool digit){
-  if(s.hand){
-    const auto &h=*s.hand;
+  if(s.pad){
+    const auto &h=*s.pad;
     const auto delta=s.p-h.origin;
     return {dot(delta,h.along),dot(delta,h.across),dot(s.normal,h.volar),h.origin};
   }
   const float x=std::abs(s.p.x),y=-s.p.y,z=s.p.z;
   const float nx=std::copysign(1.f,s.p.x)*s.normal.x;
   // G8 基型掌面向下、向内，手指沿斜向伸展。用最近的甲板岛定位每个指趾的纹心。
-  Vec3 origin=foot?Vec3{225,0,0}:Vec3{545,-24,1050};
+  Vec3 origin=foot?(digit?Vec3{225,0,0}:Vec3{241,-46,0}):Vec3{545,-24,1050};
   float nearest=1.e12f;
   if(digit)for(auto c:s.nail_centres){
     const Vec3 offset=s.p-c;const float r=dot(offset,offset);
@@ -174,20 +174,37 @@ struct Crease {
     return lower*(1-cover*std::min(1.f,amount))-depth*amount;
   }
 };
-float fold_strength(const Sample &s,bool foot){
+float fold_strength(const Sample &s){
   const float amount=float(s.profile.folds)*(1+1.15f*s.compression);
   // 深褶受挤压时逐渐收缓，避免整段撞上位移下限，形成平底的切槽。
-  if(foot||amount<=2)return amount;
+  if(amount<=2)return amount;
   return 2+(amount-2)/(1+.65f*(amount-2));
 }
 // 只按部位和用户种子取样。同一条褶线的参数沿全长不变，和视距、细分序号无关。
 uint32_t hand_seed(const Sample &s,bool digit,bool ridges=false){
-  const unsigned finger=digit?(s.hand?s.hand->finger:1u):0u;
+  const unsigned finger=digit?(s.pad?s.pad->digit:1u):0u;
   const auto global=mix_bits(uint32_t(int(s.profile.seed)));
   const auto local=ridges?mix_bits(uint32_t(int(s.profile.ridge_seed))+0xbb67ae85u):
                           mix_bits(uint32_t(int(s.profile.fold_seed))+0x6a09e667u);
   return mix_bits(global^local^mix_bits(finger+(s.p.x<0?16u:0u)));
 }
+uint32_t foot_seed(const Sample &s,bool digit,bool ridges=false){
+  const unsigned toe=digit?(s.pad?s.pad->digit:1u):0u;
+  const unsigned side=s.p.x<0?16u:0u;
+  const auto local=ridges?mix_bits(uint32_t(int(s.profile.foot_ridge_seed))+0x3c6ef372u):
+                          mix_bits(uint32_t(int(s.profile.foot_fold_seed))+0xa54ff53au);
+  return mix_bits(mix_bits(uint32_t(int(s.profile.seed)))^local^mix_bits(toe+side+32));
+}
+// 足底主褶定位在跖垫近端和足弓。趾腹的关节纹在趾根终止。
+struct SolePaths {
+  float ball,outer,arch;
+  SolePaths(float u,float v,uint32_t seed=0,float shape=0){
+    auto r=[&](unsigned i){return random01(seed+i)-.5f;};
+    ball=u-(17-.20f*v-.0068f*v*v+shape*(4*r(1)+.10f*v*r(2)));
+    outer=u-(4-.44f*v-.0028f*v*v+shape*(5*r(4)+.12f*v*r(5)));
+    arch=u-(-39+.43f*v+.006f*v*v+shape*(6*r(7)+.15f*v*r(8)));
+  }
+};
 struct PalmPaths {
   float distal,proximal,thenar;
   PalmPaths(float u,float v,uint32_t seed=0,float shape=0){
@@ -199,13 +216,13 @@ struct PalmPaths {
     thenar=(v-5-shape*4*r(10)-t*t*(.015f+.00011f*t))/std::sqrt(1+sq(t*(.03f+.00033f*t)));
   }
 };
-void hand_creases(Crease &large,const Sample &s,bool digit,float u,float v,
+void pad_creases(Crease &large,const Sample &s,bool foot,bool digit,float u,float v,
                   float long_warp,float n,float m,float ripple,bool dorsal=false){
   large.filtered=true;
-  const auto seed=hand_seed(s,digit)^(dorsal?0x85ebca6bu:0u);
+  const auto seed=(foot?foot_seed(s,digit):hand_seed(s,digit))^(dorsal?0x85ebca6bu:0u);
   const float twist=float(s.profile.fold_warp),shape=2*twist/(1+twist);
   const float warp=twist*((digit?.26f:.53f)*long_warp+.082f*n+.026f*m+.004f*ripple);
-  const float breadth=(1+.16f*long_warp+.11f*n+.05f*m)*(.92f+.08f*fold_strength(s,false));
+  const float breadth=(1+.16f*long_warp+.11f*n+.05f*m)*(.92f+.08f*fold_strength(s));
   const float depth=.96f+.15f*long_warp+.14f*n+.07f*m;
   auto fold=[&](float x,float width,float size,float envelope){
     if(envelope<=0)return;
@@ -216,9 +233,10 @@ void hand_creases(Crease &large,const Sample &s,bool digit,float u,float v,
   };
   if(digit){
     // 面组不完整的试片用相对甲面的近似位置，仍然在两侧收尾。
-    constexpr HandChart fallback{{},{},{},{},{{{-67,0,10},{-39,0,9},{-17,0,8}}}};
-    constexpr HandChart fallback_thumb{{},{},{},{},{{{},{-49,0,12},{-22,0,10}}}};
-    const auto &finger=s.hand?*s.hand:s.nail_centres.size()==1&&s.nail_centres[0].y< -80?fallback_thumb:fallback;
+    constexpr PadChart fallback{{},{},{},{},{{{-67,0,10},{-39,0,9},{-17,0,8}}}};
+    constexpr PadChart fallback_thumb{{},{},{},{},{{{},{-49,0,12},{-22,0,10}}}};
+    constexpr PadChart fallback_toe{{},{},{},{},{{{},{-32,0,13},{-18,0,12}}},1,1,{},true};
+    const auto &finger=s.pad?*s.pad:foot?fallback_toe:s.nail_centres.size()==1&&s.nail_centres[0].y< -80?fallback_thumb:fallback;
     const bool thumb=!finger.joints[0].radius;
     for(int i=0;i<3;++i){
       const auto [centre,side,radius]=finger.joints[i];
@@ -230,16 +248,18 @@ void hand_creases(Crease &large,const Sample &s,bool digit,float u,float v,
       auto r=[&](unsigned k){return random01(key+k);};
       const float x=u-(dorsal?centre:finger.crease_centre(i))-.17f*radius*(r(0)-.5f);
       if(std::abs(x)>15+3.2f*s.d)continue;
-      const float bow=(dorsal?-.13f:base?.064f:i==1?-.037f:.03f)+shape*.12f*(r(1)-.5f);
+      const float bow=(dorsal?-.13f:foot?(base?.085f:-.052f):base?.064f:i==1?-.037f:.03f)+shape*.12f*(r(1)-.5f);
       const float arc=x-radius*y*(bow*y+shape*.09f*(r(2)-.5f));
       // 指根在指蹼前急转向侧面。提早收浅，避免深褶在切线附近投出突兀的三角阴影。
       const float edge=1-smooth(base?.43f:.64f,base?.96f:1.04f,std::abs(y));
       const float span=.71f+.38f*r(3);
       const float taper=edge*(1-smooth(.46f,1.f,std::abs(y+.34f*(r(4)-.5f))/span));
-      const float main_depth=dorsal?.195f:base?.15f:i==1?.167f:.132f;
+      const float main_depth=dorsal?(foot?.123f:.195f):foot?(base?.166f:thumb?.144f:i==1?.114f:.079f):
+                             base?.15f:i==1?.167f:.132f;
       fold(arc,.65f+.19f*r(5),main_depth*(.86f+.26f*r(6)),taper);
       // 每个关节独立抽取副褶数量。短褶可以只占一侧，也可以穿过主褶或和它合流。
-      const int count=base?1+int(3*r(7)):i==1||thumb?1+int(4*r(7)):int(3*r(7));
+      const int count=foot?(thumb?1+int(4*r(7)):base?1+int(2*r(7)):int(3*r(7))):
+                      base?1+int(3*r(7)):i==1||thumb?1+int(4*r(7)):int(3*r(7));
       const float first=r(8)<.5f?-1.f:1.f;
       for(int j=0;j<count;++j){
         auto pick=[&](unsigned k){return r(16+16*j+k);};
@@ -252,16 +272,17 @@ void hand_creases(Crease &large,const Sample &s,bool digit,float u,float v,
         const bool crossing=!paired&&pick(3)<.38f;
         const float gap=crossing?.25f+.72f*pick(4):1.65f+1.15f*pick(4)+(j>=2?1.28f:0);
         const float slope=crossing?std::copysign(1.6f+pick(5),pick(6)-.5f):1.9f*(pick(5)-.5f);
-        const float path=sign*gap+shape*t*(slope+(pick(7)-.5f)*1.35f*t);
+        const float gap_scale=foot?std::clamp(radius/11.f,.57f,1.13f):1;
+        const float path=gap_scale*(sign*gap+shape*t*(slope+(pick(7)-.5f)*1.35f*t));
         const float end=edge*(1-smooth(.28f+.30f*pick(8),1.f,std::abs(t)));
-        const float strength=paired?.106f:.067f;
+        const float strength=(paired?.106f:.067f)*(foot&&!thumb?.73f:1.f);
         fold(arc-path,.43f+.21f*pick(9),strength*(.79f+.46f*pick(10)),end);
       }
     }
     return;
   }
   // 掌宽归一化只用于主褶的路径，沟宽和表皮纹脊仍按毫米采样。v 正向为拇指侧。
-  const float scale=s.hand?s.hand->scale:1.f;
+  const float scale=s.pad?s.pad->scale:1.f;
   u*=scale;v*=scale;
   auto r=[&](unsigned k){return random01(seed+k);};
   auto branches=[&](float x,float y,unsigned index){
@@ -276,6 +297,22 @@ void hand_creases(Crease &large,const Sample &s,bool digit,float u,float v,
       fold((x-gap-bend)/scale,.39f+.22f*pick(6),.059f+.034f*pick(7),line(t,1));
     }
   };
+  if(foot){
+    const auto [ball,outer,arch]=SolePaths(u,v,seed,shape);
+    fold(ball/scale,.83f,.137f,smooth(-51,-36,v)*(1-smooth(-9+7*r(3),8+7*r(6),v)));
+    fold(outer/scale,.74f,.105f,smooth(-14,12,v)*(1-smooth(30,47,v)));
+    branches(ball,v+23,2);branches(outer,v-21,5);
+    const int count=3+int(5*r(10));
+    for(int j=0;j<count;++j){
+      const unsigned id=12+8*j;
+      const float centre=64*(r(id)-.5f),span=12+24*r(id+1),t=(v-centre)/span;
+      if(std::abs(t)>=1)continue;
+      const float offset=23-69*(j+.6f*r(id+2))/count;
+      const float curve=arch-offset+shape*t*(12*(r(id+3)-.5f)+4*t*(r(id+4)-.5f));
+      fold(curve/scale,.37f+.27f*r(id+5),.054f+.045f*r(id+6),line(t,1));
+    }
+    return;
+  }
   const auto [distal,proximal,thenar]=PalmPaths(u,v,seed,shape);
   fold(distal/scale,.85f,.157f,smooth(-45,-31,v)*(1-smooth(6+6*r(3),20+9*r(4),v)));
   branches(distal,v+9,1);
@@ -289,33 +326,10 @@ void creases(Crease &large,Crease &mid,const Sample &s,bool foot,bool digit,
   const auto &p=s.profile;
   const float long_warp=noise(.115f*u,.087f*v,key);
   const float ripple=noise(u*2.7f,v*3.1f,key+7);
-  if(p.folds>0&&!foot){
-    hand_creases(large,s,digit,u,v,long_warp,n,m,ripple);
-  }else if(p.folds>0){
-    const float jitter=float(p.fold_warp)*(.54f*long_warp+.138f*n+.052f*m+.014f*ripple);
-    const float breadth=.89f+.23f*long_warp+.14f*n+.052f*m;
-    const float depth=1+.19f*n+.12f*m+.024f*ripple;
-    auto major=[&](float x,float width,float size,float length=1.f){
-      // 受挤压的一侧靠得更紧。主褶有宽缓的肩和渐细的端点。
-      const float skew=1+.19f*std::tanh(x/width*3)*(.55f+long_warp);
-      large.add(x,width*breadth*skew,size*depth,length,s.d);
-    };
-    if(digit){
-      const float joint=u+.041f*v*v+jitter;
-      for(float centre:{-10.7f,-26.8f,-42.f}){
-        major(joint-centre,.58f,.145f);
-        major(joint-centre+1.3f+.1f*n,.29f,.058f);
-      }
-    }else{
-      const float t=u-.13f*v-.003f*v*v+jitter;
-      for(float c:{45.f,50.f,56.f,59.f,65.f})major(t-c+.44f*wave(.027f*v+c),.65f,.19f);
-      major(periodic((t+1.4f*wave(.021f*v))/6.7f)*6.7f,.46f,.064f,line(u+7,49));
-    }
-  }
-  if(p.secondary<=0||s.d>(foot?.38f:.82f))return;
-  // 掌指中纹在整手取景中保留能分辨的部分，避免突然只剩下几条大褶。
-  mid.filtered=!foot;
-  const float visible=foot?1.f:1-smooth(.26f,.82f,s.d);
+  if(p.folds>0)pad_creases(large,s,foot,digit,u,v,long_warp,n,m,ripple);
+  if(p.secondary<=0||s.d>.82f)return;
+  mid.filtered=true;
+  const float visible=1-smooth(.26f,.82f,s.d);
   // 不等长的弧段在不同方向交汇。每条弧线单独取角度、宽度和端点，越靠近主褶支线越深。
   const float w=float(p.secondary_warp);
   auto branch=[&](float along,float across,float span,float spacing,float seed,float height){
@@ -338,9 +352,19 @@ void creases(Crease &large,Crease &mid,const Sample &s,bool foot,bool digit,
 }
 // 距离用毫米，强弱为相对指腹的倍率。分区只决定变化趋势，保持跨区的纹脊连续。
 struct Ridges {float curve,gain;};
+// 三叉点上方绕过指趾垫，向下逐渐转为纵纹。平滑最近两个中心之间的交界。
+// 极角从指趾尖方向量起，用半角公式求 r*cos(3θ/2)，避免负轴消差。
+float pad_flow(float distance,float next,float y,float scale){
+  const float blend=.1f+12*smooth(-11,5,y);
+  distance-=.25f*blend*sq(std::max(0.f,1-(next-distance)/blend));
+  const float x=distance*scale;
+  const float radius=std::sqrt(x*x+y*y+.0001f);
+  const float half=y<0?x/std::sqrt(2*radius*(radius-y)):std::sqrt(.5f*(1+y/radius));
+  return (2*y-radius)*half;
+}
 Ridges palm_ridges(const Sample &s,float u,float v,uint32_t seed){
-  constexpr HandChart fallback{};
-  const auto &palm=s.hand?*s.hand:fallback;
+  constexpr PadChart fallback{};
+  const auto &palm=s.pad?*s.pad:fallback;
   u*=palm.scale;v*=palm.scale;
   auto r=[&](unsigned i){return random01(seed+i)-.5f;};
   // 纵向纹流在大鱼际内侧随主褶转弯。掌心和小鱼际依次减少转向，保留掌缘的纵纹。
@@ -361,20 +385,44 @@ Ridges palm_ridges(const Sample &s,float u,float v,uint32_t seed){
     level=std::lerp(level,root.x-9+3*r(4+j),t);
     root_gain=std::lerp(root_gain,.84f+.32f*r(8+j),t);
   }
-  // 极角从指尖方向量起。r*cos(3θ/2) 的零线沿三个方向伸出，
-  // 上方绕指垫成弧，向下渐近纵纹。半角公式避开反三角函数和负轴消差。
-  // 两个指垫之间平滑连接，防止最近指根切换时出现尖折。
-  const float y=u-level,blend=.1f+12*smooth(-11,5,y);
-  distance-=.25f*blend*sq(std::max(0.f,1-(next-distance)/blend));
-  const float x=distance*(.90f+.08f*r(12));
-  const float radius=std::sqrt(x*x+y*y+.0001f);
-  const float half=y<0?x/std::sqrt(2*radius*(radius-y)):std::sqrt(.5f*(1+y/radius));
+  const float y=u-level;
   const float upper=smooth(-23,-2,y);
-  const float curve=(2*y-radius)*half*(.69f+.16f*upper)/palm.scale;
+  const float curve=pad_flow(distance,next,y,.90f+.08f*r(12))*(.69f+.16f*upper)/palm.scale;
   float gain=std::lerp(.53f+.17f*r(13),.82f+.32f*r(14),thenar);
   gain=std::lerp(gain,.82f+.32f*r(15),hypothenar);
   gain=std::lerp(gain,root_gain,upper);
   return {curve,.72f*gain*(1+.12f*noise(.063f*u,.071f*v,93*r(20)))};
+}
+Ridges sole_ridges(const Sample &s,float u,float v,uint32_t seed){
+  constexpr PadChart fallback{};
+  const auto &sole=s.pad?*s.pad:fallback;
+  u*=sole.scale;v*=sole.scale;
+  auto r=[&](unsigned i){return random01(seed+i)-.5f;};
+  // 从外缘沿足弓延伸的纵纹在足跟连续转弯。相位用距离而非分区图叠加。
+  const float heel=smooth(64,116,-u),inner=1-smooth(-31,9,v);
+  const float arch=(1-smooth(-68,4,u))*smooth(-129,-54,u);
+  const float turn=std::max(0.f,-u-54-7*r(0));
+  const float shift=58+12*r(1);
+  const float across=v+arch*(6+3*r(2))*(.3f+inner)+.89f*wave(.012f*u+.005f*v+r(3));
+  const float path=std::hypot(across+shift,turn)-shift+.64f*wave(.009f*u+.013f*v+r(25));
+  // 趾根往后进入跖垫，拇趾球宽一些。以相邻趾根的插值确定每个转折点的高度。
+  float distance=1.e6f,next=1.e6f,level=0,gain=0;
+  for(unsigned j=0;j<5;++j){
+    const auto root=sole.toes[j];
+    const float delta=std::abs(path-root.y);
+    next=std::min(next,std::max(distance,delta));
+    distance=std::min(distance,delta);
+    const float t=j?smooth(std::min(root.y-.1f,sole.toes[j-1].y),root.y,path):1;
+    level=std::lerp(level,root.x-(j==0?20.f:13.f)+5*r(4+j),t);
+    gain=std::lerp(gain,(j==0?.79f:.66f)+.24f*r(9+j),t);
+  }
+  const float y=u-level;
+  const float phase=pad_flow(distance,next,y,.96f+.06f*r(15))*(.70f+.13f*smooth(-26,2,y));
+  const float fore=smooth(-43,-4,y);
+  float strength=std::lerp(.63f+.15f*r(26),.27f+.1f*r(27),arch*inner);
+  strength=std::lerp(strength,.65f+.18f*r(28),heel);
+  strength=std::lerp(strength,gain,fore);
+  return {(phase*(.93f+.085f*r(30)))/sole.scale,strength*(1+.09f*noise(.04f*u,.066f*v,r(31)))};
 }
 // 掌侧和跖侧分层塑形，背面只保留浅沟。
 float friction(Zone zone,const Sample &s,RidgeBump *bump,bool shade_only=false){
@@ -393,7 +441,7 @@ float friction(Zone zone,const Sample &s,RidgeBump *bump,bool shade_only=false){
   const float warp=float(p.ridge_warp);
   const float x=u+warp*(.24f*n+.066f*m+.015f*noise(u*4.4f,v*4.7f,key));
   const float y=v+warp*(.25f*noise(v*.52f,u*.37f,key+6)+.052f*noise(v*1.14f,u*1.15f,key+3));
-  const auto layout=foot?0u:hand_seed(s,digit,true);
+  const auto layout=foot?foot_seed(s,digit,true):hand_seed(s,digit,true);
   auto param=[&](unsigned i){return random01(layout+i)-.5f;};
   const float a=x+2+(foot?.25f:.14f+.19f*param(0))*y+.47f*wave(y*.11f+key*.13f);
   const float b=y+(foot?.21f:.15f+.20f*param(1))*x+.34f*wave(.08f*x+key*.3f);
@@ -404,13 +452,27 @@ float friction(Zone zone,const Sample &s,RidgeBump *bump,bool shade_only=false){
     ridges={radius+.135f*a+.081f*b+.062f*wave(.27f*radius+.08f*y),1};
     if(!foot){
       // 以甲面与指根间的实际距离控制衰减，短小指和拇指也能保留清楚的末节回环。
-      const auto h=s.hand;
+      const auto h=s.pad;
       const float reach=h?-h->joints[h->joints[0].radius?0:1].u:65.f;
       const float base=smooth(.14f,.96f,-u/std::max(1.f,reach));
       ridges.gain=std::lerp(1+.20f*param(2),.42f+.23f*param(3),base);
       ridges.curve*=1.04f+.08f*param(4)-.055f*base;
     }
-  }else if(foot)ridges={.83f*x+.51f*y+3.6f*wave(.012f*y+.003f*x),1};
+    else{
+      const auto h=s.pad;
+      const bool big=!h||h->digit==1;
+      const float reach=h&&h->plantar?-h->joints[h->joints[0].radius?0:1].u:32.f;
+      const float base=smooth(.2f,1.f,-u/std::max(1.f,reach));
+      const float dx=x+(big?8.f:4.6f)+2.3f*param(0)+(.12f+.18f*param(1))*y+.58f*wave(.063f*y+param(8));
+      const float dy=y+.14f*x+1.9f*param(2)+.37f*wave(.045f*x+param(9));
+      const float bend=std::min(0.f,dy+param(3)*2);
+      const float loop=std::sqrt(dx*dx+1.12f*bend*bend+.01f);
+      const float whorl=std::sqrt(dx*dx+.94f*dy*dy+.01f);
+      ridges.curve=(std::lerp(loop,whorl,.43f+.78f*param(4))+.08f*dx+.05f*dy+
+                    .071f*wave(.23f*loop+.08f*y))*(1+.093f*param(5));
+      ridges.gain=std::lerp((big?.98f:.84f)+.23f*param(6),.43f+.17f*param(7),base);
+    }
+  }else if(foot)ridges=sole_ridges(s,x,y,layout);
   else ridges=palm_ridges(s,x,y,layout);
   const float curve=ridges.curve;
   Crease large,mid;
@@ -428,7 +490,7 @@ float friction(Zone zone,const Sample &s,RidgeBump *bump,bool shade_only=false){
   const float footprint=s.d*(1+.36f*warp+.25f*disturbed)/period;
   const float relief=1-smooth(.094f,.312f,footprint);
   const float variation_scale=ridges.gain*(1-.84f*gap)*std::max(.16f,1+warp*(.17f*n+.11f*m));
-  const float primary=fold_strength(s,foot);
+  const float primary=fold_strength(s);
   const float secondary=float(p.secondary)*(1+.35f*s.compression);
   if(bump){
     const float missing=1-(1-bump->middle)*relief;
@@ -472,12 +534,18 @@ float friction(Zone zone,const Sample &s,RidgeBump *bump,bool shade_only=false){
 }
 }
 // 用未扭曲的主线分配网格，给两侧的偏移和支线留出余量。换种子不改变细分布局。
-float palm_fold_distance(const HandChart &palm,Vec3 point){
+float palm_fold_distance(const PadChart &palm,Vec3 point){
   const auto delta=(point-palm.origin)*palm.scale;
   const float u=dot(delta,palm.along),v=dot(delta,palm.across);
   const auto [distal,proximal,thenar]=PalmPaths(u,v);
   return std::min({std::max(std::abs(distal),v-20),std::max(std::abs(proximal),-v-28),
                    std::max({std::abs(thenar),u-16,-u-50})})/palm.scale;
+}
+float sole_fold_distance(const PadChart &sole,Vec3 point){
+  const auto delta=(point-sole.origin)*sole.scale;
+  const float u=dot(delta,sole.along),v=dot(delta,sole.across);
+  const auto [ball,outer,arch]=SolePaths(u,v);
+  return std::min(std::max(std::abs(ball),v-10),std::max(std::abs(outer),-v-14))/sole.scale;
 }
 // 整手/整足取景。使用静止表面上较大的皮丘与关节褶皱，跳过毛囊、细脊和极细纹。
 float mid_height_mm(Zone zone,const Sample &s){
@@ -514,28 +582,18 @@ float mid_height_mm(Zone zone,const Sample &s){
   const float weight=smooth(-.19f,.65f,volar);
   const float key=lines.origin.x+std::abs(s.p.x)*.022f+s.p.z*.009f;
   const float n=noise(u*.43f,v*.47f,key+3),m=noise(u*1.14f,v*.94f,key+1);
-  const float primary=fold_strength(s,foot);
+  const float primary=fold_strength(s);
   if(digit&&weight<1&&p.folds>0){
     // 指背的短弧以关节为中心，向指侧渐隐。两侧副褶长度、弧度不同。
-    Crease back;back.filtered=true;
-    if(foot){
-      const float t=u+.022f*v*v+float(p.fold_warp)*(.45f*a+.24f*b+.12f*n);
-      for(float centre:{-17.3f,-38.7f,-67.5f}){
-        const float x=t-centre*.64f;
-        back.add(x,.80f,.215f,line(v,11),s.d);
-        back.add(x-2.1f+.08f*v,.64f,.12f,line(v-1.3f,8),s.d);
-        back.add(x+2.6f-.016f*v*v,.61f,.10f,line(v+1,9),s.d);
-      }
-    }else{
-      hand_creases(back,s,true,u,v,a,n,m,b,true);
-    }
+    Crease back;
+    pad_creases(back,s,foot,true,u,v,a,n,m,b,true);
     h=back.over(h,(1-weight)*primary);
   }
   if(weight>0){
     Crease large,mid;large.filtered=true;
     creases(large,mid,s,foot,digit,u,v,key,n,m);
     // 掌面和指腹以屈褶为主，减弱普通皮肤的粗沟，避免形成密集的多边形网格。
-    const float surface=foot?h:h*(digit?.32f:.46f);
+    const float surface=h*(digit?.32f:.46f);
     h=std::lerp(h,large.over(mid.over(surface,float(p.secondary)),primary),weight);
   }
   return std::clamp(h,-.55f,.36f);

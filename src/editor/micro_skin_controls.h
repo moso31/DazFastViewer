@@ -44,6 +44,12 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
     if(c.group==prefix+"外生殖部位")c.detail="仅调整已识别的外部 GeoGraft 表面。1 为默认效果，不影响内层、躯干和胸部。";
     if(field.value==&skin::Profile::seed)c.detail="更换稳定的纹路、孔位和毛发分布，按整数取样。";
     if(field.value==&skin::Profile::fold_seed)c.detail="按整数取样。每只手、每根手指和每个关节分别生成褶线的数量、位置、长短和交错方式。只换手部褶皱，保留其他部位的纹路。";
+    if(field.value==&skin::Profile::foot_fold_seed)c.detail="按整数取样。改变每只脚各趾的主褶、局部副褶和足底褶线的走向，保留手部布局。";
+    if(field.value==&skin::Profile::foot_ridge_seed)c.detail="按整数取样。单独变化趾腹、前脚掌、足弓与足跟的纹流和强弱，保留主褶位置。";
+    if(field.value==&skin::Profile::detail_range){
+      c.slider_minimum=.5;
+      c.detail="1 为原距离。16 倍把淡出距离延长至原来的 16 倍，可手动输入更高值。计算下限为 0.25。各档 LOD 仍有网格预算，屏幕无法分辨的纹脊会被过滤。可在视口性能统计中检查倍率及预算。";
+    }
     if(field.value==&skin::Profile::lod)c.detail="镜头停稳后按画幅和距离细分。越高越能保留沟壁、汗孔和高光细节，也需要更多内存与加载时间。";
     if(field.value==&skin::Profile::secondary)c.detail="控制主褶旁较短的支线和横向细褶。主褶经过时，中纹会逐渐让开。";
     if(field.value==&skin::Profile::ridge_seed)c.detail="按整数取样。单独更换指腹和掌面细纹的走向、疏密和各区强弱。保留手部大褶和脚部纹路。";

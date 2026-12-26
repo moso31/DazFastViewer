@@ -28,6 +28,7 @@
 #include <cuew.h>
 #include <fstream>
 #include <bit>
+#include "editor/viewport_stats.h"
 
 namespace dfv::editor {
 Renderer::Renderer(HWND host,int width,int height,const std::filesystem::path &output,SamplingSettings sampling):output_(output),sampling_(sampling),telemetry_(output) {
@@ -143,7 +144,10 @@ void Renderer::run(std::stop_token stop) {
   std::unique_ptr<Session> session;Display *display=nullptr;
   std::unique_ptr<CyclesAdapter> adapter;
   nlohmann::json sampling_report;
-  std::atomic<size_t> gpu_device_bytes{0},gpu_host_bytes{0};
+  ViewportStats statistics;
+  struct DeviceSample {uint64_t epoch=0;size_t device=0,host=0;};
+  std::mutex sample_mutex;
+  DeviceSample traced;
   std::ofstream progress_log(output_/"cycles-progress.log");std::string last_progress;
   RagdollMarkerProjection pin_projection;RagdollMarkerDraw pin_draw;
   HoverOverlay overlay;runtime::PickingScene picking;std::vector<runtime::JointRegions> regions;std::vector<uint8_t> pickable;bool geometry_dirty=true;uint64_t clicks=0,pick_revision=0;
@@ -197,7 +201,7 @@ void Renderer::run(std::stop_token stop) {
       sampling_report["host_mapped_bytes"]=gpu->dfv_host_bytes();sampling_report["cuda_device_allocated_bytes"]=gpu->dfv_device_bytes();
       adapter.reset();
       {diagnostics::Scope scope("session_destroy");session.reset();}display=nullptr;
-      gpu_device_bytes=0;gpu_host_bytes=0;
+      std::lock_guard lock(sample_mutex);traced={};
     }
   };
   RenderStatus state;
@@ -485,7 +489,10 @@ void Renderer::run(std::stop_token stop) {
           if(std::string_view(name)=="scene_data_dirty")std::this_thread::sleep_for(std::chrono::milliseconds(500));
 #endif
           Frame frame;frame.epoch=epoch;frame.samples=session->dfv_render_samples.load();telemetry_.event(name,frame,ms);
-          if(std::string_view(name)=="path_trace") {const auto *gpu=static_cast<GPUDevice *>(session->device.get());gpu_device_bytes=gpu->dfv_device_bytes();gpu_host_bytes=gpu->dfv_host_bytes();}
+          if(std::string_view(name)=="path_trace") {
+            const auto *gpu=static_cast<GPUDevice *>(session->device.get());
+            std::lock_guard lock(sample_mutex);traced={epoch,gpu->dfv_device_bytes(),gpu->dfv_host_bytes()};
+          }
         };
           const auto begin=now();adapter=std::make_unique<CyclesAdapter>(*session->scene,false,sampling_.prune_hidden,sampling_);
           adapter->skin_cache_pool(view_cache_);
@@ -581,6 +588,12 @@ void Renderer::run(std::stop_token stop) {
       const auto pointer=window_->pose_pointer();
       const auto input_camera=window_->mailbox.latest();
       const float gizmo_dpi=GetDpiForWindow(window_->hwnd)/96.f;
+      auto swap_pose=[&]{
+        state.statistics_visible=show_statistics_.load();
+        state.width=window_->width;state.height=window_->height;
+        statistics.update(state,view_cache_->snapshot(false).summary,device.num,now(),gizmo_dpi,false);
+        swap_viewport();
+      };
       if(gizmo_consumed&&pointer.serial==gizmo_consumed) clicks=window_->clicks.load();
       if(gizmo_drag.active&&(current!=document||gizmo_drag.generation!=current->generation||gizmo_drag.revision!=desired.revision||pointer.cancelled||
         pointer.selection!=window_->pose_selection||pointer.serial!=gizmo_drag.press.serial||input_camera.epoch!=gizmo_drag.camera.epoch||
@@ -645,7 +658,7 @@ void Renderer::run(std::stop_token stop) {
           overlay.draw_pose(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.proxy,gizmo_drag.world,{},gizmo_drag.pivot(),proxy_excluded(gizmo_drag.target));
           const auto shape=gizmo_shape(gizmo_drag.camera,window_->width,window_->height,gizmo_drag.pivot(),gizmo_drag.orientation(),gizmo_settings,gizmo_dpi,gizmo_drag.enabled,gizmo_drag.arcs_enabled);
           overlay.draw_gizmo(shape,window_->width,window_->height,drag_highlight(shape),gizmo_dpi);state.gizmo_shape=shape;state.gizmo_pointer=pointer;
-          swap_viewport();binding.release();window_->check_graphics();state.pose_dragging=true;
+          swap_pose();binding.release();window_->check_graphics();state.pose_dragging=true;
           if(updated) {state.pose_latency_ms=(now()-pointer.input_seconds)*1000;telemetry_.event("gizmo_proxy_present",{},state.pose_latency_ms);}
           publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;
         }
@@ -693,7 +706,7 @@ void Renderer::run(std::stop_token stop) {
           GLContext::Binding binding(window_->present_context);glViewport(0,0,window_->width,window_->height);
           const auto goal=powerpose_drag.bones.empty()?powerpose_drag.world.point({}):powerpose_drag.bones.front().second;
           overlay.draw_pose(powerpose_drag.camera,window_->width,window_->height,powerpose_drag.proxy,powerpose_drag.world,powerpose_drag.bones,goal,proxy_excluded(powerpose_drag.press.target));
-          swap_viewport();binding.release();window_->check_graphics();state.pose_dragging=true;state.pose_powerpose=true;state.pose_skin=powerpose.skin;
+          swap_pose();binding.release();window_->check_graphics();state.pose_dragging=true;state.pose_powerpose=true;state.pose_skin=powerpose.skin;
           if(updated) {state.pose_latency_ms=(now()-powerpose.input_seconds)*1000;telemetry_.event("powerpose_proxy_present",{},state.pose_latency_ms);}
           publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;
         }
@@ -740,7 +753,7 @@ void Renderer::run(std::stop_token stop) {
           if(!pose_paused) {session->set_pause(true);pose_paused=true;telemetry_.event("ik_preview_begin");}
           GLContext::Binding binding(window_->present_context);glViewport(0,0,window_->width,window_->height);
           overlay.draw_pose(pose_drag.camera(),window_->width,window_->height,pose_drag.proxy,pose_drag.world(),pose_drag.bones,pose_drag.world().point(pose_drag.goal.position),proxy_excluded(pose_drag.target));
-          swap_viewport();binding.release();window_->check_graphics();state.pose_dragging=true;state.pose_joint=pose_drag.joint;state.pose_skin=pose_drag.skin;
+          swap_pose();binding.release();window_->check_graphics();state.pose_dragging=true;state.pose_joint=pose_drag.joint;state.pose_skin=pose_drag.skin;
           if(updated) {state.pose_latency_ms=(now()-pointer.input_seconds)*1000;telemetry_.event("ik_proxy_present",{},state.pose_latency_ms);}
           publish_state();std::this_thread::sleep_for(std::chrono::milliseconds(8));continue;
         }
@@ -1012,10 +1025,12 @@ void Renderer::run(std::stop_token stop) {
               if(stale)adapter->cancel_skin();
               else{
                 timing("micro_ready",skin_start,applied_revision);
+                state.skin_build_ms=1000*(now()-skin_start);state.skin_commit_ms=0;
                 const auto begin=now();
                 if(adapter->commit_skin()){
                   session->dfv_requested_epoch=++epoch;session->reset(params,buffers);
                   timing("micro_commit",begin,applied_revision);
+                  state.skin_commit_ms=1000*(now()-begin);
                 }
               }
             }
@@ -1308,6 +1323,31 @@ void Renderer::run(std::stop_token stop) {
         }
       }
       if(!markers)pin_projection.clear();
+      if(!physics_commit.valid())state.adapter=adapter->stats();
+      const auto cache=view_cache_->snapshot(false).summary;
+      DeviceSample sample;
+      {std::lock_guard lock(sample_mutex);sample=traced;}
+      state.gpu_device_bytes=sample.device;state.gpu_host_bytes=sample.host;
+      state.statistics_visible=show_statistics_.load();
+      // 呈现可能落后于路径追踪。仅在同一轮同步完成后把历史网格与设备读数配对。
+      const bool matching=beauty.id&&beauty.epoch==epoch&&sample.epoch==epoch&&sample.device&&
+                          !queued.pending&&!physics_commit.valid()&&!ragdoll_clay&&!clay_wait&&!pose_recovery.active;
+      if(matching&&state.statistics_visible){
+        if(state.memory_epoch!=epoch){
+          if(!state.adapter.micro_history_bytes){
+            state.history_device_bytes=0;state.memory_epoch=epoch;
+          }else{
+            thread_scoped_lock lock(session->scene->mutex,std::try_to_lock);
+            if(lock.owns_lock()){
+              state.history_device_bytes=adapter->skin_history_device_bytes();state.memory_epoch=epoch;
+            }
+          }
+        }
+        if(state.memory_epoch==epoch)state.frame_device_bytes=sample.device-std::min(sample.device,state.history_device_bytes);
+      }
+      statistics.update(state,cache,device.num,now(),gizmo_dpi,matching&&state.memory_epoch==epoch);
+      if(state.statistics_visible&&matching&&state.memory_epoch==epoch&&!state.skin_pending)
+        capture_frame(current->generation,applied_revision,camera,CaptureLayer::viewport_stats);
       if(const auto code=glGetError();code!=GL_NO_ERROR) throw GraphicsError("OpenGL 呈现失败; gl="+std::to_string(code));
       swap_viewport(std::move(markers));
       const double swap_end=now();
@@ -1345,10 +1385,8 @@ void Renderer::run(std::stop_token stop) {
         if(shown.id&&shown.epoch>=epoch)ragdoll_return_frame=false;
       }
       state.requested_epoch=epoch;state.presented_epoch=telemetry_.displayed_epoch.load();
-      state.gpu_device_bytes=gpu_device_bytes;state.gpu_host_bytes=gpu_host_bytes;
       state.sampling=sampling_;
-      state.frames=telemetry_.submitted.load();state.samples=telemetry_.displayed_samples.load();if(!physics_commit.valid())state.adapter=adapter->stats();state.evaluation=runtime->morph_stats();
-      const auto cache=view_cache_->snapshot(false).summary;
+      state.frames=telemetry_.submitted.load();state.samples=telemetry_.displayed_samples.load();state.evaluation=runtime->morph_stats();
       state.crowd_cache=cache.crowd;state.adapter.skin_cache=cache.skin;
       if(now()>=next_state_report) {
         next_state_report=now()+2;
@@ -1359,6 +1397,10 @@ void Renderer::run(std::stop_token stop) {
           {"render_size",{state.render_width,state.render_height}},{"viewport_size",{state.width,state.height}},
           {"camera",{c.target.x,c.target.y,c.target.z,c.distance,c.yaw,c.pitch}},
           {"gpu_device_bytes",state.gpu_device_bytes},{"gpu_host_bytes",state.gpu_host_bytes},
+          {"frame_device_bytes",state.frame_device_bytes},{"history_device_bytes",state.history_device_bytes},{"memory_epoch",state.memory_epoch},
+          {"micro_range_min",state.adapter.micro_range_min},{"micro_range_max",state.adapter.micro_range_max},
+          {"micro_current_triangles",state.adapter.micro_current_triangles},{"micro_budget_limited",state.adapter.micro_budget_limited},
+          {"statistics_visible",state.statistics_visible},{"gpu_utilization",state.gpu_utilization},{"card_used_bytes",state.card_used_bytes},{"card_total_bytes",state.card_total_bytes},
           {"cache_device",cache.device},{"cache_vram_bytes",cache.vram},{"cache_limit_bytes",cache.limit()},
           {"cache_host_bytes",cache.bytes()},{"cache_history_vertices",state.adapter.micro_history_vertices},{"cache_device_estimate_bytes",state.adapter.micro_history_bytes},{"micro_ridge_bytes",state.adapter.micro_ridge_bytes},{"skin_cache_entries",cache.skin.entries},
           {"skin_cache_hits",cache.skin.hits},{"skin_cache_evictions",cache.skin.evictions},{"skin_cache_active",cache.skin.active},
@@ -1434,6 +1476,12 @@ void Renderer::run(std::stop_token stop) {
     {"camera_updates",state.adapter.camera_updates},{"morph_evaluations",state.evaluation.morph_evaluations},{"offsets_visited",state.evaluation.offsets_visited},
     {"micro_skin",window_->micro_skin.load()},{"micro_triangles",state.adapter.micro_triangles},{"micro_hairs",state.adapter.micro_hairs},
     {"view_cache_mb",sampling_.view_cache_mb},{"micro_cache_bytes",state.adapter.skin_cache.bytes},
+    {"frame_device_bytes",state.frame_device_bytes},{"history_device_bytes",state.history_device_bytes},{"memory_epoch",state.memory_epoch},
+    {"gpu_device_bytes",state.gpu_device_bytes},{"gpu_host_bytes",state.gpu_host_bytes},{"statistics_visible",state.statistics_visible},
+    {"gpu_utilization",state.gpu_utilization},{"card_used_bytes",state.card_used_bytes},{"card_total_bytes",state.card_total_bytes},
+    {"micro_build_ms",state.skin_build_ms},{"micro_commit_ms",state.skin_commit_ms},
+    {"micro_range_min",state.adapter.micro_range_min},{"micro_range_max",state.adapter.micro_range_max},
+    {"micro_current_triangles",state.adapter.micro_current_triangles},{"micro_budget_limited",state.adapter.micro_budget_limited},
     {"cache_device",cache_device.device},{"cache_vram_bytes",cache_device.vram},{"cache_history_vertices",state.adapter.micro_history_vertices},{"cache_device_estimate_bytes",state.adapter.micro_history_bytes},{"micro_ridge_bytes",state.adapter.micro_ridge_bytes},
     {"micro_cache_entries",state.adapter.skin_cache.entries},{"micro_cache_active",state.adapter.skin_cache.active},
     {"micro_cache_evictions",state.adapter.skin_cache.evictions},{"micro_cache_shared_bytes",state.adapter.skin_cache.shared},

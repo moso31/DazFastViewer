@@ -13,6 +13,9 @@ namespace ccl {class Scene;class Shader;class Mesh;class Hair;class Object;class
 namespace dfv {
 struct AdapterStats {size_t meshes=0,instances=0,materials=0,textures=0,unique_triangles=0,triangles=0,camera_updates=0,material_updates=0,geometry_updates=0,instance_updates=0,curves=0,topology_updates=0,scene_updates=0,origin_updates=0;
   size_t micro_triangles=0,micro_hairs=0,micro_ridge_bytes=0;
+  size_t micro_current_triangles=0;
+  double micro_range_min=0,micro_range_max=0;
+  bool micro_budget_limited=false;
   runtime::CacheUsage skin_cache;
   size_t micro_reused=0,micro_history_vertices=0,micro_history_bytes=0;
 };
@@ -49,6 +52,7 @@ class CyclesAdapter {
     ir::Transform placement;
     ir::Vec3 anchor;
     float reuse_mm;
+    size_t history_vertices=0,history_faces=0,history_ridge_vertices=0;
   };
   std::vector<SkinView> skin_views_;
   std::optional<ir::Camera> skin_camera_;
@@ -109,5 +113,7 @@ public:
   // 调用者持有 Cycles Scene 锁；只同步 Delta 中声明的对象。
   void apply(const ir::Delta &delta,bool navigating=false,float navigation_distance=0);
   const AdapterStats &stats() const {return stats_;}
+  // 在场景锁内、设备完成当前视图同步之后读取。只计算随当前网格上传的历史部分。
+  size_t skin_history_device_bytes() const;
 };
 }

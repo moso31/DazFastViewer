@@ -121,6 +121,10 @@ qt_add_executable(DazFastViewer WIN32 "${DFV_ROOT}/src/editor/main.cpp"
   "${DFV_ROOT}/src/cycles/adapter.cpp" "${DFV_ROOT}/src/viewport/window.cpp"
   "${DFV_ROOT}/src/viewport/display.cpp" "${DFV_ROOT}/src/viewport/overlay.cpp")
 target_include_directories(DazFastViewer PRIVATE "${DFV_ROOT}/src")
+find_path(DFV_NVML_INCLUDE nvml.h HINTS "${CUDA_TOOLKIT_ROOT_DIR}/include" "$ENV{CUDA_PATH}/include")
+if(DFV_NVML_INCLUDE)
+  target_include_directories(DazFastViewer PRIVATE "${DFV_NVML_INCLUDE}")
+endif()
 target_sources(DazFastViewer PRIVATE "${DFV_ROOT}/src/editor/prop_split_dialog.cpp")
 add_executable(PropSplitDialogTest "${DFV_ROOT}/tests/prop_split_dialog.cpp" "${DFV_ROOT}/src/editor/prop_split_dialog.cpp")
 target_link_libraries(PropSplitDialogTest PRIVATE dfv_history Qt6::Test)
