@@ -57,6 +57,9 @@ public:
   void set_sharpen(float value) {sharpen_=value>=0?std::min(value,max_viewport_sharpen):0.f;}
   void after_swap();
   Frame drawn_frame() const {return last_drawn_;}
+  // 仅在呈现线程、下一次 draw 前有效。导航只复制有效区域，不持有显示邮箱的槽。
+  GLuint linear_texture() const {return current_<0?0:slots_[current_].texture;}
+  void draw_linear(GLuint texture,int width,int height);
   void hud(const std::string &text);
   void release_present_resources();
   bool failed() const {return failed_.load();}

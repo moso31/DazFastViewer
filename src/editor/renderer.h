@@ -33,6 +33,7 @@ struct SamplingSettings : RenderQuality {
   bool blue_noise=true;
   bool interaction_probe=false;
   bool navigation_probe=false;
+  bool navigation_benchmark=false;
   bool rebuild_probe=false;
   double update_interval_seconds=.125;
   bool prune_hidden=true;
@@ -47,6 +48,9 @@ struct RenderProbe {
   std::vector<std::string> hidden;
 };
 struct RenderStatus {
+  size_t navigation_triangles=0;
+  bool navigation_visible=false,navigation_anchored=false;
+  std::vector<Frame> navigation_frames;
   bool ragdoll_render_paused=false,ragdoll_clay=false;
   uint64_t ragdoll_holds=0,ragdoll_clay_revision=0,ragdoll_refined_revision=0;
   uint64_t clay_presentations=0;
@@ -105,9 +109,11 @@ struct RenderStatus {
   std::vector<std::vector<float>> effective;
   std::vector<runtime::JointPose> effective_roots;
   std::vector<ir::Bounds> bounds;
-  std::vector<ir::Bounds> instance_bounds;
-  // Includes hidden instances for geometry statistics / water candidate sorting.
-  std::vector<ir::Bounds> instance_geometry_bounds;
+  // 数万份散布实例的两组包围盒只在场景改变时发布。界面和历史状态可同时读取旧版。
+  struct InstanceBounds {
+    std::vector<ir::Bounds> visible,geometry; // 水体和云的候选排序也需要隐藏实例的几何范围。
+  };
+  std::shared_ptr<const InstanceBounds> instance_bounds=std::make_shared<InstanceBounds>();
   std::map<std::string,ir::Transform> group_worlds;
   std::vector<ir::Bounds> head_bounds;
   std::vector<bool> visible;
@@ -130,7 +136,7 @@ struct RenderStatus {
   bool preview=false;
   ViewportQuality quality;
   int render_width=0,render_height=0;
-  uint64_t last_preview_frame=0;
+  uint64_t last_preview_frame=0; // 交互画面序号，光追小图与实时新机位共用，重复交换不计。
   double present_time=0;
   uint64_t sessions=0;
   std::vector<uint64_t> mesh_hashes;
@@ -187,6 +193,7 @@ class Renderer {
   runtime::PowerPoseInput powerpose_input_;
   GizmoSettings gizmo_settings_;
   uint64_t interaction_revision_=0;
+  std::atomic<uint64_t> benchmark_end_{0};
   double edit_preview_until_=0,resize_preview_until_=0,cloud_edit_until_=0;
   int selected_target_=-1,selected_joint_=-1;
   std::string selected_group_;
@@ -216,6 +223,7 @@ public:
   void render_probe(RenderProbe value) {std::lock_guard lock(mutex_);probe_=std::move(value);}
   void pointer(int x,int y,bool click=false,bool toggle=false);
   void automated_pointer() {window_->automated_pointer=true;}
+  void end_navigation_benchmark(){benchmark_end_=window_->mailbox.latest().epoch;}
   void select(uint64_t generation,int target,int joint=-1,std::vector<Selection> selections={},bool ik_allowed=false,const std::string &group={});
   void hover_materials(uint64_t generation,const std::vector<MaterialSurface> &surfaces){std::lock_guard lock(mutex_);material_hover_generation_=generation;material_hover_.clear();for(auto s:surfaces)material_hover_.emplace_back(s.instance,s.slot);}
   void camera_view(const std::array<float,6> &view,float roll=0);

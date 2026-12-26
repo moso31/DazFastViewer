@@ -135,6 +135,7 @@ void Window::publish() {
   if(!camera.navigating||micro_skin.load()) camera.preview_until=camera.input_seconds+.15;
   if(telemetry_) {Frame frame;frame.epoch=camera.epoch;telemetry_->event("camera_input",frame);}
   mailbox.publish(camera);
+  if(camera_changed)camera_changed();
 }
 void Window::recreate_contexts() {
   const bool prepare_destroyed=prepare_context.destroy(),render_destroyed=render_context.destroy(),present_destroyed=present_context.destroy();
@@ -163,8 +164,10 @@ void Window::swap() {
   }
 }
 void Window::update_navigation() {
+  const bool previous=camera.navigating;
   camera.navigating=dragging_||middle_dragging_||back_dragging_||std::any_of(std::begin(keys_),std::end(keys_),[](bool k){return k;});
   mailbox.publish(camera);
+  if(previous!=camera.navigating&&camera_changed)camera_changed();
 }
 bool Window::inside(int x,int y) const {
   RECT rect{};GetClientRect(hwnd,&rect);return PtInRect(&rect,POINT{x,y})!=0;

@@ -391,6 +391,9 @@ class Editor final:public EditorWindow {
   bool micro_cache_test_=false;
   bool micro_priority_test_=false;
   bool micro_motion_test_=false;
+  bool navigation_benchmark_=false,navigation_bursts_=false;
+  uint64_t benchmark_session_=0,benchmark_clay_=0,benchmark_start_epoch_=0;
+  double benchmark_duration_=0;
   float priority_shift_=.04f;
   std::optional<CameraState> priority_view_;
   int priority_last_=0;
@@ -524,8 +527,8 @@ class Editor final:public EditorWindow {
     if(!state.edit_error.empty()||!state.resource_error.empty()) {ground_pending_.clear();statusBar()->showMessage(QStringLiteral("对象求值失败，未执行地面对齐。"),5000);return;}
     if(state.applied_revision!=snapshot_.revision||state.pose_dragging||state.pose_restoring||state.pending_payloads) return;
     if(index==-4){
-      if(state.selection_generation!=document_->generation||state.selections!=tree_selection(hierarchy_)||state.instance_bounds.size()!=document_->loaded.scene.instances.size())return;
-      ground_pending_.clear();try{if(align_ground_selection(*document_,snapshot_,ground_pending_selection_,state.instance_bounds,state.target_world,state.group_worlds)){send();select(selected_,selected_joint_,selected_light_);}statusBar()->showMessage(QStringLiteral("已按整体包围盒对齐到地面"),5000);}catch(const std::exception &e){statusBar()->showMessage(text(e.what()),5000);}return;
+      if(state.selection_generation!=document_->generation||state.selections!=tree_selection(hierarchy_)||state.instance_bounds->visible.size()!=document_->loaded.scene.instances.size())return;
+      ground_pending_.clear();try{if(align_ground_selection(*document_,snapshot_,ground_pending_selection_,state.instance_bounds->visible,state.target_world,state.group_worlds)){send();select(selected_,selected_joint_,selected_light_);}statusBar()->showMessage(QStringLiteral("已按整体包围盒对齐到地面"),5000);}catch(const std::exception &e){statusBar()->showMessage(text(e.what()),5000);}return;
     }
     if(index<=-5){
       if(state.selection_generation!=document_->generation||state.selected_target!=index||state.selections!=tree_selection(hierarchy_))return;
@@ -1299,6 +1302,7 @@ class Editor final:public EditorWindow {
     if(workflow_test_) {report["scope"]="raycast-body-part-tree-head-morph-hover-resize-layout";report["viewport"]={status.width,status.height};report["hovered_instance"]=status.hovered;report["hovered_joint"]=status.hovered_joint;report["hovered_triangles"]=status.hovered_triangles;report["selected_joint"]=selected_joint_;report["hover_checks"]=hover_checks_;}
     if(head_selection_test_) report["scope"]="figure-head-detail-and-bound-clothing-picking";
     if(navigation_test_) {report["scope"]="navigation-preview-and-refinement";report["checks"]=navigation_checks_;}
+    if(navigation_benchmark_)report["scope"]="navigation-benchmark";
     if(interaction_test_) {report["scope"]="interaction-latency";report["checks"]=interaction_checks_;report["sessions"]=status.sessions;
       report["local_geometry_restored"]=status.mesh_hashes==interaction_initial_.mesh_hashes;report["instance_transforms_restored"]=status.instance_transforms==interaction_initial_.instance_transforms;report["boundaries"]=interaction_boundaries_;}
     if(!rebuild_test_file_.empty()) {report["scope"]="scene-rebuild-latency";report["checks"]=rebuild_checks_;report["sessions"]=status.sessions;report["initial_subdivision_level"]=rebuild_level_;report["initial_render_subdivision_level"]=rebuild_render_level_;}
@@ -1554,7 +1558,9 @@ class Editor final:public EditorWindow {
     const int item=test_stage_/3,phase=test_stage_%3;
     if(phase&&time-navigation_at_>15000) {finish_test(false,"导航输入未在 15 秒内完成预期切换");return;}
     // 用实际呈现的尺寸和版本判断恢复，结束采样后的诊断计数可能归零。
-    const bool full=state.frames>0&&!state.preview&&state.presented_epoch==state.requested_epoch&&state.render_width==state.width&&state.render_height==state.height;
+    const auto [full_width,full_height]=render_size(state.width,state.height,state.quality.percent);
+    const bool full=state.frames>0&&!state.preview&&!state.navigation_visible&&state.presented_epoch==state.requested_epoch&&
+      state.render_width==full_width&&state.render_height==full_height;
     static const char *names[]={"W","A","S","D","Q","E","右键环绕","Ctrl＋右键转头","右键松开但 W 仍按住","滚轮","F 聚焦","捕获丢失","窗口失焦",
       "Shift＋右键平移","中键平移","后侧键转头","后侧键单击聚焦","侧键拖回起点不聚焦","Ctrl＋侧键不聚焦","侧键加键盘不聚焦","侧键加右键不聚焦",
       "侧键在外部释放不聚焦","视口外侧键不聚焦","前侧键不聚焦","侧键轻微抖动仍单击","Hierarchy 切换后立即侧键聚焦","侧键加 W 不聚焦","侧键捕获丢失","侧键失焦","视口外滚轮","视口外中键","Hierarchy 区域侧键不聚焦"};
@@ -1609,7 +1615,10 @@ class Editor final:public EditorWindow {
       if(state.last_preview_frame<=navigation_before_.last_preview_frame) return;
       if(!instant) {
         if(!state.camera.navigating||!state.preview) {finish_test(false,"持续输入期间提前恢复全分辨率");return;}
-        if(state.render_width!=std::max(1,state.width/4)||state.render_height!=std::max(1,state.height/4)||state.samples>2) {finish_test(false,"移动预览尺寸或采样上限错误");return;}
+        const auto [w,h]=render_size(state.width,state.height,state.quality.percent,true);
+        if(state.navigation_visible){
+          if(state.render_width!=state.width||state.render_height!=state.height||state.samples!=0){finish_test(false,"实时预览未按视口原尺寸呈现");return;}
+        }else if(state.render_width!=w||state.render_height!=h||state.samples>2){finish_test(false,"光追导航尺寸或采样上限错误");return;}
         if(time-navigation_at_<500) return;
       }
       if(item==7||item==15) {
@@ -1760,6 +1769,37 @@ class Editor final:public EditorWindow {
       {"morph_evaluations",state.evaluation.morph_evaluations-interaction_before_.evaluation.morph_evaluations},{"skin_evaluations",state.skinning.evaluations-interaction_before_.skinning.evaluations}});
     ++interaction_case_;interaction_begin_=0;interaction_idle_=now();record();
   }
+  // 在隔离桌面向原生视口投递与鼠标相同的输入。交替仰视、俯视和绕焦点旋转，
+  // 在小图、光追首帧和微观提交的不同阶段恢复移动。
+  void benchmark_drags(){
+    const auto hwnd=FindWindowExW(reinterpret_cast<HWND>(host_->winId()),nullptr,L"DfvCyclesBench",nullptr);
+    if(!hwnd){finish_test(false,"找不到原生视口");return;}
+    auto *timer=new QTimer(this);timer->setTimerType(Qt::PreciseTimer);
+    const auto start=now();
+    connect(timer,&QTimer::timeout,this,[this,timer,hwnd,start,step=0,run=0,resume=start]()mutable{
+      static constexpr int waits[]={60,135,180,250,400,700,100,210,300,900,1200,3000,70,180,450,0};
+      if(now()<resume)return;
+      const int sign=run%2?-1:1;
+      const bool look=run%4<2;
+      const int dx=sign*(look?-1:2),dy=sign*(look?-4:1);
+      constexpr int steps=42;
+      if(!step){
+        renderer_->trace("navigation_drag_begin",run);
+        SendMessageW(hwnd,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(240,240));
+      }
+      ++step;const auto point=MAKELPARAM(240+step*dx,240+step*dy);
+      SendMessageW(hwnd,WM_MOUSEMOVE,MK_RBUTTON|(look?MK_CONTROL:0),point);
+      if(step<steps)return;
+      SendMessageW(hwnd,WM_RBUTTONUP,0,point);
+      renderer_->trace("navigation_drag_end",run);
+      resume=now()+.001*waits[run];step=0;
+      if(++run==std::size(waits)){
+        benchmark_duration_=now()-start;
+        renderer_->end_navigation_benchmark();timer->stop();timer->deleteLater();test_stage_=2;
+      }
+    });
+    timer->start(8);
+  }
   void tick() {
     if(saving_extension_)return;
     city_tick();
@@ -1767,15 +1807,17 @@ class Editor final:public EditorWindow {
     liquid_tick();
     crowd_tick();
     cloud_tick();
+    const auto history_start=navigation_bursts_?now():0;
     update_history_actions();
+    if(navigation_bursts_&&test_stage_==1)renderer_->trace("navigation_history_tick",1000*(now()-history_start));
     if(recovery_)recovery_error_=recovery_->error();
     update_measurement();
     synchronize_pins();
-    const auto focus_state=renderer_->status();if(focus_state.focus_requests!=focus_requests_||focus_pending_) {focus_requests_=focus_state.focus_requests;focus_selection();}
+    const auto state=renderer_->status();
+    if(state.focus_requests!=focus_requests_||focus_pending_) {focus_requests_=state.focus_requests;focus_selection();}
     const QSize size(qRound(host_->width()*host_->devicePixelRatioF()),qRound(host_->height()*host_->devicePixelRatioF()));
     if(size!=viewport_size_) {viewport_size_=size;renderer_->resize(size.width(),size.height());resize_at_=0;}
     if(resize_at_&&QDateTime::currentMSecsSinceEpoch()>=resize_at_) {resize_at_=0;renderer_->resize(size.width(),size.height());}
-    const auto state=renderer_->status();
     accept_pose_commit(state);
     ragdoll_tick(state);
     hd_tick(state);
@@ -2062,6 +2104,54 @@ class Editor final:public EditorWindow {
         stats_toggle->click();++stats_stage_;return;
       }
       if(QDateTime::currentMSecsSinceEpoch()-test_started_>900000) {finish_test(false,"场景显示验证超时");return;}
+      if(navigation_benchmark_){
+        if(!document_||test_stage_==1||state.generation!=document_->generation||
+           state.presented_revision!=snapshot_.revision||state.camera.epoch!=renderer_->input_camera().epoch||
+           state.presented_epoch!=state.requested_epoch||state.skin_pending||state.crowds_pending||
+           state.preview||state.navigation_visible||state.samples<capture_samples_)return;
+        if(!test_stage_){
+          if(!state.navigation_triangles||!state.navigation_anchored){
+            if(now()-state.camera.input_seconds>90)finish_test(false,"实时导航缓存未就绪");
+            return;
+          }
+          choose(-1);test_stage_=1;benchmark_session_=state.sessions;benchmark_clay_=state.clay_presentations;
+          benchmark_start_epoch_=state.camera.epoch;
+          if(navigation_bursts_){benchmark_drags();return;}
+          auto *movement=new QTimer(this);movement->setTimerType(Qt::PreciseTimer);
+          const auto start=now();const auto view=state.camera;
+          connect(movement,&QTimer::timeout,this,[this,movement,start,view]{
+            const float t=std::min(1.f,float((now()-start)/2.5));
+            auto c=view;c.yaw+=.55f*t;c.pitch+=.075f*std::sin(t*3.14159265f);
+            c.distance*=1-.15f*t;
+            renderer_->camera_view({c.target.x,c.target.y,c.target.z,c.distance,c.yaw,c.pitch},c.roll);
+            if(t>=1){
+              benchmark_duration_=now()-start;
+              renderer_->end_navigation_benchmark();movement->stop();movement->deleteLater();test_stage_=2;
+            }
+          });
+          movement->start(5);return;
+        }
+        if(state.sessions!=benchmark_session_||state.clay_presentations!=benchmark_clay_){
+          finish_test(false,"相机移动期间重建会话或触发白模");return;
+        }
+        if(state.navigation_frames.empty())return;
+        auto early=nlohmann::json::array();
+        for(const auto &f:state.navigation_frames)
+          early.push_back({{"id",f.id},{"render_epoch",f.epoch},{"samples",f.samples},{"width",f.width},{"height",f.height}});
+        auto skins=nlohmann::json::array();
+        for(size_t t=0;t<snapshot_.values.size()&&t<state.bounds.size();++t)if(snapshot_.values[t].micro_skin.enabled){
+          const auto &b=state.bounds[t];
+          skins.push_back({{"id",document_->catalog.targets[t].id},{"min",{b.minimum.x,b.minimum.y,b.minimum.z}},
+                           {"max",{b.maximum.x,b.maximum.y,b.maximum.z}}});
+        }
+        std::ofstream(output_/"navigation.json")<<nlohmann::json({{"epoch",state.camera.epoch},{"session",state.sessions},
+          {"bursts",navigation_bursts_},{"micro_targets",skins},
+          {"start_epoch",benchmark_start_epoch_},{"duration",benchmark_duration_},
+          {"triangles",state.navigation_triangles},{"width",state.width},{"height",state.height},
+          {"samples",state.navigation_frames.front().samples},{"early_frames",early},
+          {"micro_triangles",state.adapter.micro_current_triangles}}).dump(2);
+        finish_test(true);return;
+      }
       if(micro_motion_test_&&test_stage_<2){
         if(!document_||state.generation!=document_->generation||state.presented_revision!=snapshot_.revision||
            state.camera.epoch!=renderer_->input_camera().epoch)return;
@@ -2768,6 +2858,12 @@ public:
   ~Editor() override {closing_=true;crowd_runs_.clear();clear_ragdolls();retired_ragdolls_.clear();liquid_sessions_.clear();loader_.request_stop();if(loader_.joinable()) loader_.join();if(history_input_){delete history_input_;history_input_=nullptr;}if(history_)history_->finish_gesture();auto final_state=recovery_?std::optional<EditState>(capture_edit()):std::nullopt;renderer_.reset();if(recovery_&&final_state){recovery_->checkpoint(std::move(*final_state),roots_,true);recovery_->flush();}}
   void options_test() {options_test_=self_test_=true;}
   void navigation_test() {navigation_test_=self_test_=true;}
+  void navigation_benchmark(int samples,bool bursts) {
+    navigation_benchmark_=capture_test_=self_test_=true;
+    navigation_bursts_=bursts;
+    if(bursts)renderer_->automated_pointer();
+    capture_samples_=std::clamp(samples,2,1<<20);
+  }
   void interaction_test() {interaction_test_=self_test_=true;for(auto *timer:findChildren<QTimer *>()) if(timer->interval()==50) timer->setInterval(16);}
   void keep_open_after_test() {keep_open_after_test_=true;}
   void attachment_test() {attachment_test_=self_test_=true;}
@@ -2958,6 +3054,8 @@ int main(int argc,char **argv) {
   parser.addOption({"camera-stop-test",QStringLiteral("测量相机停下到恢复完整画面所需时间")});
   parser.addOption({"camera-sweep",QStringLiteral("相机停顿测试中连续大幅环绕、平移和缩放")});
   parser.addOption({"navigation-test",QStringLiteral("验证移动预览、第一人称转头与静止恢复后退出")});
+  parser.addOption({"navigation-benchmark",QStringLiteral("连续移动相机，记录实时帧与同机位光追接管时的前三帧")});
+  parser.addOption({"navigation-bursts",QStringLiteral("交替拖动相机和停顿，检查切回光追期间的输入响应")});
   parser.addOption({"interaction-test",QStringLiteral("副屏短操作：记录尺寸、停靠面板、相机及角色移动的延迟")});
   parser.addOption({"keep-open-after-test",QStringLiteral("导航验收完成后保留客户端供手动体验")});
   parser.addOption({"attachment-test",QStringLiteral("逐一验证 Head 附件的场景树父节点并截图")});
@@ -3024,6 +3122,7 @@ int main(int argc,char **argv) {
     SamplingSettings sampling;
     sampling.rebuild_probe=parser.isSet("rebuild-test");
     sampling.navigation_probe=parser.isSet("micro-motion-test");
+    sampling.navigation_benchmark=parser.isSet("navigation-benchmark")||parser.isSet("navigation-bursts");
     sampling.interaction_probe=parser.isSet("interaction-test")||parser.isSet("ragdoll-ui-test")||parser.isSet("hd-nipple-physics-test")||sampling.rebuild_probe||parser.isSet("subdivision-stress-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||parser.isSet("ground-test");
     if(parser.isSet("sampling-settings")) {sampling.quality_override=true;nlohmann::json j;std::ifstream(file_path(parser.value("sampling-settings")))>>j;
       sampling.samples=j.value("samples",sampling.samples);sampling.adaptive_threshold=j.value("adaptive_threshold",sampling.adaptive_threshold);sampling.blue_noise=j.value("blue_noise",sampling.blue_noise);
@@ -3092,6 +3191,7 @@ int main(int argc,char **argv) {
     if(parser.isSet("joint-selection-test")) editor.joint_selection_test();
     if(parser.isSet("options-test")) editor.options_test();
     if(parser.isSet("navigation-test")) editor.navigation_test();
+    if(sampling.navigation_benchmark)editor.navigation_benchmark(parser.value("capture-samples").toInt(),parser.isSet("navigation-bursts"));
     if(parser.isSet("interaction-test")) editor.interaction_test();
     if(parser.isSet("keep-open-after-test")) editor.keep_open_after_test();
     if(parser.isSet("attachment-test")) editor.attachment_test();

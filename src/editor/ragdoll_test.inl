@@ -426,7 +426,7 @@
         if(it==ragdolls_.end()||it->second.busy()||state.ragdoll_render_paused||state.presented_revision!=snapshot_.revision)return;
         check_ragdoll_test(it->second.frame==360&&snapshot_.revision==ragdoll_test_revision_+1,"自由下落未一次输出第 360 帧");
         auto &free=ragdoll_test_report_["free"];free["hip_m"]=marker(pose,ragdoll_test_hip_).z;
-        free["mesh_min_m"]=state.instance_bounds.at(skin.instance).minimum.z;free["physics_ms"]=it->second.physics_ms;
+        free["mesh_min_m"]=state.instance_bounds->visible.at(skin.instance).minimum.z;free["physics_ms"]=it->second.physics_ms;
         free["pose_ms"]=it->second.pose_ms;free["gpu_ground"]=it->second.preview.gpu_ground;
         for(size_t j=0;j<skin.joints.size();++j)if(skin.joints[j].name=="head")free["head_m"]=state.skin_world.at(ragdoll_test_skin_).point(runtime::joint_point(skin,pose,int(j))).z;
         check_ragdoll_test(free["hip_m"].get<double>()<free["initial_hip_m"].get<double>()-.05,"自由状态下角色仍被固定在原处");

@@ -221,14 +221,18 @@ void Display::draw(const Params &) {
     }
   }
   if(current_<0) return;
-  if(!program_) make_program();
   const auto &slot=slots_[current_];
+  draw_linear(slot.texture,slot.frame.width,slot.frame.height);
+  last_drawn_=slot.frame;
+}
+void Display::draw_linear(GLuint texture,int width,int height) {
+  if(!program_) make_program();
   glDisable(GL_DEPTH_TEST);glDisable(GL_BLEND);glUseProgram(program_);
-  glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,slot.texture);
+  glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
   glUniform1i(glGetUniformLocation(program_,"beauty"),0);
   glUniform1f(glGetUniformLocation(program_,"sharpen_strength"),sharpen_);
-  glUniform2i(glGetUniformLocation(program_,"image_size"),slot.frame.width,slot.frame.height);
-  glUniform1i(glGetUniformLocation(program_,"reconstruction"),slot.frame.width==window_.width&&slot.frame.height==window_.height?0:reconstruction_==Reconstruction::bilinear?1:2);
+  glUniform2i(glGetUniformLocation(program_,"image_size"),width,height);
+  glUniform1i(glGetUniformLocation(program_,"reconstruction"),width==window_.width&&height==window_.height?0:reconstruction_==Reconstruction::bilinear?1:2);
   const auto &n=options_.tonemapper;const auto w=ir::color(n,"White Point");const auto ws=float(ir::number(n,"White Point Scale",1));
   glUniform1i(glGetUniformLocation(program_,"enabled"),!n.id.empty()&&ir::number(n,"Tone Mapping Enable",1));
   glUniform1i(glGetUniformLocation(program_,"per_component"),int(ir::number(n,"Burn Highlights Per Component",1)));
@@ -241,7 +245,6 @@ void Display::draw(const Params &) {
   glTexCoord2f(0,0);glVertex2f(-1,-1);glTexCoord2f(1,0);glVertex2f(1,-1);
   glTexCoord2f(1,1);glVertex2f(1,1);glTexCoord2f(0,1);glVertex2f(-1,1);
   glEnd();glUseProgram(0);glBindTexture(GL_TEXTURE_2D,0);
-  last_drawn_=slot.frame;
 }
 void Display::after_swap() {
   if(last_drawn_.id && last_drawn_.id!=last_presented_) {last_presented_=last_drawn_.id;telemetry_.present(last_drawn_);}

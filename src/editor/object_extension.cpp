@@ -200,6 +200,10 @@ void multiply_growth_scale(const Document &d,Snapshot &snapshot,size_t t,bool di
 std::vector<size_t> global_growth_targets(const Document &d,const Snapshot &s){
   std::vector<size_t> result;
   if(d.catalog.targets.empty()||s.values.size()!=d.catalog.targets.size())return result;
+  // 工具栏定时刷新。纯建筑、植被等场景无需逐次展开整个层次和显隐关系。
+  if(std::none_of(s.values.begin(),s.values.end(),[](const auto &v){
+    return v.extension.kind==runtime::ExtensionKind::growth&&!v.extension.growth_disabled;
+  }))return result;
   const auto values=scene_properties(d,s);
   const auto visible=runtime::effective_visibility(d.catalog.targets,runtime::visibility_children(d.loaded.scene,d.catalog.targets),values);
   for(size_t t=0;t<d.catalog.targets.size();++t){

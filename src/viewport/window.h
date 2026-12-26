@@ -79,6 +79,7 @@ public:
   std::function<void()> delete_requested;
   std::function<void()> save_requested;
   std::function<void()> micro_focus;
+  std::function<void()> camera_changed;
   std::function<bool(HWND,UINT,WPARAM,LPARAM)> overlay_input;
   void cancel_edit() {cancel_pose();++pose_selection;}
   std::atomic<bool> automated_pointer{false}; // 仅诊断入口：不抢占用户系统光标。

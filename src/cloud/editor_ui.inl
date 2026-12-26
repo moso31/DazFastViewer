@@ -8,7 +8,7 @@
   void bind_cloud(){
     if(!cloud_panel_)return;const auto *v=selected_cloud();std::vector<cloud::Candidate> candidates;
     if(v){const auto state=renderer_->status();const bool current=state.generation==snapshot_.generation&&state.applied_revision==snapshot_.revision;
-      candidates=cloud::candidates(*document_,current?state.instance_geometry_bounds:std::vector<ir::Bounds>{});cloud_list_generation_=current&&state.instance_geometry_bounds.size()==document_->loaded.scene.instances.size()?state.generation:UINT64_MAX;cloud_list_revision_=state.applied_revision;}
+      candidates=cloud::candidates(*document_,current?state.instance_bounds->geometry:std::vector<ir::Bounds>{});cloud_list_generation_=current&&state.instance_bounds->geometry.size()==document_->loaded.scene.instances.size()?state.generation:UINT64_MAX;cloud_list_revision_=state.applied_revision;}
     cloud_panel_->bind(v,candidates);cloud_panel_document_=document_.get();cloud_panel_value_=v;
   }
   void cloud_tick(){

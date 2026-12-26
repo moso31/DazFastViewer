@@ -12,7 +12,7 @@
   void bind_water(){
     if(!water_panel_)return;const auto *w=selected_water();std::vector<water::Candidate> candidates;
     if(w){const auto state=renderer_->status();const bool current=state.generation==snapshot_.generation&&state.applied_revision==snapshot_.revision;
-      candidates=water::candidates(*document_,current?state.instance_geometry_bounds:std::vector<ir::Bounds>{});water_list_generation_=current&&state.instance_geometry_bounds.size()==document_->loaded.scene.instances.size()?state.generation:UINT64_MAX;water_list_revision_=state.applied_revision;}
+      candidates=water::candidates(*document_,current?state.instance_bounds->geometry:std::vector<ir::Bounds>{});water_list_generation_=current&&state.instance_bounds->geometry.size()==document_->loaded.scene.instances.size()?state.generation:UINT64_MAX;water_list_revision_=state.applied_revision;}
     water_panel_->bind(w,candidates);water_panel_document_=document_.get();water_panel_id_=w?w->id:std::string{};water_panel_value_=w;
   }
   void water_tick(){

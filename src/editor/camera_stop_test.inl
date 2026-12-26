@@ -46,7 +46,7 @@
     }
     if(!probe.stop){
       // 同一视角的第二个采样不算作新的交互帧。
-      if(camera_sweep_&&state.preview&&state.presented_epoch>probe.last_epoch&&state.present_time>probe.last_frame){
+      if(camera_sweep_&&state.preview&&(state.navigation_visible||state.presented_epoch>probe.last_epoch)&&state.present_time>probe.last_frame){
         probe.last_epoch=state.presented_epoch;
         probe.max_gap=std::max(probe.max_gap,state.present_time-probe.last_frame);
         probe.last_frame=state.present_time;++probe.moving_frames;

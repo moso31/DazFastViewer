@@ -30,13 +30,19 @@
     const auto &t=document_->catalog.targets.at(size_t(selected_));const auto &mesh=document_->loaded.scene.meshes.at(document_->loaded.scene.instances.at(t.instance).mesh);
     return mesh.triangles.empty()&&mesh.polygons.empty()?-1:selected_;
   }
+  // 历史按钮每 50 ms 刷新一次。只有编辑和加载会改变可生长角色，
+  // 不要在处理鼠标消息的线程上反复展开场景层次和显隐关系。
+  std::optional<std::pair<uint64_t,uint64_t>> age_binding_;
   void bind_global_age() {
     if(!chrome)return;
-    if(loading_||!document_){chrome->bind_global_age(false,false);return;}
+    if(loading_||!document_){age_binding_.reset();chrome->bind_global_age(false,false);return;}
+    const auto key=std::pair{document_->generation,snapshot_.revision};
+    if(age_binding_==key)return;
     const auto targets=global_growth_targets(*document_,snapshot_);
     const bool up=!targets.empty();
     const bool down=std::any_of(targets.begin(),targets.end(),[this](size_t t){return snapshot_.values[t].extension.age>0;});
     chrome->bind_global_age(up,down);
+    age_binding_=key;
   }
   void bind_extension() {
     const int t=extension_target();if(chrome)chrome->weight_action()->setEnabled(t>=0);

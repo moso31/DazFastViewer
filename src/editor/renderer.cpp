@@ -16,7 +16,7 @@
 #include "viewport/overlay.h"
 #include "runtime/picking.h"
 #include "skin/micro_surface.h"
-#include "editor/skin_navigation.h"
+#include "editor/navigation.h"
 #include "bench/fixtures.h"
 #include "device/device.h"
 #include "scene/scene.h"
@@ -37,6 +37,7 @@ Renderer::Renderer(HWND host,int width,int height,const std::filesystem::path &o
   requested_skin_lod_=sampling.skin_lod;
   requested_cache_mb_=sampling.view_cache_mb;
   window_=std::make_unique<Window>(width,height,false,&telemetry_,0,host);
+  window_->camera_changed=[this]{edit_wake_.notify_one();};
   window_->micro_focus=[this]{
     std::lock_guard lock(mutex_);
     if(status_.micro_distance<=0||status_.camera.epoch!=window_->camera.epoch||
@@ -46,7 +47,7 @@ Renderer::Renderer(HWND host,int width,int height,const std::filesystem::path &o
   };
   thread_=std::jthread([this](std::stop_token stop) {run(stop);});
 }
-Renderer::~Renderer() {window_->overlay_input={};thread_.request_stop();if(thread_.joinable()) thread_.join();}
+Renderer::~Renderer() {window_->camera_changed={};window_->overlay_input={};thread_.request_stop();if(thread_.joinable()) thread_.join();}
 void Renderer::swap_viewport(std::shared_ptr<const RagdollMarkerFrame> markers){
   // 按下和释放都读取已经交换到前台的命中区域，即使相机刚刚收到另一批鼠标输入。
   std::lock_guard lock(marker_mutex_);window_->swap();displayed_markers_=std::move(markers);
@@ -147,7 +148,7 @@ void Renderer::run(std::stop_token stop) {
   std::unique_ptr<CyclesAdapter> adapter;
   nlohmann::json sampling_report;
   ViewportStats statistics;
-  SkinNavigation navigation;
+  Navigation navigation;
   struct DeviceSample {uint64_t epoch=0;size_t device=0,host=0;};
   std::mutex sample_mutex;
   DeviceSample traced;
@@ -296,8 +297,10 @@ void Renderer::run(std::stop_token stop) {
     double skin_idle_after=0,skin_start=0;
     uint64_t priority_epoch=0,priority_camera=0,skin_camera_epoch=0,retained_camera=0;
     uint64_t traced_camera=0,base_camera=0,skin_upload=0;
-    bool base_visible=false;
-    double waiting_since=0;
+    bool base_visible=false,navigation_paused=false;
+    NavigationSwitch navigation_switch;
+    int saved_swap_interval=0;
+    uint64_t benchmark_saved=0,benchmark_settled=0;
     double priority_input=0;
     uint64_t skin_revision=0;
     skin::Profiles active_skin;
@@ -328,7 +331,8 @@ void Renderer::run(std::stop_token stop) {
       previous_positions.clear();displacements.clear();powerpose_reference.clear();
       pose_drag.active=powerpose_drag.active=gizmo_drag.active=false;pose_recovery={};pose_paused=false;gizmo_valid=false;
       queued.clear();clay_wait=ragdoll_resume_pending=ragdoll_return_frame=false;gpu_revision=0;
-      traced_camera=base_camera=skin_upload=0;base_visible=false;waiting_since=0;
+      traced_camera=base_camera=skin_upload=0;base_visible=navigation_paused=false;navigation_switch={};
+      saved_swap_interval=0;
       queued_subdivision_before.clear();
       ++window_->pose_selection;pose_serial=window_->pose_pointer().serial;gizmo_selection=gizmo_revision=UINT64_MAX;
       state={};state.clicks=clicks;telemetry_.displayed_epoch=0;telemetry_.displayed_samples=0;
@@ -532,6 +536,7 @@ void Renderer::run(std::stop_token stop) {
           head_indices[skin.instance]=region_vertices(mesh,region.body,region.head);
         }
         geometry_dirty=true;edit_affects_render=false;previous_positions.clear();displayed_liquids.clear();
+        navigation_switch={};base_visible=navigation_paused=false;traced_camera=base_camera=skin_upload=0;
         applied_revision=attempted_revision=desired.revision;
         gpu_revision=defer_scene_sync?0:applied_revision;queued.clear();if(defer_scene_sync)queued.merge({},true);
         clay_wait=defer_scene_sync;ragdoll_resume_pending=false;pose_recovery={};
@@ -776,6 +781,15 @@ void Renderer::run(std::stop_token stop) {
       if(progress!=last_progress) {progress_log<<now()<<" "<<progress<<std::endl;last_progress=progress;}
       if(display->failed()) throw GraphicsError(display->error());
       auto camera=window_->mailbox.latest();
+      double section_start=sampling_.navigation_benchmark?now():0;
+      auto navigation_timing=[&](const char *section){
+        if(!sampling_.navigation_benchmark)return;
+        const auto end=now();
+        if(end-section_start>=.002){
+          Frame f;f.epoch=camera.epoch;telemetry_.event(section,f,1000*(end-section_start));
+        }
+        section_start=end;
+      };
       const bool size_changed=camera_width!=window_->width||camera_height!=window_->height;
       const bool edit_pending=desired.generation==current->generation&&desired.revision!=attempted_revision;
       // 移动时只提交相机。即使很小的人群网格也会让 Cycles 重新同步大型地图。
@@ -823,11 +837,21 @@ void Renderer::run(std::stop_token stop) {
       const bool retained=!physics_commit.valid()&&camera_epoch==camera.epoch&&!camera.navigating&&
         skin_lod.priority&&adapter->nearby_skin();
       const bool resume=retained&&now()-camera.input_seconds>=.05&&(!preview||telemetry_.displayed_epoch.load()>=epoch);
-      const bool navigation_preview=(camera.needs_preview(camera_epoch,now())&&!resume)||size_changed||now()<resize_until||crowd_wait||crowd_preview;
+      // 只有机位在变时才允许合并。场景编辑、几何细化和分辨率变更必须按原顺序提交。
+      const auto input_time=now();
+      const bool resolution_changed=quality.percent!=applied_percent;
+      const bool can_combine=navigation.ready()&&!physics_commit.valid()&&!queued.pending&&
+        !edit_pending&&!editing&&!size_changed&&!resolution_changed&&input_time>=resize_until&&
+        !clay_wait&&!ragdoll_clay&&!pose_recovery.active&&!refine_pending&&
+        applied_revision==desired.revision&&gpu_revision==applied_revision;
+      const bool combine_camera=can_combine&&camera.epoch!=camera_epoch&&navigation_switch.coalesce(camera,input_time);
+      const bool settled=can_combine&&navigation_switch.settled(camera,input_time);
+      const bool pressed=camera.navigating&&camera.epoch==traced_camera&&!preview;
+      const bool navigation_preview=(camera.needs_preview(camera_epoch,input_time)&&!resume&&!settled&&!pressed)||
+        size_changed||input_time<resize_until||crowd_wait||crowd_preview;
       bool wanted_preview=navigation_preview||(!clay_wait&&!pose_recovery.active&&((edit_affects_render&&(editing||now()<preview_until))||
         (edit_pending&&!state.pending_payloads&&state.resource_error.empty())));
       if(clay_wait)wanted_preview=false;
-      const bool resolution_changed=quality.percent!=applied_percent;
       const bool quality_changed=!ragdoll_clay&&(wanted_preview!=preview||resolution_changed);
       ir::Delta delta;bool new_render_edit=false,subdivision_edit=false,material_layout_edit=false,refinement_finished=false;
       const bool crowd_pending=crowd_ready&&!navigation_preview;
@@ -840,8 +864,8 @@ void Renderer::run(std::stop_token stop) {
         (water_revision!=desired.revision||(automatic_water&&water_camera_epoch!=camera.epoch));
       std::vector<ir::SubdivisionSettings> previous_subdivision;
       // 进入预览时允许取消尚未出图的完整渲染；预览之间仍等待出图，防止连续输入饿死渲染。
-      if((quality_changed || size_changed || camera.epoch!=camera_epoch || edit_pending || city_pending || crowd_pending || water_pending) &&
-         (ragdoll_clay||edit_pending||clay_wait||resolution_changed||(wanted_preview&&!preview)||((telemetry_.displayed_epoch.load()>=epoch||
+      if(!combine_camera&&(quality_changed || size_changed || camera.epoch!=camera_epoch || edit_pending || city_pending || crowd_pending || water_pending) &&
+         (ragdoll_clay||edit_pending||clay_wait||resolution_changed||(wanted_preview&&!preview)||(settled&&camera.epoch!=camera_epoch)||((telemetry_.displayed_epoch.load()>=epoch||
            (pose_recovery.active&&display->drawn_frame().epoch>=epoch))&&session->ready_to_reset()))) {
         if(desired.generation==current->generation && desired.revision!=attempted_revision && now()>=cloud_edit_until) {
           try {
@@ -986,7 +1010,7 @@ void Renderer::run(std::stop_token stop) {
       // 拖动期间只更新白模；松手后尝试提交，锁繁忙时保留最新 Delta，下一轮继续处理输入。
       auto submit_geometry=[&]{
         if(ragdoll_clay||refine_pending||physics_commit.valid()||!queued.pending||(clay_wait&&editing))return;
-        if(queued.delta.camera&&skin_lod.priority&&!active_skin.empty()&&!clay_wait&&
+        if(queued.delta.camera&&!clay_wait&&
            camera_epoch!=window_->mailbox.latest().epoch)return;
         {std::lock_guard lock(mutex_);if(document_!=group_source||snapshot_.generation!=desired.generation||snapshot_.revision!=applied_revision||now()<cloud_edit_until_)return;}
         thread_scoped_lock lock(session->scene->mutex,std::try_to_lock);
@@ -1006,14 +1030,22 @@ void Renderer::run(std::stop_token stop) {
             ir::Delta camera_only;camera_only.camera=queued.delta.camera;adapter->apply(camera_only);
           }else adapter->apply(queued.delta,navigation_preview,camera.distance);
           timing("adapter_apply",begin,applied_revision);
-          // 等场景锁的时间可能已超过导航计时器。新取景仍先出一帧小图。
-          const bool first_view=queued.delta.camera&&skin_lod.priority&&!active_skin.empty()&&!edit_pending;
+          // 已有实时画面时直接恢复正常分辨率，跳过不会显示的光追小图。
+          const bool first_view=queued.delta.camera&&skin_lod.priority&&!active_skin.empty()&&!edit_pending&&
+            !navigation_switch.settled(camera,now());
           set_quality(!clay_wait&&(wanted_preview||first_view));session->dfv_requested_epoch=++epoch;session->reset(params,buffers);gpu_revision=applied_revision;queued.clear();
           queued_subdivision_before.clear();
           Frame f;f.epoch=epoch;f.id=gpu_revision;f.width=buffers.width;f.height=buffers.height;telemetry_.event("edit_reset",f);
         }
       };
       if(!first_clay_pending)submit_geometry();
+      // 续拖时不让上个视角继续累积大图。停止输入后先提交最终相机，再唤醒光追。
+      const bool pause_navigation=combine_camera&&!preview;
+      if(pause_navigation!=navigation_paused){
+        navigation_paused=pause_navigation;
+        session->set_pause(navigation_paused||ragdoll_clay||ragdoll_resume_pending||state.ragdoll_render_paused);
+      }
+      navigation_timing("navigation_submit_cpu");
       // 物理提交期间适配器由提交线程独占。只消费最新成功应用的角色参数。
       if(!physics_commit.valid()&&sampling_.skin_lod!=skin_lod){
         adapter->skin_lod(skin_lod);sampling_.skin_lod=skin_lod;
@@ -1077,6 +1109,7 @@ void Renderer::run(std::stop_token stop) {
         }
       }
       state.skin_pending=physics_commit.valid()||adapter->skin_pending();
+      navigation_timing("navigation_skin_cpu");
       if(!state.skin_pending)skin_start=0;
       RenderProbe probe;{std::lock_guard lock(mutex_);probe=probe_;}
       if(!refine_pending) {
@@ -1208,45 +1241,83 @@ void Renderer::run(std::stop_token stop) {
         }
       }
       glViewport(0,0,window_->width,window_->height);glClearColor(.035f,.04f,.05f,1);glClear(GL_COLOR_BUFFER_BIT);
-      if(!ragdoll_clay){
+      // 实时画面已接管并且相机还在变化时，无需在其下方放大上一张光追小图。
+      navigation_timing("navigation_prepare_cpu");
+      const bool defer_display=combine_camera&&camera.epoch!=camera_epoch&&navigation.ready()&&!physics_commit.valid()&&
+        !bounds_dirty&&!refinement_finished&&!edit_pending&&!editing&&!refine_pending&&!pose_recovery.active;
+      if(!ragdoll_clay&&!defer_display){
         if(!physics_commit.valid()&&!(clay_wait&&queued.pending&&!physics_display_wait))session->draw();
         else display->draw({}); // 只访问三缓冲显示邮箱，不等待 Cycles 的场景锁。
       }
       const auto beauty=display->drawn_frame();
-      // 普通导航直接走 Cycles。只有精细网格占用场景锁或导航帧迟迟未到时，
-      // 才在独立的呈现上下文绘制普通模型，直到光追追上当前相机。
-      const bool base_enabled=skin_lod.priority&&!active_skin.empty()&&current->crowds.empty()&&
-        current->cities.empty()&&current->waters.empty();
-      const bool base_safe=base_enabled&&!physics_commit.valid()&&!ragdoll_clay&&!clay_wait&&
+      navigation_timing("navigation_cycles_cpu");
+      // 动态网格和物理提交可在同一编辑版本内变化。禁止复用旧姿势、旧遮罩或旧灯光。
+      if(bounds_dirty||refinement_finished||!delta.grafts.empty()||!delta.materials.empty()||
+         !delta.lights.empty()||delta.options)navigation.invalidate();
+      const bool base_safe=!physics_commit.valid()&&!ragdoll_clay&&!first_clay_pending&&
         !pose_recovery.active&&!editing&&!edit_pending&&!refine_pending&&applied_revision==desired.revision&&
         applied_revision==gpu_revision&&!size_changed;
-      if(!base_enabled)navigation.release();
-      else if(base_safe&&!queued.pending&&(state.skin_pending||adapter->stats().micro_triangles))
-        navigation.update(current->generation,applied_revision,render_scene,*adapter);
+      if(base_safe)navigation.update(current->generation,applied_revision,render_scene,*adapter,
+        !queued.pending&&!camera.navigating&&now()>=preview_until,telemetry_,window_->prepare_context);
       const bool current_frame=beauty.id&&beauty.epoch==epoch&&!queued.pending&&camera.epoch==applied_view.epoch;
       const bool blocked=skin_upload&&skin_upload==epoch&&beauty.epoch<epoch;
-      // 连续拖动的输入间隔可能始终短于一帧。等待从第一次没有响应的输入开始算。
-      const bool waiting_view=base_safe&&beauty.id&&!current_frame&&traced_camera!=camera.epoch&&camera.input_seconds>0;
-      if(!waiting_view)waiting_since=0;
-      else if(!waiting_since)waiting_since=camera.input_seconds;
-      // 大幅缩放直接显示新取景。小步移动留给正常光追，避免来回切换光照。
-      const bool zoom=waiting_view&&adapter->stats().micro_current_triangles>=1000000&&
-        std::abs(camera.distance-shown_view.distance)>.2f*shown_view.distance;
-      base_visible=waiting_view&&(base_visible||blocked||zoom||now()-waiting_since>.060)&&
-        navigation.draw(current->generation,applied_revision,camera,window_->width,window_->height);
+      const bool moving=camera.navigating||now()<camera.preview_until||camera.epoch!=traced_camera;
+      const bool can_preview=base_safe&&navigation.ready()&&(!clay_wait||moving);
+      if(!can_preview)navigation_switch={};
+      // 接管后等正常画质的光追帧，避免停手时短暂闪回四分之一尺寸。
+      const bool handoff=current_frame&&(!navigation_switch.active||!preview);
+      const bool need_preview=can_preview&&navigation_switch.update(camera,now(),handoff||traced_camera==camera.epoch,
+        blocked||(!active_skin.empty()&&adapter->stats().micro_current_triangles>=1000000&&
+            std::abs(camera.distance-shown_view.distance)>.2f*shown_view.distance));
+      base_visible=need_preview&&navigation.draw(camera,window_->width,window_->height,*display,
+        sampling_.navigation_benchmark&&base_camera!=camera.epoch?&telemetry_:nullptr);
+      if(defer_display&&!base_visible)display->draw({});
+      if(!base_visible&&can_preview&&current_frame&&!preview&&!clay_wait&&!camera.navigating&&now()>=camera.preview_until)
+        navigation.reference(camera,window_->width,window_->height,*display);
+      state.navigation_visible=base_visible;
+      state.navigation_triangles=base_safe?navigation.triangles():0;
+      state.navigation_anchored=base_safe&&navigation.anchored();
+      navigation_timing("navigation_draw_cpu");
+      if(base_visible&&sampling_.navigation_probe&&base_camera!=camera.epoch)
+        navigation.save(output_/("navigation-"+std::to_string(camera.epoch)+".png"),window_->width,window_->height,
+                        window_->prepare_context,telemetry_);
+      if(base_visible&&sampling_.navigation_benchmark&&benchmark_end_==camera.epoch&&
+         base_camera==camera.epoch&&benchmark_saved!=camera.epoch){
+        benchmark_saved=camera.epoch;
+        navigation.save(output_/("realtime-"+std::to_string(camera.epoch)+".png"),window_->width,window_->height,
+                        window_->prepare_context,telemetry_);
+      }
+      if(base_visible&&sampling_.navigation_benchmark&&benchmark_end_==camera.epoch&&
+         navigation.rim_samples()==NavigationRim::limit&&benchmark_settled!=camera.epoch){
+        benchmark_settled=camera.epoch;
+        navigation.save(output_/("settled-"+std::to_string(camera.epoch)+".png"),window_->width,window_->height,
+                        window_->prepare_context,telemetry_);
+      }
       state.crowds_pending=!current->crowds.empty()&&(crowd_dirty||crowd_camera_epoch!=camera.epoch);
       if(beauty.id&&beauty.epoch>=epoch&&!queued.pending){
         shown_view=applied_view;
         if(!state.crowds_pending){crowd_supplement.clear();state.crowd_preview_epoch=0;}
       }
-      if(!crowd_supplement.empty()&&beauty.id&&!ragdoll_clay&&!clay_wait&&!pose_recovery.active)
+      if(!base_visible&&!crowd_supplement.empty()&&beauty.id&&!ragdoll_clay&&!clay_wait&&!pose_recovery.active)
         overlay.draw_crowd(shown_view,window_->width,window_->height,beauty.width,beauty.height,
                            crowd_motion_view.epoch,crowd_supplement);
-      if(!ragdoll_clay&&beauty.id&&beauty.epoch>=epoch&&camera.epoch==camera_epoch&&!queued.pending&&!editing&&!pose_recovery.active&&!clay_wait&&applied_revision==desired.revision){
+      if(base_visible&&window_->automated_pointer)
+        capture_frame(current->generation,applied_revision,camera,CaptureLayer::crowd_preview);
+      if(!base_visible&&!ragdoll_clay&&beauty.id&&beauty.epoch>=epoch&&camera.epoch==camera_epoch&&!queued.pending&&!editing&&!pose_recovery.active&&!clay_wait&&applied_revision==desired.revision){
         if(!preview&&!state.crowds_pending&&!physics_commit.valid()&&priority_camera==camera.epoch&&state.skin_pending)
           capture_frame(current->generation,applied_revision,camera,CaptureLayer::skin_priority,adapter->stats().micro_pass);
         if(!preview&&!state.crowds_pending&&!state.skin_pending)capture_frame(current->generation,applied_revision,camera);
         else if(preview&&window_->automated_pointer)capture_frame(current->generation,applied_revision,camera,CaptureLayer::crowd_preview);
+        // 在实际交接的这一帧读回。界面定时器轮询到样本数时，首帧通常已被替换。
+        // 同一光追帧重复交换不计，微观细分尚未结束时显示的第一帧也要记录。
+        auto &frames=state.navigation_frames;
+        if(sampling_.navigation_benchmark&&benchmark_end_==camera.epoch&&!preview&&current_frame&&
+           frames.size()<3&&(frames.empty()||frames.back().id!=beauty.id)){
+          const auto suffix=frames.empty()?std::string{}:"-"+std::to_string(frames.size()+1);
+          navigation.save(output_/("cycles-"+std::to_string(camera.epoch)+suffix+".png"),
+                          window_->width,window_->height,window_->prepare_context,telemetry_);
+          frames.push_back(beauty);
+        }
       }
       if(pose_recovery.active&&desired.revision>pose_recovery.revision&&applied_revision==desired.revision)pose_recovery.active=false;
       if(!physics_commit.valid()&&clay_wait&&!editing&&!pose_recovery.active&&!queued.pending&&gpu_revision==desired.revision&&beauty.epoch>=epoch){std::lock_guard lock(mutex_);if(snapshot_.revision==desired.revision&&snapshot_.generation==desired.generation&&!edit_active_)clay_wait=false;}
@@ -1254,7 +1325,7 @@ void Renderer::run(std::stop_token stop) {
       if(!clay_wait||camera.epoch!=physics_display_camera||physics_ticket.load()!=physics_display_ticket||editing)physics_display_wait=false;
       // 仅物理更新时保留上一张完整画面，避免持续模拟造成白模闪烁；操作相机立即使用交互预览。
       bool first_clay_drawn=false;
-      if(!pose_recovery.active&&(ragdoll_clay||(clay_wait&&!(physics_display_wait&&beauty.id)))){
+      if(!base_visible&&!pose_recovery.active&&(ragdoll_clay||(clay_wait&&!(physics_display_wait&&beauty.id)))){
         overlay.draw_pose(camera,window_->width,window_->height,{}, {},{},{});++state.clay_presentations;first_clay_drawn=clay_revision!=applied_revision;
         if(!ragdoll_clay||first_clay_drawn){Frame f;f.id=applied_revision;telemetry_.event("edit_clay_present",f);}
         if(ragdoll_clay&&!refine_pending&&camera.epoch==camera_epoch&&applied_revision==desired.revision)capture_frame(current->generation,applied_revision,camera);
@@ -1271,7 +1342,7 @@ void Renderer::run(std::stop_token stop) {
         } else overlay.draw_pose(pose_drag.camera(),window_->width,window_->height,pose_drag.proxy,pose_drag.world(),pose_drag.bones,pose_drag.world().point(pose_drag.goal.position),proxy_excluded(pose_drag.target));
       }
       state.camera=camera;state.pointer_x=window_->pointer_x;state.pointer_y=window_->pointer_y;
-      auto hover=preview&&!clay_wait&&!ragdoll_clay?runtime::PickHit{}:picking.screen(camera,state.pointer_x,state.pointer_y,window_->width,window_->height,&state.micro_point);
+      auto hover=(preview||base_visible)&&!clay_wait&&!ragdoll_clay?runtime::PickHit{}:picking.screen(camera,state.pointer_x,state.pointer_y,window_->width,window_->height,&state.micro_point);
       state.micro_distance=0;
       if(!active_skin.empty()&&hover.instance>=0&&hover.triangle>=0&&active_skin.contains(runtime::graft_root(render_scene,uint32_t(hover.instance)))){
         const auto &instance=render_scene.instances.at(hover.instance);
@@ -1369,7 +1440,9 @@ void Renderer::run(std::stop_token stop) {
         }
       }
       state.width=window_->width;state.height=window_->height;
-      state.visible.clear();for(const auto &instance:render_scene.instances) state.visible.push_back(instance.visible);
+      if(bounds_dirty||state.visible.size()!=render_scene.instances.size()){
+        state.visible.clear();for(const auto &instance:render_scene.instances)state.visible.push_back(instance.visible);
+      }
       std::shared_ptr<const RagdollMarkerFrame> markers;
       if(ragdoll_view.pin_target==selected_target&&ragdoll_view.pin_generation==current->generation&&!pose_recovery.active&&selection_generation==current->generation&&
          selections.size()==1&&selected_joint<0&&selected_instance>=0&&state.visible[selected_instance]&&
@@ -1412,20 +1485,32 @@ void Renderer::run(std::stop_token stop) {
       if(state.statistics_visible&&matching&&state.memory_epoch==epoch&&!state.skin_pending)
         capture_frame(current->generation,applied_revision,camera,CaptureLayer::viewport_stats);
       if(const auto code=glGetError();code!=GL_NO_ERROR) throw GraphicsError("OpenGL 呈现失败; gl="+std::to_string(code));
+      // 等待光追首帧时也不能让旧画面的交换跨过接管时限。结束导航后恢复原设置。
+      const bool fast_swap=base_visible||navigation_switch.waiting>0;
+      if(fast_swap&&!saved_swap_interval&&epoxy_has_wgl_extension(window_->dc,"WGL_EXT_swap_control")){
+        const int interval=wglGetSwapIntervalEXT();
+        if(interval>0&&wglSwapIntervalEXT(0))saved_swap_interval=interval;
+      }else if(!fast_swap&&saved_swap_interval){
+        wglSwapIntervalEXT(saved_swap_interval);saved_swap_interval=0;
+      }
+      navigation_timing("navigation_overlay_cpu");
       swap_viewport(std::move(markers));
       const double swap_end=now();
+      navigation_timing("navigation_swap_cpu");
       if(base_visible&&base_camera!=camera.epoch){
         base_camera=camera.epoch;
-        Frame frame;frame.id=navigation.triangles();frame.epoch=camera.epoch;frame.width=navigation.width();frame.height=navigation.height();
-        telemetry_.event("micro_base_present",frame,1000*(swap_end-camera.input_seconds));
-        if(sampling_.navigation_probe)navigation.save(output_/("navigation-"+std::to_string(camera.epoch)+".png"));
+        ++state.last_preview_frame;state.present_time=swap_end;
+        Frame frame;frame.id=navigation.triangles();frame.epoch=camera.epoch;frame.width=window_->width;frame.height=window_->height;
+        telemetry_.event("navigation_present",frame,1000*(swap_end-camera.input_seconds));
+        if(!active_skin.empty())telemetry_.event("micro_base_present",frame,1000*(swap_end-camera.input_seconds));
       }
-      if(!active_skin.empty()&&traced_camera!=camera.epoch&&camera.input_seconds>0&&
+      if(!base_visible&&traced_camera!=camera.epoch&&camera.input_seconds>0&&
          current_frame&&
          !ragdoll_clay&&!clay_wait&&!pose_recovery.active){
         traced_camera=camera.epoch;
         auto frame=beauty;frame.epoch=camera.epoch;
-        telemetry_.event("micro_camera_present",frame,1000*(swap_end-camera.input_seconds));
+        telemetry_.event("cycles_camera_present",frame,1000*(swap_end-camera.input_seconds));
+        if(!active_skin.empty())telemetry_.event("micro_camera_present",frame,1000*(swap_end-camera.input_seconds));
       }
       if(retained&&retained_camera!=camera.epoch&&priority_camera!=camera.epoch&&camera.input_seconds>0&&
          matching&&!preview&&!physics_commit.valid()&&adapter->nearby_skin()&&state.skin_pending){
@@ -1470,23 +1555,27 @@ void Renderer::run(std::stop_token stop) {
         if(now()-graphics_stable_since>=30) graphics_attempts=0;
       }
       if(sampling_.rebuild_probe&&(shown.id==0)!=blank_presented) {blank_presented=shown.id==0;telemetry_.event(blank_presented?"blank_present_begin":"blank_present_end");}
-      state.present_time=telemetry_.last_present_time;state.sessions=sessions;
-      state.preview=preview;state.quality=quality;state.render_width=shown.width;state.render_height=shown.height;
+      // 显示中的实时帧与下方 Cycles 缓冲区可以属于不同机位。
+      // 交互状态报告用户看见的画面，光追同步仍只认 Cycles 自己的版本号。
+      if(!base_visible)state.present_time=telemetry_.last_present_time;
+      state.sessions=sessions;state.preview=preview||base_visible;state.quality=quality;
+      state.render_width=base_visible?state.width:shown.width;state.render_height=base_visible?state.height:shown.height;
       const auto preview_size=render_size(window_->width.load(),window_->height.load(),quality.percent,true);
-      if(shown.id&&shown.width==preview_size.first&&shown.height==preview_size.second)state.last_preview_frame=shown.id;
+      if(!base_visible&&shown.id&&state.frames!=telemetry_.submitted.load()&&
+         shown.width==preview_size.first&&shown.height==preview_size.second)++state.last_preview_frame;
       if(!state.crowds_pending&&!ragdoll_clay&&!queued.pending&&!clay_wait&&telemetry_.displayed_epoch.load()>=epoch){
         state.presented_revision=applied_revision;
         if(shown.id&&shown.epoch>=epoch)ragdoll_return_frame=false;
       }
       state.requested_epoch=epoch;state.presented_epoch=telemetry_.displayed_epoch.load();
       state.sampling=sampling_;
-      state.frames=telemetry_.submitted.load();state.samples=telemetry_.displayed_samples.load();state.evaluation=runtime->morph_stats();
+      state.frames=telemetry_.submitted.load();state.samples=base_visible?0:telemetry_.displayed_samples.load();state.evaluation=runtime->morph_stats();
       state.crowd_cache=cache.crowd;state.adapter.skin_cache=cache.skin;
       if(now()>=next_state_report) {
         next_state_report=now()+2;
         const auto &c=state.camera;
         const nlohmann::json report={{"seconds",now()},{"generation",state.generation},{"sessions",sessions},
-          {"requested_epoch",epoch},{"presented_epoch",state.presented_epoch},{"samples",state.samples},{"preview",preview},
+          {"requested_epoch",epoch},{"presented_epoch",state.presented_epoch},{"samples",state.samples},{"preview",state.preview},{"realtime",base_visible},
           {"graphics_recoveries",graphics_recoveries},{"graphics_attempts",graphics_attempts},{"graphics_recovering",graphics_recovering},
           {"render_size",{state.render_width,state.render_height}},{"viewport_size",{state.width,state.height}},
           {"camera",{c.target.x,c.target.y,c.target.z,c.distance,c.yaw,c.pitch}},
@@ -1509,12 +1598,17 @@ void Renderer::run(std::stop_token stop) {
       state.skinning=runtime->skin_stats();state.formulas=runtime->formula_stats();state.effective=runtime->effective();state.conform=runtime->conform_stats();state.collision=refined_collision;state.graft_seams=runtime->graft_seams();
       state.effective_poses=runtime->effective_poses();state.input_poses=runtime->input_poses();state.skin_world.clear();for(const auto &skin:current->skeletons.skins) state.skin_world.push_back(render_scene.instances[skin.instance].transform);
       state.target_world.clear();for(const auto &target:current->catalog.targets)state.target_world.push_back(render_scene.instances[target.instance].transform);
-      if(bounds_dirty||state.instance_bounds.size()!=render_scene.instances.size()) {
-        const bool all=state.instance_bounds.size()!=render_scene.instances.size();state.instance_bounds.resize(render_scene.instances.size());state.instance_geometry_bounds.resize(render_scene.instances.size());
+      if(bounds_dirty||state.instance_bounds->visible.size()!=render_scene.instances.size()) {
+        const bool all=state.instance_bounds->visible.size()!=render_scene.instances.size();
+        auto next=std::make_shared<RenderStatus::InstanceBounds>();
+        if(all){
+          next->visible.resize(render_scene.instances.size());next->geometry.resize(render_scene.instances.size());
+        }else *next=*state.instance_bounds;
         for(uint32_t i=0;i<render_scene.instances.size();++i){const auto &instance=render_scene.instances[i];
           if(!all&&std::none_of(delta.instances.begin(),delta.instances.end(),[&](const auto &e){return e.index==i;})&&std::none_of(delta.visibility.begin(),delta.visibility.end(),[&](const auto &e){return e.index==i;})&&std::none_of(delta.meshes.begin(),delta.meshes.end(),[&](const auto &e){return e.index==instance.mesh;}))continue;
-          auto &bounds=state.instance_geometry_bounds[i];bounds=world_vertex_bounds(render_scene.meshes[instance.mesh].positions,instance.transform);state.instance_bounds[i]=instance.visible?bounds:ir::Bounds{};
+          auto &bounds=next->geometry[i];bounds=world_vertex_bounds(render_scene.meshes[instance.mesh].positions,instance.transform);next->visible[i]=instance.visible?bounds:ir::Bounds{};
         }
+        state.instance_bounds=std::move(next);
         state.group_worlds.clear();for(const auto &id:group_frames->hierarchy.groups)state.group_worlds[id]=group_world(*group_source,render_scene,id,runtime->effective_poses(),&*group_frames);
       }
       if(selected_target>=0&&size_t(selected_target)<desired.values.size()&&selection_generation==current->generation&&desired.values[size_t(selected_target)].extension.kind==runtime::ExtensionKind::density){
@@ -1534,7 +1628,7 @@ void Renderer::run(std::stop_token stop) {
         const bool mesh_changed=all||std::any_of(delta.meshes.begin(),delta.meshes.end(),[&](const auto &e){return e.index==mesh;});
         if(!mesh_changed&&!std::any_of(delta.instances.begin(),delta.instances.end(),[&](const auto &e){return e.index==target.instance;})) continue;
         const auto &base=current->loaded.scene.meshes[mesh].positions;const auto &positions=render_scene.meshes[mesh].positions;
-        auto bounds=state.instance_geometry_bounds.at(target.instance);state.bounds[t]=bounds;
+        auto bounds=state.instance_bounds->geometry.at(target.instance);state.bounds[t]=bounds;
         const auto &head=head_indices[target.instance];
         state.head_bounds[t]=head.size()==positions.size()?bounds:world_vertex_bounds(positions,render_scene.instances[target.instance].transform,std::span<const uint32_t>(head));
         if(mesh_changed)displacements[t]=vertex_displacement(base,positions,!water::find(current->waters,target.id)&&!current->liquids.contains(render_scene.instances[target.instance].instance_node)&&!current->crowds.contains(target.id)).value_or(0);
@@ -1554,7 +1648,14 @@ void Renderer::run(std::stop_token stop) {
         publish_state();
       }
       std::unique_lock lock(mutex_);
-      edit_wake_.wait_for(lock,std::chrono::milliseconds(8),[&]{return snapshot_.revision!=desired.revision||snapshot_.generation!=desired.generation||ragdoll_view_!=ragdoll_view;});
+      // 拖动时由新机位和松手消息立即唤醒。空闲重绘不必抢在下一条鼠标消息前交换旧帧。
+      const bool dragging=base_visible&&state.camera.navigating;
+      const int delay=dragging?16:navigation_switch.waiting&&!base_visible?1:8;
+      edit_wake_.wait_for(lock,std::chrono::milliseconds(delay),[&]{
+        const auto latest=window_->mailbox.latest();
+        return snapshot_.revision!=desired.revision||snapshot_.generation!=desired.generation||
+          ragdoll_view_!=ragdoll_view||latest.epoch!=state.camera.epoch||(dragging&&!latest.navigating);
+      });
     }
     cleanup();
   } catch(const std::exception &e) {
@@ -1593,7 +1694,9 @@ void Renderer::run(std::stop_token stop) {
     {"formula_evaluations",state.formulas.expressions},{"formula_channels",state.formulas.channels},{"edit_error",state.edit_error},
     {"max_displacement_m",state.max_displacement},{"frames",state.frames},{"interop_readback_bytes",telemetry_.readback_bytes.load()},
     {"requested_epoch",state.requested_epoch},{"presented_epoch",state.presented_epoch},{"error",state.error},{"visible_fps","NOT_MEASURED"},
-    {"navigation_preview",{{"width_divisor",4},{"height_divisor",4},{"samples",2},{"idle_seconds",.15}}}};
+    {"navigation_preview",{{"width_divisor",4},{"height_divisor",4},{"samples",2},{"idle_seconds",.15},
+      {"realtime_scale",1},{"realtime_after_ms",1000*NavigationSwitch::grace},{"settle_ms",1000*NavigationSwitch::settle},
+      {"realtime_triangles",state.navigation_triangles}}}};
   report["sessions"]=sessions;report["sampling"]=sampling_report;
   report["graphics_recoveries"]=graphics_recoveries;report["graphics_attempts"]=graphics_attempts;report["graphics_blocked"]=graphics_blocked;
   std::ofstream(output_/"editor-render.json")<<report.dump(2);

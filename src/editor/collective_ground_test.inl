@@ -32,11 +32,11 @@
     }
     if(cg_phase_==2){
       if(!chrome->ground_action()->isEnabled()||ground_panel_->findChild<QDoubleSpinBox *>("GroundAlignmentRatio")->isEnabled()){finish_test(false,"整体对齐入口或设置状态错误: case="+std::to_string(cg_case_)+" target="+std::to_string(ground_target())+" items="+std::to_string(hierarchy_->selectedItems().size())+" group="+selected_group_+" action="+std::to_string(chrome->ground_action()->isEnabled())+" ratio="+std::to_string(ground_panel_->findChild<QDoubleSpinBox *>("GroundAlignmentRatio")->isEnabled()));return;}
-      cg_before_=snapshot_;cg_before_state_=state;cg_selection_=ground_objects();cg_changed_=ground_vertical_shift(ground_selection_bounds(cg_selection_,state.instance_bounds),0)!=0;cg_history_=history_->stack().index();shortcut();cg_phase_=3;return;
+      cg_before_=snapshot_;cg_before_state_=state;cg_selection_=ground_objects();cg_changed_=ground_vertical_shift(ground_selection_bounds(cg_selection_,state.instance_bounds->visible),0)!=0;cg_history_=history_->stack().index();shortcut();cg_phase_=3;return;
     }
     if(cg_phase_==3){
       if(state.ground_requests<=cg_requests_||!ground_pending_.empty())return;
-      const auto before=ground_selection_bounds(cg_selection_,cg_before_state_.instance_bounds),after=ground_selection_bounds(cg_selection_,state.instance_bounds);const auto shift=ground_vertical_shift(before,0);
+      const auto before=ground_selection_bounds(cg_selection_,cg_before_state_.instance_bounds->visible),after=ground_selection_bounds(cg_selection_,state.instance_bounds->visible);const auto shift=ground_vertical_shift(before,0);
       if(std::abs(after.minimum.z)>1e-4||state.camera.epoch!=cg_before_state_.camera.epoch||state.sessions!=cg_state_.sessions){finish_test(false,"整体落地高度、相机或会话错误");return;}
       for(size_t i=0;i<state.instance_transforms.size();++i){auto expected=cg_before_state_.instance_transforms[i];if(std::find(cg_selection_.instances.begin(),cg_selection_.instances.end(),i)!=cg_selection_.instances.end())expected[11]+=float(shift);for(size_t k=0;k<12;++k)if(std::abs(expected[k]-state.instance_transforms[i][k])>1e-4){finish_test(false,"整体落地改变相对位置或重复移动后代");return;}}
       for(size_t t=0;t<snapshot_.values.size();++t){const auto &v=snapshot_.values[t],&b=cg_before_.values[t];if(v.ground_alignment_ratio!=b.ground_alignment_ratio||v.ground_alignment_offset_cm!=b.ground_alignment_offset_cm||v.ground_alignment_body_only!=b.ground_alignment_body_only){finish_test(false,"整体对齐改写角色设置");return;}}
@@ -45,6 +45,6 @@
     }
     if(cg_phase_==4){if(state.ground_requests<=cg_requests_||!ground_pending_.empty())return;if(history_->stack().index()!=cg_history_+int(cg_changed_)){finish_test(false,"重复整体对齐累积位移");return;}if(!cg_changed_){++cg_case_;cg_phase_=1;return;}history_move(false);cg_phase_=5;return;}
     if(cg_phase_==5){if(state.instance_transforms!=cg_before_state_.instance_transforms){finish_test(false,"整体对齐撤销未恢复");return;}history_move(true);cg_phase_=6;return;}
-    if(cg_phase_==6){if(std::abs(ground_selection_bounds(cg_selection_,state.instance_bounds).minimum.z)>1e-4){finish_test(false,"整体对齐重做失败");return;}history_move(false);++cg_case_;cg_phase_=1;return;}
+    if(cg_phase_==6){if(std::abs(ground_selection_bounds(cg_selection_,state.instance_bounds->visible).minimum.z)>1e-4){finish_test(false,"整体对齐重做失败");return;}history_move(false);++cg_case_;cg_phase_=1;return;}
     if(cg_phase_==7){if(state.instance_transforms!=cg_state_.instance_transforms){finish_test(false,"整体对齐测试未恢复场景");return;}std::ofstream(output_/"collective-ground.json")<<nlohmann::json{{"pass",true},{"cases",cg_checks_},{"restored",true},{"undo_redo",true}}.dump(2);finish_test(true);}
   }

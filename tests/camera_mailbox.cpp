@@ -1,4 +1,5 @@
 #include "bench/camera.h"
+#include "viewport/navigation.h"
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -8,6 +9,38 @@
 static void require(bool value,const char *message) {if(!value) throw std::runtime_error(message);}
 int main() {
   try {
+    {
+      dfv::NavigationSwitch mode;
+      dfv::CameraState v;v.input_seconds=2;
+      require(!mode.update(v,2.004,false)&&!mode.update(v,2.008,true),"光追及时响应时不应切换");
+      v.input_seconds=3;
+      require(!mode.update(v,3.001,false),"首条输入没有留出光追时间");
+      v.input_seconds=3.009;
+      require(mode.update(v,3.011,false),"连续输入重置了首帧截止时间");
+      require(mode.update(v,3.016,true),"移动中短暂追上时照明闪烁");
+      require(mode.update(v,3.1,false),"停稳但尚未追上时丢弃实时画面");
+        require(!mode.update(v,3.17,true)&&!mode.waiting,"光追接回后状态没有清空");
+        v.input_seconds=3.45;v.navigating=true;
+        require(mode.coalesce(v,3.451)&&mode.update(v,3.451,false),"短暂停顿后续拖重新等待光追");
+        require(mode.update(v,3.7,true),"鼠标尚未松开时提前交回光追");
+        v.navigating=false;
+        require(!mode.update(v,3.71,true)&&!mode.update(v,3.8,true),"静止期间反复接管");
+        v.input_seconds=4.8;
+        require(!mode.coalesce(v,4.801)&&!mode.update(v,4.801,false),"停稳后没有重新尝试快速光追");
+        require(mode.update(v,4.802,false,true),"已知场景同步阻塞时仍在等待");
+      dfv::NavigationRim rim;
+      v.navigating=true;
+      require(!rim.advance(v,4.1),"连续移动时不应累积轮廓光");
+      v.navigating=false;v.input_seconds=5;
+      require(!rim.advance(v,5.035)&&rim.advance(v,5.042)&&!rim.advance(v,5.044),"停稳窗口或采样间隔错误");
+      float energy=rim.weight();
+      for(int i=1;i<dfv::NavigationRim::limit;++i){
+        require(rim.advance(v,5.042+i*.020),"停稳后没有继续采样");
+        const float next=energy*(1-rim.weight())+rim.weight();
+        require(next>energy&&next<=.334f,"轮廓光累积超出交接亮度");energy=next;
+      }
+      require(!rim.advance(v,6)&&std::abs(energy-1.f/3)<1.e-5f,"等待光追期间轮廓光没有停止累积");
+    }
     dfv::CameraMailbox mailbox;
     std::atomic<bool> finished=false;
     std::jthread producer([&] {
