@@ -45,7 +45,7 @@ struct SkinInput {
   skin::Surface surface(const ir::Camera &camera,bool topology_only,std::stop_token stop)const{
     skin::Surface s;
     if(graft){
-      if(!topology_only&&!skin::near_surface(graft->positions(),xf,camera,settings.profile))return {};
+      if(!topology_only&&!skin::near_surface(graft->positions(),xf,camera,settings.profile,settings.lod))return {};
       std::vector<std::span<const ir::Vec3>> refs;
       for(size_t i=0;i<parts.size();++i){
         if(stop.stop_requested())return {};
@@ -57,7 +57,7 @@ struct SkinInput {
     }else{
       const auto &part=parts.front();const auto &mesh=part.mesh;
       if(!topology_only){
-        if(!skin::near_surface(mesh.positions,xf,camera,settings.profile))return {};
+        if(!skin::near_surface(mesh.positions,xf,camera,settings.profile,settings.lod))return {};
         s.positions=subd.evaluate(mesh.positions);s.rest=subd.evaluate(part.rest);
       }
       s.append(mesh,subd.active()?subd.triangles():mesh.triangles);
@@ -103,6 +103,15 @@ struct CyclesAdapter::SkinWork {
   std::stop_source stop;
   ~SkinWork(){stop.request_stop();}
 };
+void CyclesAdapter::skin_lod(const skin::LodSettings &value){
+  if(skin_lod_==value)return;
+  value.validate();
+  const bool affected=std::any_of(skin_profiles_.begin(),skin_profiles_.end(),[&](const auto &item){
+    return item.second.enabled&&!skin_lod_.same_level(value,item.second.lod);
+  });
+  skin_lod_=value;
+  if(affected)update_skin();
+}
 void CyclesAdapter::skin_cache_limit(size_t value){
   skin_cache_.resize(value);stats_.skin_cache=skin_cache_.usage();
   if(skin_work_)cancel_skin();
@@ -193,7 +202,8 @@ bool CyclesAdapter::prepare_skin(){
   std::vector<SkinInput> inputs;
   auto add=[&](ccl::Object *object,std::vector<ccl::Shader *> shaders,SkinInput input){
     const size_t i=work->targets.size();
-    const double range=skin::detail_range(input.settings.profile);
+    input.settings.lod=skin_lod_;
+    const double range=skin::detail_range(input.settings.profile)*skin_lod_.multiplier;
     work->min_range=i?std::min(work->min_range,range):range;
     work->max_range=std::max(work->max_range,range);
     if(previous&&i<previous->details.size())input.settings.previous=previous->details[i].samples;

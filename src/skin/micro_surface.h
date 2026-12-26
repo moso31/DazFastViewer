@@ -1,6 +1,7 @@
 #pragma once
 #include "render_ir/scene.h"
 #include "skin/profile.h"
+#include "skin/lod.h"
 #include <memory>
 #include <span>
 #include <stop_token>
@@ -53,9 +54,10 @@ struct Settings {
   bool retain_samples=false;
   std::shared_ptr<const SampleTable> previous;
   size_t cache_limit=SIZE_MAX;
+  LodSettings lod;
 };
 bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera,
-                  const Profile &profile=defaults);
+                  const Profile &profile=defaults,const LodSettings &lod=default_lod);
 // 空结果沿用原网格。只为当前镜头生成渲染几何，编辑控制笼保持不变。
 Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Camera &camera,Settings settings,
               std::stop_token stop={});

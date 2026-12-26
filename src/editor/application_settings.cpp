@@ -1,4 +1,5 @@
 #include "editor/application_settings.h"
+#include "skin/lod_json.h"
 #include <QSettings>
 #include <memory>
 #include <stdexcept>
@@ -26,11 +27,16 @@ ApplicationSettings ApplicationSettings::load(const QString &file) {
   const auto fallback=s->value("render/viewCacheMultiplier",1).toDouble()<1?0.:runtime::default_view_cache_mb;
   const double mb=s->value("render/viewCacheMB",fallback).toDouble(&valid);
   if(valid&&std::isfinite(mb)&&mb>=0)value.view_cache_mb=mb;
+  if(s->contains("render/skinLod")){
+    try{value.skin_lod=nlohmann::json::parse(s->value("render/skinLod").toByteArray().toStdString()).get<skin::LodSettings>();}
+    catch(const std::exception &){value.skin_lod=skin::default_lod;}
+  }
   value.settings_tab=std::clamp(s->value("projectDialog/tab",0).toInt(),0,3);
-  for(const auto *key:{"libraries","saveFile","display","textures","materials","viewCache","physics","characterDeformation"}) value.expanded[key]=s->value(QStringLiteral("projectDialog/expanded/")+key,true).toBool();
+  for(const auto *key:{"libraries","saveFile","display","textures","materials","viewCache","skinLod","physics","characterDeformation"}) value.expanded[key]=s->value(QStringLiteral("projectDialog/expanded/")+key,true).toBool();
   return value;
 }
 void ApplicationSettings::save(const QString &file) const {
+  const auto lod=nlohmann::json(skin_lod).dump();
   if(ui_percent<50||ui_percent>200||viewport.percent<50||viewport.percent>100||!std::isfinite(viewport.sharpen)||viewport.sharpen<0||viewport.sharpen>max_viewport_sharpen||
      (render.texture_limit!=0&&render.texture_limit!=512&&render.texture_limit!=1024&&render.texture_limit!=2048&&render.texture_limit!=4096)||
      render.transparent_bounces<1||render.transparent_bounces>32||!std::isfinite(view_cache_mb)||view_cache_mb<0) throw std::runtime_error("应用设置超出可用范围");
@@ -42,6 +48,7 @@ void ApplicationSettings::save(const QString &file) const {
   s->setValue("render/subsurface",render.subsurface);s->setValue("render/bumpAndNormal",render.bump_and_normal);
   s->remove("render/viewCacheMultiplier");
   s->setValue("render/viewCacheMB",view_cache_mb);
+  s->setValue("render/skinLod",QByteArray::fromStdString(lod));
   s->setValue("projectDialog/tab",settings_tab);
   for(auto i=expanded.cbegin();i!=expanded.cend();++i) s->setValue("projectDialog/expanded/"+i.key(),i.value());
   s->sync();if(s->status()!=QSettings::NoError) throw std::runtime_error("无法保存应用设置，请检查设置位置是否可写");

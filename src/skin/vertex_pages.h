@@ -14,6 +14,7 @@ struct SampleTable {
   static constexpr uint32_t page_size=128;
   using Page=std::array<Record,page_size>;
   Profile profile;
+  LodSettings lod;
   size_t base_vertices=0,base_faces=0;
   // 每个基面一棵先序二分树。0 为叶节点，非零记录中点编号与切分边。
   // 缝合仅针对最终显示的叶面，不能把过渡三角形当作下一次细分的依据。

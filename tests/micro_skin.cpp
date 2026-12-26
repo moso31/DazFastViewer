@@ -402,6 +402,41 @@ void detail_distance(){
   const auto detail=refine(palm,{},distant,{far});
   require(near_surface(palm.positions,{},distant,far)&&!detail.faces.empty()&&detail.ridge.empty(),
           "远景未启用网格或错误地放大了亚像素纹脊");
+  Settings local;
+  local.lod.multiplier=2;local.profile.detail_range=2;
+  require(refine(palm,{},distant,local).positions==detail.positions,"应用与角色的距离倍率没有相乘");
+  local={};
+  auto &q=local.lod.levels[2];
+  q.fade_start=650;q.fade_end=800;
+  require(near_surface(palm.positions,{},distant,local.profile,local.lod)&&!refine(palm,{},distant,local).faces.empty(),
+          "本档淡出距离没有传入预筛选和细分");
+  local.profile.lod=1;
+  require(refine(palm,{},distant,local).faces.empty(),"精细档的淡出距离污染了标准档");
+  local.profile.lod=2;
+  const auto original=refine(palm,{},mid,local);
+  q.blend_start=240;q.blend_end=300;
+  const auto near=refine(palm,{},mid,local);
+  require(near.faces.size()>original.faces.size(),"修改近景过渡范围没有增加分段");
+  q.grid=72;
+  require(refine(palm,{},mid,local).faces.size()<near.faces.size(),"近景分段目标未生效");
+  q=default_lod.levels[2];q.samples=.05;
+  require(refine(palm,{},close,local).faces.size()<a.faces.size(),"近景像素采样数未生效");
+  q=default_lod.levels[2];q.min_step_um=1000;
+  require(refine(palm,{},close,local).faces.size()<a.faces.size(),"近景最小步长单位或传递错误");
+  q=default_lod.levels[2];q.mid_grid=30;
+  require(refine(palm,{},mid,local).faces.size()<old.faces.size(),"中景分段目标未生效");
+  q=default_lod.levels[2];q.budget=256;q.mid_budget=64;
+  const auto limited=refine(palm,{},close,local),limited_mid=refine(palm,{},mid,local);
+  require(limited.budget_limited&&limited_mid.budget_limited&&limited.positions.size()<=260&&
+          limited_mid.positions.size()<=68,"应用的近景或中景中点上限未生效");
+  local.retain_samples=true;
+  const auto previous=refine(palm,{},mid,local);
+  local.previous=previous.samples;
+  q.fade_start=170;
+  const auto next=refine(palm,{},mid,local);
+  const Detail *history[]={&previous};
+  require(next.samples&&previous.samples&&!next.reused&&compose(palm.faces,{},mid,next,history).faces.empty(),
+          "切换 LOD 参数后复用了旧采样页或合并了旧几何");
   Settings extended;extended.retain_samples=true;
   for(auto [width,multiplier]:{std::pair{3.f,16.},std::pair{8.f,32.}}){
     extended.profile.detail_range=width==3.f?5:16;

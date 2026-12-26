@@ -2,6 +2,7 @@
 #include "viewport/quality.h"
 #include "viewport/render_quality.h"
 #include "runtime/view_cache.h"
+#include "skin/lod.h"
 #include <QString>
 #include <QMap>
 
@@ -11,6 +12,7 @@ struct ApplicationSettings {
   ViewportQuality viewport;
   RenderQuality render;
   double view_cache_mb=runtime::default_view_cache_mb;
+  skin::LodSettings skin_lod;
   int settings_tab=0;
   QMap<QString,bool> expanded;
   static ApplicationSettings load(const QString &file={});

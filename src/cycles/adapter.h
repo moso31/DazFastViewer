@@ -5,6 +5,7 @@
 #include "runtime/view_cache.h"
 #include "viewport/render_quality.h"
 #include "skin/profile.h"
+#include "skin/lod.h"
 #include <cstddef>
 #include <vector>
 #include <map>
@@ -46,6 +47,7 @@ class CyclesAdapter {
   std::vector<GraftRender> graft_renders_;
   std::map<std::string,std::vector<ir::Vec3>> skin_reference_;
   skin::Profiles skin_profiles_;
+  skin::LodSettings skin_lod_;
   struct SkinView {
     ccl::Object *object,*holder;
     ccl::Mesh *base,*detail;
@@ -100,6 +102,7 @@ public:
   void skin_cache_pool(const std::shared_ptr<runtime::ViewCachePool> &pool){skin_cache_.bind(pool,"皮肤",false);}
   bool cached_skin_ready()const;
   void skin_cache_limit(size_t value);
+  void skin_lod(const skin::LodSettings &value);
   bool skin_options(skin::Profiles profiles,const ir::Scene &rest);
   bool skin_enabled()const{return !skin_profiles_.empty();}
   void cancel_skin();

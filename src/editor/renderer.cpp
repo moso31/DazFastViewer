@@ -33,6 +33,7 @@
 namespace dfv::editor {
 Renderer::Renderer(HWND host,int width,int height,const std::filesystem::path &output,SamplingSettings sampling):output_(output),sampling_(sampling),telemetry_(output) {
   requested_render_quality_=sampling;
+  requested_skin_lod_=sampling.skin_lod;
   requested_cache_mb_=sampling.view_cache_mb;
   window_=std::make_unique<Window>(width,height,false,&telemetry_,0,host);
   window_->micro_focus=[this]{
@@ -395,7 +396,8 @@ void Renderer::run(std::stop_token stop) {
         state.ragdoll_clay=ragdoll_clay;state.ragdoll_clay_revision=state.ragdoll_refined_revision=0;
         telemetry_.event(ragdoll_clay?"ragdoll_clay_begin":"ragdoll_clay_end");
       }
-      RenderQuality render_quality;{std::lock_guard lock(mutex_);render_quality=requested_render_quality_;}
+      RenderQuality render_quality;skin::LodSettings skin_lod;
+      {std::lock_guard lock(mutex_);render_quality=requested_render_quality_;skin_lod=requested_skin_lod_;}
       if(render_quality!=static_cast<const RenderQuality &>(sampling_)) {
         // 先停止旧 GPU 会话并销毁 ImageManager/设备，再创建新纹理。
         // 保留 Document、编辑快照、相机和 CPU 运行时缓存，避免重新读取 DUF。
@@ -496,7 +498,8 @@ void Renderer::run(std::stop_token stop) {
         };
           const auto begin=now();adapter=std::make_unique<CyclesAdapter>(*session->scene,false,sampling_.prune_hidden,sampling_);
           adapter->skin_cache_pool(view_cache_);
-          adapter->defer_skin();adapter->skin_reference(document->loaded.scene,active_skin);adapter->load(*pending_scene);timing("adapter_load",begin);
+          adapter->defer_skin();adapter->skin_lod(sampling_.skin_lod);
+          adapter->skin_reference(document->loaded.scene,active_skin);adapter->load(*pending_scene);timing("adapter_load",begin);
           auto driver=std::make_unique<Display>(*window_,telemetry_,session->dfv_render_epoch,session->dfv_render_samples,false);
           display=driver.get();display->set_options(desired.options);session->set_display_driver(std::move(driver));
           session->set_pause(ragdoll_clay);session->dfv_requested_epoch=++epoch;session->reset(params,buffers);session->start();
@@ -995,6 +998,10 @@ void Renderer::run(std::stop_token stop) {
       };
       if(!first_clay_pending)submit_geometry();
       // 物理提交期间适配器由提交线程独占。只消费最新成功应用的角色参数。
+      if(!physics_commit.valid()&&sampling_.skin_lod!=skin_lod){
+        adapter->skin_lod(skin_lod);sampling_.skin_lod=skin_lod;
+        skin_start=0;telemetry_.event("micro_lod");
+      }
       if(!physics_commit.valid()&&skin_revision!=applied_revision&&applied_revision==desired.revision){
         auto profiles=skin_profiles(*current,desired);
         if(profiles!=active_skin){
@@ -1021,7 +1028,7 @@ void Renderer::run(std::stop_token stop) {
             if(lock.owns_lock()){
               bool stale=window_->mailbox.latest().epoch!=camera.epoch;
               {std::lock_guard guard(mutex_);stale|=document_!=group_source||snapshot_.revision!=applied_revision||
-                requested_render_quality_!=static_cast<const RenderQuality &>(sampling_);}
+                requested_render_quality_!=static_cast<const RenderQuality &>(sampling_)||requested_skin_lod_!=sampling_.skin_lod;}
               if(stale)adapter->cancel_skin();
               else{
                 timing("micro_ready",skin_start,applied_revision);

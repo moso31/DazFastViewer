@@ -1,4 +1,5 @@
 #include "editor/parameter_widgets.h"
+#include "editor/skin_lod_panel.h"
 #include "editor/project.h"
 #include "editor/cache_inspector.h"
 #include "runtime/physics_json.h"
@@ -72,6 +73,7 @@ void ProjectSettings::save() const {
 bool edit_project_settings(QWidget *parent,ProjectSettings &settings,ApplicationSettings &application,const QString &application_file,bool persistent,const std::function<void(bool)> &applied,const ViewCacheReader &cache_usage) {
   QDialog dialog(parent);dialog.setObjectName("ProjectSettingsDialog");dialog.setWindowTitle(QStringLiteral("项目设置"));dialog.setWindowFlag(Qt::WindowMaximizeButtonHint);dialog.resize(760,660);
   auto *layout=new QVBoxLayout(&dialog);auto *tabs=new QTabWidget;tabs->setObjectName("ProjectSettingsTabs");layout->addWidget(tabs,1);
+  auto *numeric=parameter_widgets::context(&dialog);numeric->local=settings.parameter_settings;numeric->owner="project";
   QMap<QString,QToolButton *> headers;
   auto page=[&](const QString &title,const char *name) {
     auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
@@ -143,6 +145,8 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
   QObject::connect(capacity,&QDoubleSpinBox::valueChanged,&dialog,show_usage);
   auto *timer=new QTimer(&dialog);QObject::connect(timer,&QTimer::timeout,&dialog,show_usage);timer->start(500);
   note(cache_form,QStringLiteral("皮肤和人群共用此上限，0 MB 关闭历史缓存。实际上限不超过物理内存和显存各自的一半。当前场景和渲染工作区另计。"));
+  auto *lod_layout=new QVBoxLayout(section(render,"skinLod",QStringLiteral("微观皮肤 LOD（本机全局）")));
+  auto *lod=new SkinLodPanel(&dialog,application.skin_lod);lod_layout->addWidget(lod);
   auto *physics_page=page(QStringLiteral("物理"),"ProjectPhysicsPage");
   auto *physics_form=new QFormLayout(section(physics_page,"physics",QStringLiteral("快速物理")));
   auto *paused=new QCheckBox(QStringLiteral("暂停所有已启用的物理"));paused->setObjectName("PhysicsPaused");paused->setChecked(settings.physics.paused);physics_form->addRow(paused);
@@ -165,7 +169,7 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
   box->button(QDialogButtonBox::Save)->setText(QStringLiteral("保存"));box->button(QDialogButtonBox::Save)->setToolTip(QStringLiteral("应用并保存所有设置，下次启动时恢复。"));
   box->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));box->button(QDialogButtonBox::Cancel)->setToolTip(QStringLiteral("关闭窗口，丢弃尚未应用的修改；已应用的设置继续生效。"));layout->addWidget(box);
   QObject::connect(box,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-  auto *numeric=parameter_widgets::context(&dialog);numeric->local=settings.parameter_settings;numeric->owner="project";parameter_widgets::decorate(&dialog,"project/");
+  parameter_widgets::decorate(&dialog,"project/");
   show_usage();
   auto submit=[&](bool save) {
     try {
@@ -173,6 +177,7 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
       auto preferences=application;preferences.ui_percent=ui_percent->value();preferences.viewport={percent->value(),filter->currentIndex()==0?Reconstruction::bicubic:Reconstruction::bilinear,sharpen->value()/100.f};
       updated.history_limit=history_limit->value();
       preferences.view_cache_mb=capacity->value();
+      preferences.skin_lod=lod->value();
       updated.abdomen_compression=abdomen->isChecked();
       updated.physics={paused->isChecked(),ground->isChecked(),float(gravity->value()),float(height->value()/100),physics_quality->currentIndex()};bool refresh_ok=false;updated.physics.refresh_hz=refresh->text().trimmed().toDouble(&refresh_ok);if(!refresh_ok)throw std::runtime_error("物理帧刷新率必须是正数");runtime::validate_physics(updated.physics);
       preferences.render={limit->currentData().toInt(),transparent->value(),sss->isChecked(),bump->isChecked()};preferences.settings_tab=tabs->currentIndex();

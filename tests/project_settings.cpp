@@ -178,6 +178,64 @@ int main(int argc,char **argv) {
       auto *abdomen=d->findChild<QCheckBox *>("AbdomenCompression");require(abdomen->isVisible()&&!abdomen->isChecked(),"重开项目后腹部补偿未保持关闭");
       abdomen->click();buttons(d)->button(QDialogButtonBox::Save)->click();
     })&&dfv::editor::ProjectSettings::load(file).abdomen_compression,"重新启用腹部补偿后保存失败");
+    require(preferences.skin_lod==dfv::skin::default_lod,"旧设置未沿用四档微观皮肤默认值");
+    require(dialog_test([&](QDialog *d){
+      auto *tabs=d->findChild<QTabWidget *>("ProjectSettingsTabs");tabs->setCurrentIndex(1);
+      auto *page=qobject_cast<QScrollArea *>(tabs->currentWidget());
+      auto *levels=d->findChild<QTabWidget *>("SkinLodTabs");
+      auto *start=d->findChild<QDoubleSpinBox *>("SkinLod2BlendStart");
+      auto *range=d->findChild<QDoubleSpinBox *>("SkinLodMultiplier");
+      auto *last=d->findChild<QSpinBox *>("SkinLod2MidBudget");
+      require(levels&&levels->count()==4&&levels->currentIndex()==2&&!levels->findChild<QScrollArea *>()&&
+              range&&start&&last&&start->value()==76&&last->value()==105000,"微观皮肤全局页的档位、滚动区或默认值错误");
+      d->resize(760,460);QApplication::processEvents();page->ensureWidgetVisible(start);QApplication::processEvents();
+      auto *edit=start->findChild<QLineEdit *>();
+      auto wheel=[&]{QWheelEvent e(QPointF(3,3),edit->mapToGlobal(QPoint(3,3)),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(edit,&e);};
+      const int y=page->verticalScrollBar()->value();wheel();
+      require(start->value()==76&&page->verticalScrollBar()->value()<y,"未选中 LOD 行时未滚动外层页面");
+      page->ensureWidgetVisible(start);QApplication::processEvents();
+      const auto style=start->styleSheet();
+      QMouseEvent click(QEvent::MouseButtonPress,QPointF(3,3),edit->mapToGlobal(QPoint(3,3)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+      QApplication::sendEvent(edit,&click);wheel();
+      require(start->value()==77&&style==start->styleSheet(),"选中 LOD 数值框后未调参或改写了箭头样式");
+      if(argc>1)d->grab().save(QString::fromLocal8Bit(argv[1])+"/lod-selected.png");
+      levels->setCurrentIndex(0);levels->setCurrentIndex(2);wheel();
+      require(start->value()==77,"切换微观档位后没有清除滚轮选择");
+      auto *input=range->findChild<QLineEdit *>();input->setText("32.125");range->interpretText();
+      require(range->value()==32.125,"全局距离倍率手动输入被截断");
+      auto *row=d->findChild<QWidget *>("SkinLodMultiplierRow");
+      auto *rules=dynamic_cast<dfv::editor::parameter_widgets::SettingsButtons *>(row->findChild<QWidget *>("parameterSettings"));
+      require(rules,"全局倍率缺少范围或精度按钮");
+      rules->commit({true,1,10,.25});require(range->value()==10,"全局距离自定义范围未生效");
+      rules->commit({false,1,10,.25});input->setText("24.25");range->interpretText();
+      require(range->value()==24.25,"关闭限制后全局距离仍被截断");
+      auto *end=d->findChild<QDoubleSpinBox *>("SkinLod2FadeEnd");end->setValue(100);
+      buttons(d)->button(QDialogButtonBox::Apply)->click();
+      require(active_preferences.skin_lod==dfv::skin::default_lod&&d->findChild<QLabel *>("ProjectSettingsStatus")->text().contains("LOD 2"),
+              "乱序的距离覆盖了当前配置或没有提示具体档位");
+      end->setValue(680);last->setValue(215000);
+      d->findChild<QSpinBox *>("SkinLod0Grid")->setValue(444);
+      buttons(d)->button(QDialogButtonBox::Apply)->click();
+      require(active_preferences.skin_lod.multiplier==24.25&&active_preferences.skin_lod.levels[2].fade_end==680&&
+          dfv::editor::ApplicationSettings::load(preferences_file).skin_lod==dfv::skin::default_lod,"应用 LOD 未生效或提前写入了磁盘");
+      page->ensureWidgetVisible(last);QApplication::processEvents();
+      require(page->viewport()->rect().contains(last->mapTo(page->viewport(),last->rect().center())),"外层滚动条无法到达最后一个 LOD 参数");
+      buttons(d)->button(QDialogButtonBox::Save)->click();
+    }),"保存微观皮肤设置失败");
+    loaded=dfv::editor::ProjectSettings::load(file);preferences=dfv::editor::ApplicationSettings::load(preferences_file);
+    require(preferences.skin_lod==active_preferences.skin_lod&&preferences.skin_lod.levels[0].grid==444&&
+            preferences.skin_lod.levels[2].mid_budget==215000&&preferences.skin_lod.levels[1]==dfv::skin::default_lod.levels[1],
+            "微观设置重载丢失或不同档位串值");
+    require(!dialog_test([&](QDialog *d){
+      auto *global=d->findChild<QDoubleSpinBox *>("SkinLodMultiplier");
+      require(global->value()==24.25&&global->singleStep()==.25&&global->maximum()>32,"全局倍率精度和范围未随设置重载");
+      d->findChild<QPushButton *>("SkinLodResetLevel")->click();
+      require(d->findChild<QDoubleSpinBox *>("SkinLod2FadeEnd")->value()==448&&global->value()==24.25&&
+              d->findChild<QSpinBox *>("SkinLod0Grid")->value()==444,"恢复本档影响了其他档位");
+      d->findChild<QPushButton *>("SkinLodResetAll")->click();
+      require(global->value()==1&&d->findChild<QSpinBox *>("SkinLod0Grid")->value()==388,"恢复全部微观档位失败");
+      buttons(d)->button(QDialogButtonBox::Cancel)->click();
+    })&&preferences.skin_lod.multiplier==24.25,"取消错误地保存了重置后的微观设置");
     for(int limit:{512,1024,2048,4096,0}){preferences.render.texture_limit=limit;preferences.save(preferences_file);require(dfv::editor::ApplicationSettings::load(preferences_file).render.texture_limit==limit,"纹理精度重新启动后被重置");}
     for(float value:{0.f,0.35f,20.f}){preferences.viewport.sharpen=value;preferences.save(preferences_file);require(dfv::editor::ApplicationSettings::load(preferences_file).viewport.sharpen==value,"锐化边界值未持久保存");}
     preferences.viewport.sharpen=20.01f;rejected=false;try{preferences.save(preferences_file);}catch(...){rejected=true;}require(rejected&&dfv::editor::ApplicationSettings::load(preferences_file).viewport.sharpen==20,"非法锐化值覆盖了配置");

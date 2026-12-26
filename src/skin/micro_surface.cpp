@@ -86,24 +86,22 @@ size_t Detail::bytes()const{
 }
 namespace {
 // 以画面短边覆盖的基型毫米数分档，长焦和放大实例在相同构图下采用同一档。
-constexpr float blend_start=76,blend_end=156,fade_start=285,fade_end=448;
-struct Quality {float grid,samples,min_step;size_t budget;float mid_grid;size_t mid_budget;};
-constexpr Quality levels[]={{388,1,.0015f,235000,160,28000},{620,1.25f,.0011f,510000,228,54000},
-                            {960,1.72f,.00078f,1100000,340,105000},{1450,2.6f,.00055f,2150000,462,180000}};
 struct View {
   const ir::Transform &placement;
   const ir::Camera &camera;
-  Quality quality;
+  const LodLevel &quality;
+  float blend_start,blend_end,fade_start,fade_end,min_step;
   float scale,hx,hy,pitch,span_per_mm,mid_pitch;
   double range;
-  View(const ir::Transform &xf,const ir::Camera &c,const Profile &profile):placement(xf),camera(c),
-    quality(levels[int(std::round(std::clamp(profile.lod,0.,3.)))]),
-    range(detail_range(profile)){
+  View(const ir::Transform &xf,const ir::Camera &c,const Profile &profile,const LodSettings &lod):placement(xf),camera(c),
+    quality(lod.level(profile.lod)),blend_start(float(quality.blend_start)),blend_end(float(quality.blend_end)),
+    fade_start(float(quality.fade_start)),fade_end(float(quality.fade_end)),min_step(float(quality.min_step_um/1000.)),
+    range(detail_range(profile)*lod.multiplier){
     scale=float(std::cbrt(std::abs(ir::linear_determinant(xf))));
     const int small=std::min(c.width,c.height);
     const float pixel=std::tan(.5f*c.fov)/small;
     hx=pixel*c.width;hy=pixel*c.height;
-    pitch=2*std::max(pixel/quality.samples,std::max(hx,hy)/quality.grid);
+    pitch=2*std::max(pixel/float(quality.samples),std::max(hx,hy)/quality.grid);
     span_per_mm=2*std::min(hx,hy);
     mid_pitch=std::max({pitch,3*pixel,span_per_mm/quality.mid_grid});
   }
@@ -145,7 +143,7 @@ struct View {
   float step(Vec3 p)const{
     const float width=detail_span(p.z);
     const float depth=width==span(p.z)?p.z:width/span_per_mm;
-    return std::max(quality.min_step,depth*std::lerp(pitch,mid_pitch,smooth(blend_start,blend_end,width)));
+    return std::max(min_step,depth*std::lerp(pitch,mid_pitch,smooth(blend_start,blend_end,width)));
   }
   float back_scale(Vec3 p,Vec3 normal)const{
     const float mix=middle(p.z);
@@ -646,7 +644,7 @@ struct Builder {
     const auto &profile=settings.profile;
     if(!density||profile.pore_density<=0)return;
     const auto [i,j,k]=f.vertices;const auto &a=vertices[i],&b=vertices[j],&c=vertices[k];
-    if(view.span(std::min({a.view.z,b.view.z,c.view.z}))>=blend_end)return;
+    if(view.span(std::min({a.view.z,b.view.z,c.view.z}))>=view.blend_end)return;
     const auto mid=(a.view+b.view+c.view)*(1.f/3);
     const float margin=std::max(2.f,2.f*float(profile.hair_length));
     if(!view.sees(mid,margin+std::max({length(a.view-mid),length(b.view-mid),length(c.view-mid)})))return;
@@ -657,7 +655,7 @@ struct Builder {
       const auto seed=mix_bits(key+11*n+1);const float u=std::sqrt(random01(seed)),v=random01(seed+1);
       auto blend=[&](Vec3 x,Vec3 y,Vec3 z){return x+((y-x)*(1-v)+(z-x)*v)*u;};
       const auto eye=blend(a.view,b.view,c.view);
-      if(view.span(eye.z)>=blend_end||!view.sees(eye,margin))continue;
+      if(view.span(eye.z)>=view.blend_end||!view.sees(eye,margin))continue;
       const auto direction=s.positions[j]-s.positions[i],other=s.positions[k]-s.positions[i];
       const auto tangent=unit(direction)*(.22f+.6f*random01(seed+4))+unit(other)*(.22f+.6f*random01(seed+5));
       follicles.add({blend(a.rest,b.rest,c.rest),blend(s.positions[i],s.positions[j],s.positions[k]),
@@ -679,7 +677,8 @@ struct Builder {
     if(!digit&&!sole&&!v.weight[size_t(Zone::palm)])return 1;
     const auto &h=digit?pads.digits[v.chart-1]:sole?pads.soles[v.rest.x<0]:pads.palms[v.rest.x<0];
     // 远处提高倍率后，若全身网格触及预算，仍给掌跖屈褶优先分配采样。
-    const float mid=smooth(116,blend_end,spacing>1?view.span(v.view.z):view.detail_span(v.view.z));
+    const float width=spacing>1?view.span(v.view.z):view.detail_span(v.view.z);
+    const float mid=smooth(.5f,1.f,(width-view.blend_start)/(view.blend_end-view.blend_start));
     if(!mid||h.along==Vec3{})return 1;
     const float pad=smooth(.05f,.74f,dot(unit(v.normal),h.volar));
     if(!pad)return 1;
@@ -725,7 +724,7 @@ struct Builder {
     if(f.zone!=Zone::none&&depth<38){
       const auto &ids=f.vertices;
       const auto centre=(vertices[ids[0]].view+vertices[ids[1]].view+vertices[ids[2]].view)*(1.f/3);
-      if(!depth&&view.detail_span(centre.z)>blend_start){
+      if(!depth&&view.detail_span(centre.z)>view.blend_start){
         // 迎向镜头的手背和轮廓优先。背面的共边仍会在 stitch 中补齐。
         const auto n=vertices[ids[0]].deformed+vertices[ids[1]].deformed+vertices[ids[2]].deformed;
         factor=view.back_scale(centre,n);
@@ -827,16 +826,19 @@ struct Builder {
     };
     if(!fits(s.positions.size(),s.faces.size(),s.positions.size(),s.faces.size()))settings.retain_samples=false;
     if(settings.previous&&(settings.previous->base_vertices!=s.positions.size()||
-                           settings.previous->profile!=settings.profile))settings.previous.reset();
+                           settings.previous->profile!=settings.profile||
+                           !settings.previous->lod.same_level(settings.lod,settings.profile.lod)))settings.previous.reset();
     normals();if(stop.stop_requested()||!std::isfinite(nearest))return {};
     const auto &q=view.quality;
     const float middle=view.middle(nearest);
     // 按最靠近镜头的表面限制横移。预留的高精度边缘带还要容纳小幅旋转。
     out.reuse_mm=std::clamp(nearest*.006f,.005f,middle==1?1.5f:.25f);
     budget=size_t(std::lerp(double(q.budget),double(q.mid_budget),double(middle)));
-    const auto capacity=s.positions.size()+budget;
+    // 大预算只抬高细分上限，预留后按实际用量扩容。
+    const auto reserve=std::min(budget,size_t(default_lod.levels.back().budget));
+    const auto capacity=s.positions.size()+reserve;
     vertices.reserve(capacity);edges.reserve(capacity);out.positions.reserve(capacity);
-    out.faces.reserve(s.faces.size()+2*budget);
+    out.faces.reserve(s.faces.size()+2*reserve);
     centres=nails(s,vertices,pads);
     if(middle<1)for(const auto &f:s.faces){if(stop.stop_requested())return {};pores(f);}
     if(settings.local_origin){
@@ -864,6 +866,7 @@ struct Builder {
     if(settings.retain_samples&&fits(vertices.size(),out.faces.size(),vertices.size(),cuts.size())){
       table=std::make_shared<SampleTable>();
       table->profile=settings.profile;
+      table->lod=settings.lod;
       table->base_vertices=s.positions.size();
       table->base_faces=s.faces.size();
       table->edges=std::move(edges);
@@ -1031,14 +1034,14 @@ struct Builder {
   }
 };
 }
-bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera,const Profile &profile){
-  const View view(placement,camera,profile);
+bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera,const Profile &profile,const LodSettings &lod){
+  const View view(placement,camera,profile,lod);
   if(!(view.scale>1.e-8f))return false;
   for(auto p:positions)if(view.sees(view.project(p),40))return true;
   return false;
 }
 Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Camera &camera,Settings settings,std::stop_token stop){
-  if(stop.stop_requested()||surface.rest.size()!=surface.positions.size()||!near_surface(surface.positions,placement,camera,settings.profile))return {};
+  if(stop.stop_requested()||surface.rest.size()!=surface.positions.size()||!near_surface(surface.positions,placement,camera,settings.profile,settings.lod))return {};
   // 仅对求值副本设置数值安全界限，保留文件中和参数面板内的原值。
   for(const auto &field:fields){
     double &v=settings.profile.*field.value;
@@ -1047,7 +1050,7 @@ Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Ca
                     field.value==&Profile::foot_fold_seed||field.value==&Profile::foot_ridge_seed;
     v=seed?std::round(std::fmod(v,1.e8)):std::clamp(v,0.,5.);
   }
-  const View view(placement,camera,settings.profile);
+  const View view(placement,camera,settings.profile,settings.lod);
   return Builder{surface,view,settings,stop}.build();
 }
 
@@ -1167,14 +1170,14 @@ Detail compose(std::span<const Face> base,const ir::Transform &placement,const i
   if(!current.samples||history.empty()||stop.stop_requested())return {};
   const auto &t=*current.samples;
   if(t.base_faces!=base.size())return {};
-  const View view(placement,camera,t.profile);
+  const View view(placement,camera,t.profile,t.lod);
   Composition c{view,stop};
   c.base_normals=!current.base_normals.empty();
   std::vector<PatchCursor> layers{{current,t,{}}};
   size_t capacity=t.address.size(),faces=t.triangles.size();
   for(auto *d:history)if(d&&d->samples&&d->samples!=current.samples){
     const auto &old=*d->samples;
-    if(old.base_vertices!=t.base_vertices||old.profile!=t.profile||
+    if(old.base_vertices!=t.base_vertices||old.profile!=t.profile||!old.lod.same_level(t.lod,t.profile.lod)||
        old.base_faces!=base.size()||d->base_normals.empty()!=current.base_normals.empty())continue;
     layers.push_back({*d,old,d->origin-current.origin});
     capacity+=old.address.size()-old.base_vertices;

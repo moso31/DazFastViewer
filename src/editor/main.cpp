@@ -17,6 +17,7 @@
 #include "editor/ui_scale.h"
 #include "editor/window_placement.h"
 #include "editor/viewport_settings.h"
+#include "skin/lod_json.h"
 #include "editor/extension_panel.h"
 #include "editor/physics_panel.h"
 #include "editor/ragdoll_panel.h"
@@ -388,6 +389,7 @@ class Editor final:public EditorWindow {
   uint64_t stats_epoch_=0;
   bool micro_navigation_test_=false;
   bool micro_cache_test_=false;
+  double micro_original_range_=0;
   size_t micro_view_id_=0,micro_page_id_=0;
   uint64_t micro_session_=0,micro_preview_=0;
   int micro_target_=-1;
@@ -1012,6 +1014,7 @@ class Editor final:public EditorWindow {
       if(ui_scale_->percent()!=application_settings_.ui_percent) ui_scale_->set_percent(application_settings_.ui_percent);
       viewport_settings_->set(application_settings_.viewport);
       renderer_->render_quality(application_settings_.render);
+      renderer_->skin_lod(application_settings_.skin_lod);
       renderer_->cache_mb(application_settings_.view_cache_mb);
       materials_->render_quality(application_settings_.render);
       renderer_->physics_options(project_.physics);
@@ -2083,6 +2086,22 @@ class Editor final:public EditorWindow {
           if(!capture_view_){finish_test(false,"微观导航验证需要 --capture-view");return;}
           if(state.sessions!=micro_session_){finish_test(false,"微观设置触发会话重建");return;}
           const auto &p=snapshot_.values.at(size_t(micro_target_)).micro_skin;
+          // 不动相机和场景，验证全局设置能淘汰原取景的细分结果，随后恢复原档位。
+          if(micro_cache_test_&&test_stage_==1&&micro_original_range_==0){
+            micro_original_range_=state.adapter.micro_range_min;
+            if(!(micro_original_range_>0)){finish_test(false,"缺少微观皮肤实际距离倍率");return;}
+            auto trial=application_settings_.skin_lod;trial.multiplier*=.5;
+            renderer_->skin_lod(trial);test_stage_=11;return;
+          }
+          if(micro_cache_test_&&(test_stage_==11||test_stage_==12)){
+            const bool trial=test_stage_==11;
+            if(state.adapter.micro_range_min!=micro_original_range_*(trial?.5:1.))return;
+            if(state.adapter.micro_reused||state.adapter.micro_history_vertices){
+              finish_test(false,"全局 LOD 改变后保留了旧参数的网格");return;
+            }
+            if(trial){renderer_->skin_lod(application_settings_.skin_lod);test_stage_=12;return;}
+            test_stage_=1;
+          }
           if(test_stage_==1){
             if(!state.adapter.micro_triangles){finish_test(false,"初始镜头没有微观几何");return;}
             micro_preview_=state.last_preview_frame;
@@ -2614,9 +2633,11 @@ public:
     if(!self_test_&&!sampling.quality_override){
       static_cast<RenderQuality &>(sampling)=application_settings_.render;
       sampling.view_cache_mb=application_settings_.view_cache_mb;
+      sampling.skin_lod=application_settings_.skin_lod;
     }else{
       application_settings_.render=sampling;
       application_settings_.view_cache_mb=sampling.view_cache_mb;
+      application_settings_.skin_lod=sampling.skin_lod;
     }
     materials_->render_quality(application_settings_.render);
     // 状态栏也须在缩放与停靠恢复之前创建，否则首次消息改变栏高后会重新分配面板尺寸。
@@ -2941,6 +2962,7 @@ int main(int argc,char **argv) {
       sampling.subsurface=j.value("subsurface",sampling.subsurface);sampling.bump_and_normal=j.value("bump_and_normal",sampling.bump_and_normal);
       sampling.transparent_bounces=j.value("transparent_bounces",sampling.transparent_bounces);
       sampling.view_cache_mb=j.value("view_cache_mb",sampling.view_cache_mb);
+      sampling.skin_lod=j.value("skin_lod",skin::default_lod);
       if(!std::isfinite(sampling.view_cache_mb)||sampling.view_cache_mb<0)throw std::runtime_error("视图缓存容量无效");
       if(sampling.transparent_bounces<1||sampling.transparent_bounces>32) throw std::runtime_error("透明层数上限无效");
       sampling.update_interval_seconds=j.value("update_interval_seconds",sampling.update_interval_seconds);

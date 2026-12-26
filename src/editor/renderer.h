@@ -27,6 +27,7 @@ struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std
 // 采样参数和可重建的视口画质；诊断可覆盖，降噪始终关闭。
 struct SamplingSettings : RenderQuality {
   double view_cache_mb=runtime::default_view_cache_mb;
+  skin::LodSettings skin_lod;
   int samples=4096,min_bounces=0,transparent_min_bounces=0;
   float adaptive_threshold=.01f;
   bool blue_noise=true;
@@ -160,6 +161,7 @@ class Renderer {
   std::map<std::string,std::shared_ptr<const ir::Mesh>> liquid_frames_;
   void capture_frame(uint64_t generation,uint64_t revision,const CameraState &camera,CaptureLayer layer=CaptureLayer::scene_thumbnail);
   RenderQuality requested_render_quality_;
+  skin::LodSettings requested_skin_lod_;
   std::atomic<double> requested_cache_mb_{runtime::default_view_cache_mb};
   std::atomic_bool show_statistics_{false};
   std::shared_ptr<runtime::ViewCachePool> view_cache_=std::make_shared<runtime::ViewCachePool>();
@@ -197,6 +199,7 @@ public:
   void resize(int width,int height);
   void quality(ViewportQuality value) {std::lock_guard lock(mutex_);value.percent=std::clamp(value.percent,50,100);value.sharpen=value.sharpen>=0?std::min(value.sharpen,max_viewport_sharpen):0.f;quality_=value;}
   void render_quality(RenderQuality value) {std::lock_guard lock(mutex_);requested_render_quality_=value;}
+  void skin_lod(const skin::LodSettings &value){std::lock_guard lock(mutex_);requested_skin_lod_=value;}
   void cache_mb(double value){requested_cache_mb_=value;}
   void statistics(bool enabled){show_statistics_=enabled;}
   runtime::CacheSnapshot cache_snapshot(bool details=true){
