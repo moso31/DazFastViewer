@@ -132,7 +132,7 @@ Window::~Window() {
 }
 void Window::publish() {
   ++camera.epoch;camera.input_seconds=now();
-  if(!camera.navigating) camera.preview_until=camera.input_seconds+.15;
+  if(!camera.navigating||micro_skin.load()) camera.preview_until=camera.input_seconds+.15;
   if(telemetry_) {Frame frame;frame.epoch=camera.epoch;telemetry_->event("camera_input",frame);}
   mailbox.publish(camera);
 }

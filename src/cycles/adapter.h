@@ -7,13 +7,14 @@
 #include "skin/profile.h"
 #include "skin/lod.h"
 #include <cstddef>
+#include <future>
 #include <vector>
 #include <map>
 
 namespace ccl {class Scene;class Shader;class Mesh;class Hair;class Object;class Light;class BackgroundLight;}
 namespace dfv {
 struct AdapterStats {size_t meshes=0,instances=0,materials=0,textures=0,unique_triangles=0,triangles=0,camera_updates=0,material_updates=0,geometry_updates=0,instance_updates=0,curves=0,topology_updates=0,scene_updates=0,origin_updates=0;
-  size_t micro_triangles=0,micro_hairs=0,micro_ridge_bytes=0;
+  size_t micro_triangles=0,micro_hairs=0,micro_cuticles=0,micro_ridge_bytes=0;
   size_t micro_current_triangles=0,micro_progress_points=0;
   double micro_range_min=0,micro_range_max=0;
   bool micro_budget_limited=false;
@@ -65,6 +66,7 @@ class CyclesAdapter {
   runtime::ViewCache<SkinBatch> skin_cache_;
   struct SkinWork;
   std::shared_ptr<SkinWork> skin_work_;
+  std::future<void> skin_release_;
   struct SkinBase;
   std::shared_ptr<SkinBase> skin_base_;
   bool deferred_skin_=false,priority_skin_=false,skin_dirty_=false;
@@ -105,16 +107,23 @@ public:
   // 编辑器只在镜头停稳后启动后台求值。只有提交需要持有 Cycles 场景锁。
   void defer_skin(bool previews=false){deferred_skin_=true;priority_skin_=previews;}
   bool skin_preview_ready() const;
-  bool nearby_skin()const;
+  bool nearby_skin(const ir::Camera *pending=nullptr)const;
   void skin_cache_pool(const std::shared_ptr<runtime::ViewCachePool> &pool){skin_cache_.bind(pool,"皮肤",false);}
   bool cached_skin_ready()const;
   void skin_cache_limit(size_t value);
   void skin_lod(const skin::LodSettings &value);
   bool skin_options(skin::Profiles profiles,const ir::Scene &rest);
   bool skin_enabled()const{return !skin_profiles_.empty();}
+  // 导航只借用不可变细分模板和已求值的焊接曲面，不访问正在同步的 Cycles 节点。
+  const runtime::Subdivision &subdivision(size_t mesh)const{return subdivisions_.at(mesh);}
+  const runtime::GraftSurface *graft_surface(size_t instance,size_t &part)const{
+    const auto &binding=graft_bindings_.at(instance);
+    if(binding.group<0)return nullptr;
+    part=binding.part;return &grafts_.at(binding.group);
+  }
   void cancel_skin();
   bool skin_pending() const {return skin_dirty_||bool(skin_work_);}
-  bool prepare_skin();
+  bool prepare_skin(const ir::Camera *pending=nullptr);
   bool commit_skin();
   // 稳定 ID 匹配资源，保留未变化的节点、纹理与设备状态；调用者持有 Scene 锁。
   bool synchronize(const ir::Scene &scene);

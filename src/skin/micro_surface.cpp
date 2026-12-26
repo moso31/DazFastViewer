@@ -464,7 +464,7 @@ constexpr int rim_size=32;
 struct Rim {
   std::array<float,rim_size> arc{},lift{},overlap{};
 };
-std::vector<Rim> cuticles(int count,uint32_t seed,const Profile &p){
+std::vector<Rim> cuticles(int count,uint32_t seed,const Profile &p,int sides){
   const float jitter=std::min(2.f,float(p.scale_jitter));
   const float warp=std::min(2.f,float(p.scale_warp));
   std::vector<float> s(count+1);
@@ -481,8 +481,8 @@ std::vector<Rim> cuticles(int count,uint32_t seed,const Profile &p){
     const float gap=std::min(s[i]-s[i-1],s[i+1]-s[i]);
     const int plates=3+int(3*random01(key+2));
     auto &rim=rims[i];
-    for(int j=0;j<rim_size;++j){
-      const float a=2*std::numbers::pi_v<float>*j/rim_size;
+    for(int j=0;j<sides;++j){
+      const float a=2*std::numbers::pi_v<float>*j/sides;
       const float skew=std::sin(a+lean),wobble=std::sin(2*a-theta);
       const float phase=plates*a+theta+.87f*skew+.32f*wobble;
       const float scallop=2*std::abs(std::sin(.5f*phase))-1;
@@ -514,24 +514,33 @@ void strand(Detail &out,const Root &root,Vec3 base,const View &view,uint32_t slo
   const float arc=distances.back();
   auto point=[&](float t){return base+curve(t)*(root.length*.001f/arc);};
   // 只给穿过近景视锥的毛干添加鳞片。根部在画外时也按实际毛干距离判断。
+  const float period=(.005f+.0024f*random01(root.seed+10))*std::max(.18f,float(p.scale_spacing));
+  // 预览沿用相同的环数和各片的种子。先显示能分辨层距的粗毛，第二轮覆盖较细的毛。
+  const float pixels=float(std::min(view.camera.width,view.camera.height));
+  auto visible_scale=[&](Vec3 sample){
+    if(view.step(sample)>=.005f)return false;
+    if(!pass)return true;
+    const auto pixel=view.span(std::max(sample.z,.001f))/pixels;
+    return period>=pixel*(pass==1?1.f:.65f)&&root.diameter>=pixel*(pass==1?4.f:2.f);
+  };
   bool scales=false;
-  if(!pass&&p.scale_lip>0&&out.cuticle_steps<4000){
+  if(p.scale_lip>0&&out.cuticle_steps<4000){
     for(int i=0;i<=12;++i){
       const auto sample=view.project(point(i/12.f)+out.origin);
-      if(view.step(sample)<.005f&&view.sees(sample,root.length*.09f+root.diameter)){scales=true;break;}
+      if(visible_scale(sample)&&view.sees(sample,root.length*.09f+root.diameter)){scales=true;break;}
     }
   }
-  const float period=(.005f+.0024f*random01(root.seed+10))*std::max(.18f,float(p.scale_spacing));
   // 预览沿用毛根、弧长、卷曲和渐细轮廓，只降低截面与轴向分段。
   // 显微特写下保留足够的轴向采样，避免短弦明显偏离最终毛干。
   int sides=eye.z<10?12:6,segments=16;
   if(scales){
-    sides=rim_size;segments=std::clamp(int(std::ceil(root.length/period)),12,890);
+    sides=!pass?rim_size:pass==1?8:16;
+    segments=std::clamp(int(std::ceil(root.length/period)),12,890);
   }else if(pass&&eye.z>=2.f){
     sides=std::min(sides,4+2*pass);segments=2+4*pass;
   }
   const float lip=.09f*std::min(3.f,float(p.scale_lip));
-  const auto rims=scales?cuticles(segments,root.seed,p):std::vector<Rim>{};
+  const auto rims=scales?cuticles(segments,root.seed,p,sides):std::vector<Rim>{};
   auto parameter=[&](float s){
     if(s<=0||s>=1)return s;
     const float d=s*arc;
@@ -564,7 +573,7 @@ void strand(Detail &out,const Root &root,Vec3 base,const View &view,uint32_t slo
     if(scales&&i<segments){
       const auto &a=rims[i-1],&b=rims[i],&c=rims[i+1];
       const auto centre=view.project(point(parameter(b.arc[0]))+out.origin);
-      if(view.sees(centre,root.diameter+4*period)&&view.step(centre)<.005f){
+      if(view.sees(centre,root.diameter+4*period)&&visible_scale(centre)){
         // 每个角度按到下一片的实际距离搭接。翘起的外唇折回内侧，下一片从其下方长出。
         ring([&](int j){return Section{std::lerp(a.arc[j],b.arc[j],.55f),.32f*a.lift[j]};});
         ring([&](int j){return Section{std::lerp(b.arc[j],c.arc[j],b.overlap[j]),b.lift[j]};});
@@ -1093,14 +1102,18 @@ struct Builder {
     const float amount=float(profile.strength);
     if(settings.need_base_normals)out.base_normals.resize(vertices.size());
     const float pixels=float(std::min(view.camera.width,view.camera.height));
-    // 极近景的网格已足够密，远景会超过像素采样极限。两端和其它部位都无需属性缓冲。
+    // 临时网格外围的步长可能远大于最终网格。按当前采样间距补齐纹脊的凹凸，
+    // 拉远新露出的区域也能在首轮呈现；最终高度与缓存仍按原始步长求值。
+    auto ridge_step=[&](const Vertex &v,float step){
+      return pass?std::max(step,focus.sampling_step(view,v.view)*spacing):step;
+    };
     if(profile.ridge_mid>0&&profile.ridges>0&&amount>0&&
        std::any_of(vertices.begin(),vertices.end(),[&](const Vertex &v){
          const Zone zone=ridge_zone(v);
          if(zone==Zone::none||v.view.z<=0||view.fade(v.view)<=0)return false;
          const float period=ridge_period(zone,profile);
          return view.span(v.view.z)<pixels*period/1.65f&&
-                (view.middle(v.view.z)>0||view.step(v.view)*spacing*(1.25f+.36f*float(profile.ridge_warp))>.094f*period);
+                (view.middle(v.view.z)>0||ridge_step(v,view.step(v.view)*spacing)*(1.25f+.36f*float(profile.ridge_warp))>.094f*period);
        }))out.ridge.resize(vertices.size());
     // Cycles 的 Normal 插口使用世界空间。只转换存在的法线，避免普通网格将缺省零向量归一化。
     const auto inv=settings.need_base_normals?ir::inverse(view.placement).value:ir::Transform{}.value;
@@ -1112,7 +1125,8 @@ struct Builder {
       }
       if(fade<=0||v.view.z<-.2f||v.weight[0]==1)return;
       const float mix=view.middle(v.view.z);
-      const float d=view.step(v.view)*spacing*view.back_scale(v.view,v.deformed)*pad_step(v);
+      float d=view.step(v.view)*spacing*view.back_scale(v.view,v.deformed)*pad_step(v);
+      if(pass&&!out.ridge.empty()&&ridge_zone(v)!=Zone::none)d=ridge_step(v,d);
       const Sample sample{v.rest,unit(v.normal),d,v.compression,centres,profile};
       auto local_sample=[&](Zone zone,uint32_t id){
         auto local=sample;

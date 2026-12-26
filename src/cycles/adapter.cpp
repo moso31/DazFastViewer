@@ -445,7 +445,7 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
   const bool early=priority_skin_&&skin_lod_.priority;
   const bool skin_changed=skin_enabled()&&(skin_geometry||delta.camera||(!early&&!navigating&&camera_navigation_));
   if(skin_geometry&&(!skin_views_.empty()||skin_work_||skin_base_||skin_cache_.usage().entries))clear_skin();
-  else if(skin_changed)cancel_skin();
+  else if(skin_changed&&navigating&&!early)cancel_skin();
   if(delta.options) {environment(*delta.options);source_.options=*delta.options;}
   if(delta.camera||(camera_navigation_&&!navigating)) {
     const auto c=delta.camera?*delta.camera:source_.camera;auto &camera=*scene_.camera;

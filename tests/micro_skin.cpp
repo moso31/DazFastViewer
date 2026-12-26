@@ -453,7 +453,7 @@ void detail_distance(){
 }
 void preview_hairs(){
   const auto arm=plane(Zone::limb);
-  auto c=camera(.003f);c.width=c.height=384;
+  auto c=camera(.003f);c.width=c.height=768;
   Settings settings;settings.hair_slot=2;settings.lod.first_budget=12000;
   settings.retain_samples=true;settings.local_origin=true;
   const auto original=refine(arm,{},c,settings);
@@ -463,7 +463,8 @@ void preview_hairs(){
   };
   int phases=0;size_t previous=0;
   settings.preview=[&](Detail &&d,int pass){
-    require(pass==++phases&&d.hairs==original.hairs&&!d.cuticle_steps&&!d.samples,"近处预览没有保留全部细毛或提前生成了毛鳞片");
+    require(pass==++phases&&d.hairs==original.hairs&&d.cuticle_steps&&!d.samples,"近处预览缺少可见毛鳞片或毛干");
+    if(pass==2)require(d.cuticle_steps==original.cuticle_steps,"近景第二轮没有覆盖可见的完整鳞片层次");
     const size_t count=hair_faces(d);
     require(count>previous&&count<size_t(hair_faces(original))&&d.positions.size()==d.normals.size(),"预览毛干几何没有按轮次细化");
     previous=count;
@@ -472,6 +473,27 @@ void preview_hairs(){
   require(phases==2&&final.hairs==original.hairs&&final.cuticle_steps==original.cuticle_steps&&
           final.positions==original.positions&&final.normals==original.normals&&
           final.samples&&final.samples->strands.size()==original.hairs,"预览影响了最终细毛或重复写入缓存");
+  // 两个基面都跨过相机平面，仍须能找到斜视下位于画幅中的皮肤。
+  {
+    auto oblique=arm;
+    for(auto &p:oblique.positions){p.z=p.x*.9f;p.x*=.43589f;}
+    std::stop_source stop;
+    settings.preview=[&](Detail &&d,int pass){
+      require(pass==1&&d.hairs&&d.cuticle_steps,"贴近皮肤侧视时缺少细毛或鳞片");
+      stop.request_stop();
+    };
+    refine(oblique,{},c,settings,stop.get_token());
+    require(stop.stop_requested(),"三角形跨相机平面时跳过了全部预览");
+  }
+  {
+    std::stop_source stop;settings.profile.scale_lip=0;
+    settings.preview=[&](Detail &&d,int pass){
+      require(pass==1&&d.hairs==original.hairs&&!d.cuticle_steps,"关闭鳞片仍有搭接面或误删了毛干");
+      stop.request_stop();
+    };
+    refine(arm,{},c,settings,stop.get_token());
+    require(stop.stop_requested(),"关闭鳞片后没有生成预览");
+  }
   for(size_t i=0;i<original.hairs;++i)
     require(final.samples->strands[i].seed==original.samples->strands[i].seed,"预览改变了毛根随机种子");
   for(int mode=0;mode<2;++mode){
@@ -501,6 +523,10 @@ void focus_preview(){
         return std::abs(p.x)<.004f&&std::abs(p.y)<.004f;
       });
       require(core>d.positions.size()/2,"同一深度的首轮网格没有优先集中在画面中间");
+      const auto outer=std::count_if(d.positions.begin(),d.positions.end(),[](auto p){
+        return p.y<-.006f&&std::abs(p.x)<.007f;
+      });
+      require(outer>32&&!d.ridge.empty(),"预览边缘缺少基础细分或纹脊采样");
     }
     last=d.positions.size();
   };

@@ -152,22 +152,36 @@ struct CyclesAdapter::SkinBase {
   skin::PreparedSurface data;
 };
 struct CyclesAdapter::SkinWork {
+  ir::Camera requested;
   struct Target {ccl::Object *object;std::vector<ccl::Shader *> shaders;ir::Transform placement;};
   std::vector<Target> targets;
   double min_range=0,max_range=0;
   std::shared_ptr<const SkinBatch> cached;
   struct Built {
     std::shared_ptr<const SkinBatch> batch;
-    std::vector<skin::Detail> display;
+    // 合并历史视角时只有展示网格与当前采样不同。装配后只传递挂载所需信息，
+    // 让临时面和顶点数组在后台释放，避免在场景锁内销毁数百 MB 的数据。
+    struct Surface {
+      size_t vertices,faces,hairs;
+      bool ridge;
+      ir::Vec3 origin;
+      float reuse_mm;
+      explicit Surface(const skin::Detail &d)
+        :vertices(d.samples?d.samples->address.size():d.positions.size()),
+         faces(d.samples?d.samples->triangles.size():d.faces.size()),
+         hairs(d.hairs),ridge(!d.ridge.empty()),origin(d.origin),reuse_mm(d.reuse_mm){}
+    };
+    std::vector<Surface> surfaces;
     size_t extra_vertices=0,extra_bytes=0;
     int pass=0;
     double mesh_ms=0;
     std::vector<std::unique_ptr<ccl::Mesh>> meshes;
-    void assemble(std::stop_token stop){
+    void assemble(std::stop_token stop,std::span<const skin::Detail> display={}){
       const auto start=std::chrono::steady_clock::now();
       meshes.reserve(batch->details.size());
       for(size_t i=0;i<batch->details.size()&&!stop.stop_requested();++i){
         const auto &d=!display.empty()&&!display[i].faces.empty()?display[i]:batch->details[i];
+        surfaces.emplace_back(d);
         meshes.push_back(skin_mesh(d,stop));
       }
       mesh_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
@@ -201,7 +215,7 @@ void CyclesAdapter::skin_cache_limit(size_t value){
 bool CyclesAdapter::skin_preview_ready()const{
   return skin_work_&&skin_work_->preview&&!skin_work_->stop.stop_requested();
 }
-bool CyclesAdapter::nearby_skin()const{
+bool CyclesAdapter::nearby_skin(const ir::Camera *pending)const{
   if(!priority_skin_||!skin_lod_.priority||!skin_camera_||skin_views_.empty())return false;
   // 始终相对生成网格的原机位，不能逐次漂移。
   double limit_sq=std::numeric_limits<double>::max();
@@ -209,7 +223,7 @@ bool CyclesAdapter::nearby_skin()const{
     if(v.preview_mm<=0)return false;
     limit_sq=std::min(limit_sq,skin_limit_sq(v.placement,v.preview_mm));
   }
-  return std::isfinite(skin_view_distance(*skin_camera_,source_.camera,limit_sq,true));
+  return std::isfinite(skin_view_distance(*skin_camera_,pending?*pending:source_.camera,limit_sq,true));
 }
 bool CyclesAdapter::cached_skin_ready()const{
   return skin_work_&&skin_work_->cached&&!skin_work_->stop.stop_requested();
@@ -249,25 +263,51 @@ bool CyclesAdapter::clear_skin(bool invalidate){
   for(const auto &v:skin_views_){
     v.object->set_tfm(v.holder->get_tfm());
     v.object->set_geometry(v.base);v.object->tag_update(&scene_);
+    // 用预览替换上千万面的网格时，释放宿主数组会让视口停顿几十毫秒。
+    // 场景节点、着色器和设备资源仍在场景锁内销毁。最多异步回收一份独立的 CPU 数据。
+    if(!invalidate&&deferred_skin_&&v.detail->num_triangles()>=2000000&&
+       (!skin_release_.valid()||skin_release_.wait_for(std::chrono::seconds(0))==std::future_status::ready)){
+      struct Buffers {
+        ccl::array<int> triangles,shader;
+        ccl::array<bool> smooth;
+        ccl::list<ccl::Attribute> attributes;
+      };
+      auto old=std::make_unique<Buffers>();
+      old->triangles.steal_data(v.detail->get_triangles());
+      old->shader.steal_data(v.detail->get_shader());
+      old->smooth.steal_data(v.detail->get_smooth());
+      old->attributes.swap(v.detail->attributes.attributes);
+      try{
+        skin_release_=std::async(std::launch::async,[old=std::move(old)]()mutable{old.reset();});
+      }catch(const std::system_error &){
+        // 无法创建线程时，捕获的数组由当前线程正常析构。
+      }
+    }
     scene_.delete_node(v.holder);scene_.delete_node(v.detail);
   }
-  skin_views_.clear();stats_.micro_triangles=stats_.micro_hairs=stats_.micro_ridge_bytes=0;
+  skin_views_.clear();stats_.micro_triangles=stats_.micro_hairs=stats_.micro_cuticles=stats_.micro_ridge_bytes=0;
   return true;
 }
 void CyclesAdapter::update_skin(bool camera_only){
-  cancel_skin();
   if(!camera_only){skin_camera_.reset();invalidate_skin_cache();}
   if(deferred_skin_&&!stats_.micro_pass&&skin_camera_&&!skin_views_.empty()){
     double limit_sq=std::numeric_limits<double>::max();
     for(const auto &v:skin_views_)limit_sq=std::min(limit_sq,skin_limit_sq(v.placement,v.reuse_mm));
     if(std::isfinite(skin_view_distance(*skin_camera_,source_.camera,limit_sq,true))){
-      skin_dirty_=false;return;
+      cancel_skin();skin_dirty_=false;return;
     }
   }
+  if(camera_only&&skin_work_&&!skin_work_->stop.stop_requested()&&
+     runtime::same_view(skin_work_->requested,source_.camera))return;
+  cancel_skin();
   skin_dirty_=skin_enabled()||!skin_views_.empty();
   if(!deferred_skin_&&skin_dirty_&&prepare_skin())commit_skin();
 }
-bool CyclesAdapter::prepare_skin(){
+bool CyclesAdapter::prepare_skin(const ir::Camera *pending){
+  const auto &camera=pending?*pending:source_.camera;
+  // 仅相机在排队时可提前建网。场景尚未切换，不改动 source_ 或挂载的网格。
+  if(skin_work_&&!runtime::same_view(skin_work_->requested,camera))cancel_skin();
+  if(pending)skin_dirty_=true;
   // 不覆盖运行中的 future。即使用户马上又开始平移，也不会因析构 future 等待旧任务。
   if(skin_work_){
     auto &work=*skin_work_;
@@ -281,11 +321,11 @@ bool CyclesAdapter::prepare_skin(){
     skin_work_.reset();
   }
   if(!skin_dirty_)return false;
-  auto work=std::make_shared<SkinWork>();
+  auto work=std::make_shared<SkinWork>();work->requested=camera;
   // 仅保留纯 CPU 数据。每次取回时重新绑定当前场景的对象与材质，避免持有旧 GPU 资源。
   auto nearest=[&](bool within){
     return skin_cache_.nearest([&](const SkinBatch &b){
-      return skin_view_distance(b.camera,source_.camera,b.limit_sq,within);
+      return skin_view_distance(b.camera,camera,b.limit_sq,within);
     });
   };
   work->cached=nearest(true);
@@ -293,7 +333,7 @@ bool CyclesAdapter::prepare_skin(){
   // LRU 命中表示能直接恢复整幅。另取仍在内存中的相邻区域用于导航，
   // 这样抬头回看时不必等到镜头落在旧相机的容差内。
   auto history=deferred_skin_?skin_cache_.recent():std::vector<std::shared_ptr<const SkinBatch>>{};
-  const auto &centre=work->cached?work->cached->camera:source_.camera;
+  const auto &centre=work->cached?work->cached->camera:camera;
   std::erase_if(history,[&](const auto &old){
     if(old==work->cached)return true;
     // 三倍以内仍在两侧过渡带，过远的机位只在 CPU 留存，避免把整场景挂入显存。
@@ -354,7 +394,7 @@ bool CyclesAdapter::prepare_skin(){
   }
   if(!inputs.empty()){
     const bool priority=priority_skin_&&skin_lod_.priority&&!work->cached;
-    if(priority&&inputs.size()==1&&nearby_skin())inputs.front().settings.keep_first=true;
+    if(priority&&inputs.size()==1&&nearby_skin(pending))inputs.front().settings.keep_first=true;
     // 旧任务退出后才启动下一次求值。换姿势等操作只断开引用，不改写工作线程的数据。
     const bool prepare=priority&&skin_cache_.enabled();
     if(prepare&&!skin_base_)skin_base_=std::make_shared<SkinBase>();
@@ -450,17 +490,17 @@ bool CyclesAdapter::prepare_skin(){
           geometry_left-=extra*bytes_per_vertex+attribute;layers[i].push_back(&d);
         }
       }
-      result.display.resize(inputs.size());
+      std::vector<skin::Detail> display(inputs.size());
       for(size_t i=0;i<inputs.size();++i)if(!layers[i].empty()){
         if(stop.stop_requested())return SkinWork::Built{};
         const auto &current=result.batch->details[i];
-        auto &d=result.display[i];
+        auto &d=display[i];
         d=skin::compose(bases[i],inputs[i].xf,camera,current,layers[i],stop);
         if(d.positions.size()>current.samples->address.size())
           result.extra_vertices+=d.positions.size()-current.samples->address.size();
       }
       result.extra_bytes=result.extra_vertices*bytes_per_vertex+ridge_bytes;
-      result.assemble(stop);
+      result.assemble(stop,display);
       return result;
     };
     work->task=std::async(deferred_skin_?std::launch::async:std::launch::deferred,std::move(build));
@@ -470,7 +510,7 @@ bool CyclesAdapter::prepare_skin(){
 }
 bool CyclesAdapter::commit_skin(){
   using namespace ccl;
-  if(!skin_work_||skin_work_->stop.stop_requested())return false;
+  if(!skin_work_||skin_work_->stop.stop_requested()||!runtime::same_view(skin_work_->requested,source_.camera))return false;
   auto work=std::move(skin_work_);
   auto built=work->preview?std::move(*work->preview):work->task.valid()?work->task.get():SkinWork::Built{work->cached};
   work->preview.reset();
@@ -491,10 +531,9 @@ bool CyclesAdapter::commit_skin(){
   skin_camera_=batch->camera;
   const auto &results=batch->details;
   for(size_t i=0;i<results.size();++i){
-    const auto &result=!built.display.empty()&&!built.display[i].faces.empty()?built.display[i]:results[i];
-    const auto *table=result.samples.get();
-    const auto vertex_count=table?table->address.size():result.positions.size();
-    const auto face_count=table?table->triangles.size():result.faces.size();
+    const auto &current=results[i];
+    const auto result=built.surfaces.empty()?SkinWork::Built::Surface(current):built.surfaces[i];
+    const auto vertex_count=result.vertices,face_count=result.faces;
     if(!face_count)continue;
     // 同一个目标还要提交后续预览和最终网格，细毛材质只追加到本轮的副本。
     auto [object,shaders,placement]=work->targets[i];
@@ -506,12 +545,12 @@ bool CyclesAdapter::commit_skin(){
       }
       shaders.push_back(vellus_shader_);
     }
-    auto mesh=built.meshes.empty()?skin_mesh(result,{}):std::move(built.meshes[i]);
+    auto mesh=built.meshes.empty()?skin_mesh(current,{}):std::move(built.meshes[i]);
     auto *detail=mesh.get();
     // 与 Scene::create_node<Mesh>() 一致，将已装配的离线节点挂入场景。
     detail->set_owner(&scene_);scene_.geometry.push_back(std::move(mesh));
     scene_.geometry_manager->tag_update(&scene_,GeometryManager::MESH_ADDED);
-    if(!result.ridge.empty())stats_.micro_ridge_bytes+=vertex_count*sizeof(float2);
+    if(result.ridge)stats_.micro_ridge_bytes+=vertex_count*sizeof(float2);
     bind_geometry_shaders(scene_,*detail,shaders);
     detail->tag_update(&scene_,true);
     // Cycles 对场景内全部被修改的 Mesh 执行真实置换，即使没有可见实例。
@@ -520,7 +559,6 @@ bool CyclesAdapter::commit_skin(){
     auto *base=static_cast<Mesh *>(object->get_geometry());
     auto *holder=scene_.create_node<Object>();
     holder->set_geometry(base);holder->set_tfm(object->get_tfm());holder->set_visibility(0);holder->tag_update(&scene_);
-    const auto &current=results[i];
     skin_views_.push_back({object,holder,base,detail,placement,result.origin,result.reuse_mm,current.preview_mm});
     stats_.micro_setup_ms+=current.setup_ms;stats_.micro_split_ms+=current.split_ms;
     stats_.micro_sample_ms+=current.sample_ms;stats_.micro_finish_ms+=current.finish_ms;
@@ -528,17 +566,18 @@ bool CyclesAdapter::commit_skin(){
     const size_t current_faces=current.samples?current.samples->triangles.size():current.faces.size();
     stats_.micro_current_triangles+=current_faces-std::min(current_faces,size_t(base->num_triangles()));
     stats_.micro_budget_limited|=current.budget_limited;
-    if(&result!=&current&&current.samples){
+    if(current.samples){
       auto &view=skin_views_.back();
       const auto &now=*current.samples;
       view.history_vertices=vertex_count-std::min(vertex_count,now.address.size());
       view.history_faces=face_count-std::min(face_count,now.triangles.size());
       // 历史视图若首次引入纹脊属性，当前网格的顶点也都需要分配该属性。
-      if(!result.ridge.empty()&&current.ridge.empty())view.history_ridge_vertices=vertex_count;
+      if(result.ridge&&current.ridge.empty())view.history_ridge_vertices=vertex_count;
     }
     object->set_tfm(skin_transform(placement,render_origin_,result.origin));
     object->set_geometry(detail);object->tag_update(&scene_);
     stats_.micro_triangles+=face_count-base->num_triangles();stats_.micro_hairs+=result.hairs;
+    stats_.micro_cuticles+=current.cuticle_steps;
     changed=true;
   }
   if(built.pass){

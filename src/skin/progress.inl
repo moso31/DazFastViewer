@@ -53,7 +53,7 @@ struct ProgressMesh {
         std::vector<EdgeLink>().swap(links);
         return !stop.stop_requested();
       }
-      focus.scale*=1.38f;
+      focus.scale*=1.38f;focus.outer*=1.38f;
     }
     return false;
   }

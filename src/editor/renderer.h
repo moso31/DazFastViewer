@@ -32,6 +32,7 @@ struct SamplingSettings : RenderQuality {
   float adaptive_threshold=.01f;
   bool blue_noise=true;
   bool interaction_probe=false;
+  bool navigation_probe=false;
   bool rebuild_probe=false;
   double update_interval_seconds=.125;
   bool prune_hidden=true;

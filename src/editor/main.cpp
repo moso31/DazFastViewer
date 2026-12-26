@@ -390,6 +390,7 @@ class Editor final:public EditorWindow {
   bool micro_navigation_test_=false;
   bool micro_cache_test_=false;
   bool micro_priority_test_=false;
+  bool micro_motion_test_=false;
   float priority_shift_=.04f;
   std::optional<CameraState> priority_view_;
   int priority_last_=0;
@@ -2061,6 +2062,32 @@ class Editor final:public EditorWindow {
         stats_toggle->click();++stats_stage_;return;
       }
       if(QDateTime::currentMSecsSinceEpoch()-test_started_>900000) {finish_test(false,"场景显示验证超时");return;}
+      if(micro_motion_test_&&test_stage_<2){
+        if(!document_||state.generation!=document_->generation||state.presented_revision!=snapshot_.revision||
+           state.camera.epoch!=renderer_->input_camera().epoch)return;
+        auto v=renderer_->input_camera();
+        if(!test_stage_){
+          if(state.skin_pending||state.preview||state.presented_epoch!=state.requested_epoch||state.samples<4)return;
+          if(!state.adapter.micro_current_triangles){finish_test(false,"微观导航需要已细分的皮肤");return;}
+          micro_session_=state.sessions;
+          v.dolly(-3,true);test_stage_=1;
+          renderer_->camera_view({v.target.x,v.target.y,v.target.z,v.distance,v.yaw,v.pitch},v.roll);
+        }else if(test_stage_==1){
+          // 刻意在几何已提交、Cycles 尚未呈现时再次移动，随后短间隔连续输入。
+          if(!state.skin_pending){finish_test(false,"没有命中预览网格同步窗口");return;}
+          if(!state.adapter.micro_pass||state.presented_epoch>=state.requested_epoch)return;
+          test_stage_=-1;
+          auto move=[this,v](int i)mutable{
+            v.pan(float(i*11),float(i*14));
+            renderer_->camera_view({v.target.x,v.target.y,v.target.z,v.distance,v.yaw,v.pitch},v.roll);
+            if(i==3)test_stage_=2;
+          };
+          QTimer::singleShot(55,this,[move]()mutable{move(2);});
+          QTimer::singleShot(110,this,[move]()mutable{move(3);});
+          move(1);
+        }
+        return;
+      }
       if(micro_navigation_test_&&test_stage_==2){
         // 从相机接口连续输入，途中停顿一次。不要触碰桌面鼠标。
         const auto elapsed=QDateTime::currentMSecsSinceEpoch()-capture_started_;
@@ -2423,8 +2450,9 @@ public:
   void workflow_test() {workflow_test_=true;self_test_=true;GetCursorPos(&workflow_cursor_);}
   void head_selection_test() {workflow_test();head_selection_test_=true;}
   void capture_test(QStringList targets={},bool front=false,bool head=false,int samples=16,double seconds=0,
-                    bool micro_navigation=false,bool micro_cache=false,bool stats=false,bool priority=false,float shift=.04f) {
-    micro_priority_test_=priority;
+                    bool micro_navigation=false,bool micro_cache=false,bool stats=false,bool priority=false,float shift=.04f,bool motion=false) {
+    micro_priority_test_=priority||motion;micro_motion_test_=motion;
+    if(motion)for(auto *timer:findChildren<QTimer *>())if(timer->interval()==50)timer->setInterval(16);
     if(shift>0&&std::isfinite(shift))priority_shift_=shift;
     stats_test_=stats;
     capture_test_=true;self_test_=true;micro_navigation_test_=micro_navigation||micro_cache;micro_cache_test_=micro_cache;
@@ -2938,6 +2966,7 @@ int main(int argc,char **argv) {
   parser.addOption({"micro-navigation-test",QStringLiteral("验证微观近景移动、停稳与渲染设置切换")});
   parser.addOption({"micro-cache-test",QStringLiteral("验证微观近景抬头、低头、顶点页复用与开发者选项")});
   parser.addOption({"micro-priority-test",QStringLiteral("验证高预算微观网格的优先预览、移动取消及最终画面")});
+  parser.addOption({"micro-motion-test",QStringLiteral("拉远微观镜头，在网格同步期间连续平移并记录响应")});
   parser.addOption({"micro-priority-shift",QStringLiteral("优先预览验收时横移距离相对相机距离的比例"),"ratio","0.04"});
   parser.addOption({"render-profile",QStringLiteral("头部特写与材质消融实验计划 JSON"),"file"});
   parser.addOption({"render-profile-start-empty",QStringLiteral("性能诊断先渲染空场景，再按普通打开流程加载文件")});
@@ -2994,6 +3023,7 @@ int main(int argc,char **argv) {
   try {
     SamplingSettings sampling;
     sampling.rebuild_probe=parser.isSet("rebuild-test");
+    sampling.navigation_probe=parser.isSet("micro-motion-test");
     sampling.interaction_probe=parser.isSet("interaction-test")||parser.isSet("ragdoll-ui-test")||parser.isSet("hd-nipple-physics-test")||sampling.rebuild_probe||parser.isSet("subdivision-stress-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||parser.isSet("ground-test");
     if(parser.isSet("sampling-settings")) {sampling.quality_override=true;nlohmann::json j;std::ifstream(file_path(parser.value("sampling-settings")))>>j;
       sampling.samples=j.value("samples",sampling.samples);sampling.adaptive_threshold=j.value("adaptive_threshold",sampling.adaptive_threshold);sampling.blue_noise=j.value("blue_noise",sampling.blue_noise);
@@ -3068,11 +3098,11 @@ int main(int argc,char **argv) {
     if(parser.isSet("lazy-test")) editor.lazy_test();
     if(parser.isSet("workflow-test")) editor.workflow_test();
     if(parser.isSet("head-selection-test")) editor.head_selection_test();
-    if(parser.isSet("capture-test")||parser.isSet("viewport-stats-test")||parser.isSet("micro-navigation-test")||parser.isSet("micro-cache-test")||parser.isSet("micro-priority-test"))
+    if(parser.isSet("capture-test")||parser.isSet("viewport-stats-test")||parser.isSet("micro-navigation-test")||parser.isSet("micro-cache-test")||parser.isSet("micro-priority-test")||parser.isSet("micro-motion-test"))
       editor.capture_test(parser.values("capture-target"),parser.isSet("capture-front"),parser.isSet("capture-head"),
                           parser.value("capture-samples").toInt(),capture_seconds,
                           parser.isSet("micro-navigation-test"),parser.isSet("micro-cache-test"),parser.isSet("viewport-stats-test"),parser.isSet("micro-priority-test"),
-                          parser.value("micro-priority-shift").toFloat());
+                          parser.value("micro-priority-shift").toFloat(),parser.isSet("micro-motion-test"));
     if(parser.isSet("ground-test")) editor.ground_test();
     if(parser.isSet("render-profile")) editor.render_profile(file_path(parser.value("render-profile")));
     if(parser.isSet("selection-test")) editor.selection_test(parser.values("selection-test"));
