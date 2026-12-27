@@ -28,6 +28,7 @@
 #include "editor/geograft_panel.h"
 #include "editor/geograft_material_ui.h"
 #include "editor/geograft_visibility.h"
+#include "editor/surface_hierarchy.h"
 #include "editor/outfit_dialog.h"
 #include "editor/prop_split_dialog.h"
 #include "editor/dialog_layout.h"
@@ -164,7 +165,7 @@ class Editor final:public EditorWindow {
   GeograftPanel *geograft_panel_=nullptr;
   void bind_geograft() {
     if(!geograft_panel_)return;std::vector<GeograftItem> items;
-    if(!loading_&&document_&&selected_>=0&&selected_joint_<0&&selected_light_<0&&hierarchy_->selectedItems().size()==1)
+    if(!loading_&&document_&&selected_>=0&&selected_joint_==-1&&selected_light_<0&&hierarchy_->selectedItems().size()==1)
       for(auto t:geograft_targets(*document_,size_t(selected_)))items.push_back({t,text(document_->catalog.targets[t].label),snapshot_.values[t].graft_enabled});
     geograft_panel_->bind(items);
   }
@@ -494,7 +495,7 @@ class Editor final:public EditorWindow {
     if(loading_||!document_)return {};
     const ObjectHierarchy nodes(*document_);std::vector<std::string> ids;
     for(auto *item:hierarchy_->selectedItems()) {
-      const int key=item->data(0,Qt::UserRole).toInt();if(item->data(0,Qt::UserRole+2).toInt()>=0)continue;
+      const int key=item->data(0,Qt::UserRole).toInt();if(item->data(0,Qt::UserRole+2).toInt()>=0||runtime::local_surface(item->data(0,Qt::UserRole+1).toInt()))continue;
       if(key==-4){const auto id=item->data(0,Qt::UserRole+3).toString().toStdString();if(group_node(*document_,id))ids.push_back(id);}
       else if(key>=0&&size_t(key)<nodes.targets.size())ids.push_back(nodes.targets[key]);
       else if(key<=-5&&size_t(-5-key)<nodes.instances.size())ids.push_back(nodes.instances[-5-key]);
@@ -502,7 +503,7 @@ class Editor final:public EditorWindow {
     return ground_selection(*document_,std::move(ids));
   }
   int ground_target() const {
-    if(loading_||!document_||hierarchy_->selectedItems().empty())return -1;
+    if(loading_||!document_||hierarchy_->selectedItems().empty()||runtime::local_surface(selected_joint_))return -1;
     if(hierarchy_->selectedItems().size()>1||!selected_group_.empty())return ground_objects().instances.empty()?-1:-4;
     if(selected_light_>=0)return -1;
     if(selected_>=0&&size_t(selected_)<document_->catalog.targets.size())return selected_;
@@ -577,7 +578,7 @@ class Editor final:public EditorWindow {
     select(item?item->data(0,Qt::UserRole).toInt():-1,item?item->data(0,Qt::UserRole+1).toInt():-1,item?item->data(0,Qt::UserRole+2).toInt():-1);
   }
   void choose(int target,int joint=-1,bool toggle=false) {
-    if(document_&&target>=0&&joint<0)target=int(ObjectTargets(*document_).primary.at(size_t(target)));
+    if(document_&&target>=0&&joint==-1)target=int(ObjectTargets(*document_).primary.at(size_t(target)));
     for(QTreeWidgetItemIterator it(hierarchy_);*it;++it) if((*it)->data(0,Qt::UserRole).toInt()==target&&(*it)->data(0,Qt::UserRole+1).toInt()==joint&&(*it)->data(0,Qt::UserRole+2).toInt()<0) {
       {QSignalBlocker block(hierarchy_);for(auto *p=(*it)->parent();p;p=p->parent()) p->setExpanded(true);choose_item(hierarchy_,*it,toggle);hierarchy_->scrollToItem(*it);}sync_selection();return;
     }
@@ -596,6 +597,8 @@ class Editor final:public EditorWindow {
       }sync_geograft_visibility(hierarchy_,*document_,snapshot_);return;
     }
     std::vector<QTreeWidgetItem *> items;const ObjectTargets object_targets(*document_);
+    const auto &scene=document_->loaded.scene;
+    std::vector<SurfaceBranch> branches(scene.instances.size());
     for(const auto &node:document_->loaded.nodes) if(node.group) {
       auto *item=new QTreeWidgetItem(hierarchy_,{text(node.label.empty()?node.id:node.label)});identify(item,-4);objects[node.id]=item;
       item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(0,node_properties(*document_,snapshot_,node.id).visible?Qt::Checked:Qt::Unchecked);
@@ -607,10 +610,18 @@ class Editor final:public EditorWindow {
       const auto &target=document_->catalog.targets[i];auto *item=new QTreeWidgetItem(hierarchy_,{text(target.label)});identify(item,int(i));item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(0,snapshot_.values[i].visible?Qt::Checked:Qt::Unchecked);items.push_back(item);
       QVariantList members;for(auto member:object_targets.members[i])members.push_back(int(member));item->setData(0,Qt::UserRole+4,members);
       for(const auto &object:document_->loaded.objects) if(object.instance==target.instance) objects[object.id]=item;
+      auto &branch=branches.at(target.instance);branch.root=item;
       for(const auto &skin:document_->skeletons.skins) if(skin.instance==target.instance) {
         std::vector<QTreeWidgetItem *> bones;
-        for(size_t j=0;j<skin.joints.size();++j) {const auto &joint=skin.joints[j];auto *bone=joint.parent<0?item:new QTreeWidgetItem(bones[size_t(joint.parent)],{text(joint.label)});if(joint.parent>=0) identify(bone,int(i),int(j));bones.push_back(bone);if(!joint.scene_id.empty()) objects.emplace(joint.scene_id,bone);}
+        for(size_t j=0;j<skin.joints.size();++j) {
+          const auto &joint=skin.joints[j];
+          auto *bone=joint.parent<0?item:new QTreeWidgetItem(bones.at(size_t(joint.parent)),{text(joint.label)});
+          if(joint.parent>=0)identify(bone,int(i),int(j));
+          bones.push_back(bone);branch.remember(joint,bone);
+          if(!joint.scene_id.empty())objects.emplace(joint.scene_id,bone);
+        }
       }
+      branch.add_local_surfaces(*document_,i);
     }
     const runtime::InstanceGroups instance_groups(document_->loaded.scene);
     for(uint32_t i=0;i<document_->loaded.scene.instances.size();++i) {
@@ -637,8 +648,12 @@ class Editor final:public EditorWindow {
     for(size_t i=0;i<items.size();++i) {
       if(object_targets.primary[i]!=i)continue;
       const auto &target=document_->catalog.targets[i];auto ancestors=target.ancestors;if(ancestors.empty()) ancestors.push_back(target.parent);
+      QTreeWidgetItem *owner=nullptr;
       for(const auto &parent:ancestors) if(parent.starts_with('#')&&objects.contains(parent.substr(1))&&objects[parent.substr(1)]!=items[i]) {
-        hierarchy_->takeTopLevelItem(hierarchy_->indexOfTopLevelItem(items[i]));objects[parent.substr(1)]->addChild(items[i]);break;
+        owner=objects.at(parent.substr(1));break;
+      }
+      if(auto *parent=graft_tree_parent(*document_,i,owner,branches)){
+        hierarchy_->takeTopLevelItem(hierarchy_->indexOfTopLevelItem(items[i]));parent->addChild(items[i]);
       }
     }
     for(int option=0;option<2;++option) {const auto &node=option==0?snapshot_.options.environment:snapshot_.options.tonemapper;if(!node.id.empty()) {auto *item=new QTreeWidgetItem(hierarchy_,{text(node.label)});identify(item,option==0?-2:-3);}}
@@ -658,7 +673,7 @@ class Editor final:public EditorWindow {
     if(!geograft_visibility_editable(*document_,snapshot_,target)){sync_geograft_visibility(hierarchy_,*document_,snapshot_);return;}
     auto edit=history_edit(QStringLiteral("切换对象显隐"));
     const ObjectTargets objects(*document_);target=objects.primary.at(target);for(auto member:objects.members[target])snapshot_.values[member].visible=visible;
-    {QSignalBlocker block(hierarchy_);for(QTreeWidgetItemIterator it(hierarchy_);*it;++it) if((*it)->data(0,Qt::UserRole).toInt()==int(target)&&(*it)->data(0,Qt::UserRole+1).toInt()<0) (*it)->setCheckState(0,visible?Qt::Checked:Qt::Unchecked);}
+    {QSignalBlocker block(hierarchy_);for(QTreeWidgetItemIterator it(hierarchy_);*it;++it) if((*it)->data(0,Qt::UserRole).toInt()==int(target)&&(*it)->data(0,Qt::UserRole+1).toInt()==-1) (*it)->setCheckState(0,visible?Qt::Checked:Qt::Unchecked);}
     send();
     parameters_->refresh(0);
   }
@@ -801,7 +816,7 @@ class Editor final:public EditorWindow {
     if(!self_test_) browser_->record_use(QString::fromStdWString(file.wstring()),content_category(*daz::document_view(file)));
   }
   int selected_skin() const {
-    if(selected_<0||!document_) return -1;const auto instance=document_->catalog.targets[size_t(selected_)].instance;
+    if(selected_<0||!document_||runtime::local_surface(selected_joint_)) return -1;const auto instance=document_->catalog.targets[size_t(selected_)].instance;
     for(size_t i=0;i<document_->skeletons.skins.size();++i) if(document_->skeletons.skins[i].instance==instance) return int(i);
     return -1;
   }
@@ -992,7 +1007,7 @@ class Editor final:public EditorWindow {
   void copy_selected_outfit() {
     if(loading_)return;
     try {
-      if(!document_||selected_<0||selected_joint_>=0)throw std::runtime_error("请先在场景中选中一个角色模型，再使用复制穿搭");
+      if(!document_||selected_<0||selected_joint_!=-1)throw std::runtime_error("请先在场景中选中一个角色模型，再使用复制穿搭");
       const auto characters=outfit_characters(*document_);if(std::find(characters.begin(),characters.end(),size_t(selected_))==characters.end())throw std::runtime_error("请先选中 Genesis 8 / 8.1 角色模型");
       OutfitDialog dialog(*document_,snapshot_,size_t(selected_),this);if(dialog.exec()!=QDialog::Accepted)return;
       const auto source=dialog.source();const auto clothing=dialog.clothing(),hosts=dialog.hosts();const auto previous=document_;const auto state=snapshot_;const auto generation=++generation_;
@@ -1178,12 +1193,12 @@ class Editor final:public EditorWindow {
     bind_water();bind_cloud();bind_liquid();bind_crowd();
     const bool show_morphs=!selected_water()&&!selected_cloud()&&!selected_liquid()&&selected_crowd_id().empty();
     parameters_->setVisible(show_morphs);
-    for(auto *control:std::initializer_list<QWidget *>{refresh_parameters_,retry_parameters_,manual_morph_,apply_parameters_})if(control)control->setVisible(show_morphs);
+    for(auto *control:std::initializer_list<QWidget *>{refresh_parameters_,retry_parameters_,manual_morph_,apply_parameters_})if(control)control->setVisible(show_morphs&&!runtime::local_surface(joint));
     if(materials_){auto *item=active_selection(hierarchy_);const auto selection=tree_deletion_selection(hierarchy_);materials_->bind(document_,&snapshot_,index,index==-4&&item?item->data(0,Qt::UserRole+3).toString().toStdString():std::string{},selection.targets,selection.nodes);}
     bind_extension();bind_physics();bind_ragdoll();bind_geograft();bind_hd_nipples();
     if(garment_panel_) {
       std::vector<runtime::DeformationRegion> regions;
-      if(document_&&index>=0&&light<0&&joint<0) {
+      if(document_&&index>=0&&light<0&&joint==-1) {
         const auto &target=document_->catalog.targets.at(size_t(index));const auto &instance=document_->loaded.scene.instances.at(target.instance);const auto &mesh=document_->loaded.scene.meshes.at(instance.mesh);
         if(!target.conform_target.empty()&&mesh.graft_vertex_pairs.empty()&&instance.shell_source<0)regions=runtime::deformation_regions(mesh);
       }
@@ -1192,7 +1207,7 @@ class Editor final:public EditorWindow {
     pose_status_->setVisible(!selected_water()&&!selected_cloud()&&selected_crowd_id().empty());
     if(chrome) {const int target=ground_target();chrome->bind_ground(target!=-1);if(ground_panel_)ground_panel_->bind(target!=-1,ground_ratio(target),ground_offset(target),ground_body_only(target),target==-4,selected_water()&&target>=0);}
     if(delete_) delete_->setEnabled(!loading_&&document_&&!tree_deletion_selection(hierarchy_).empty());
-    if(renderer_) renderer_->select(document_?document_->generation:0,light<0?index:-1,joint,tree_selection(hierarchy_),index>=0&&light<0&&hierarchy_->selectedItems().size()==1,hierarchy_->selectedItems().size()==1?selected_group_:std::string{});
+    if(renderer_) renderer_->select(document_?document_->generation:0,light<0?index:-1,joint,tree_selection(hierarchy_),index>=0&&light<0&&!runtime::local_surface(joint)&&hierarchy_->selectedItems().size()==1,hierarchy_->selectedItems().size()==1?selected_group_:std::string{});
     if(renderer_) refresh_powerpose(renderer_->status());
     if(light>=0&&document_) {
       const auto &l=snapshot_.lights.at(size_t(light));light_base_=l.transform;light_base_.value[3]=light_base_.value[7]=light_base_.value[11]=0;selection_->setText(text(l.id));parameters_->bind(nullptr,nullptr);
@@ -1222,24 +1237,31 @@ class Editor final:public EditorWindow {
     const auto &target=document_->catalog.targets[size_t(index)];selection_->setText(text(target.label));
     if(selected_water()||selected_cloud()||selected_liquid()||!selected_crowd_id().empty()){parameters_->bind(nullptr,nullptr);return;}
     const auto &values=snapshot_.values[size_t(index)];
+    std::vector<ParameterControl> controls;
+    auto add_skin=[this,index,&controls](bool local){
+      append_skin_controls(controls,[this,index]{return snapshot_.values.at(size_t(index)).micro_skin;},
+        [this,index](const skin::Profile &p,const std::string &name){
+          auto &value=snapshot_.values.at(size_t(index)).micro_skin;if(value==p)return;
+          auto edit=history_edit(QStringLiteral("调整皮肤微观细节 · ")+text(name));value=p;send();
+        },local);
+    };
+    if(runtime::local_surface(joint)){
+      selection_->setText(text(target.label)+(joint==runtime::left_areola?QStringLiteral(" / 左乳头与乳晕"):QStringLiteral(" / 右乳头与乳晕")));
+      for(auto *spin:transform_)spin->setEnabled(false);
+      add_skin(true);parameters_->bind_favorites(&*values.favorites);parameters_->bind_controls(std::move(controls));return;
+    }
     const auto &t=values.transform;
     const float data[]={t.translation_cm.x,t.translation_cm.y,t.translation_cm.z,t.rotation_degrees.x,t.rotation_degrees.y,t.rotation_degrees.z,t.scale.x*100,t.scale.y*100,t.scale.z*100};
     for(int i=0;i<9;++i) {QSignalBlocker block(transform_[i]);transform_[i]->setValue(data[i]);transform_[i]->setEnabled(true);}
     std::string node;
     if(joint>=0) {const auto skin=selected_skin();if(skin>=0) {const auto &j=document_->skeletons.skins[size_t(skin)].joints.at(size_t(joint));node=j.id;selection_->setText(text(target.label+" / "+j.label));}}
     if(joint>=0) for(auto *spin:transform_) spin->setEnabled(false);
-    std::vector<ParameterControl> controls;
     const daz::AssetObject *asset=nullptr;for(const auto &o:document_->loaded.objects) if(o.instance==target.instance) {asset=&o;break;}
     const float saved[]={asset?asset->translation_cm.x:0,asset?asset->translation_cm.y:0,asset?asset->translation_cm.z:0,asset?asset->rotation_degrees.x:0,asset?asset->rotation_degrees.y:0,asset?asset->rotation_degrees.z:0,asset?asset->scale.x:1,asset?asset->scale.y:1,asset?asset->scale.z:1};
     if(joint<0) {
       append_node_controls(controls,index);
       const auto &scene=document_->loaded.scene;
-      if(skin::figure(scene.meshes.at(scene.instances.at(target.instance).mesh)))
-        append_skin_controls(controls,[this,index]{return snapshot_.values.at(size_t(index)).micro_skin;},
-          [this,index](const skin::Profile &p,const std::string &name){
-            auto &value=snapshot_.values.at(size_t(index)).micro_skin;if(value==p)return;
-            auto edit=history_edit(QStringLiteral("调整皮肤微观细节 · ")+text(name));value=p;send();
-          });
+      if(skin::figure(scene.meshes.at(scene.instances.at(target.instance).mesh)))add_skin(false);
       controls.push_back(local_shadow_control([this,index]{return double(snapshot_.values.at(size_t(index)).local_shadow);},[this,index](double v){auto edit=history_edit(QStringLiteral("修改局部阴影查询"));snapshot_.values.at(size_t(index)).local_shadow=v!=0;send();}));
       if(growth_character(*document_,size_t(index)))for(bool torso:{false,true})controls.push_back(garment_iterations_control(torso,
         [this,index,torso]{const auto &v=snapshot_.values.at(size_t(index));return double(torso?v.torso_correction_iterations:v.follow_smoothing_iterations);},
@@ -1271,6 +1293,7 @@ class Editor final:public EditorWindow {
     parameters_->bind_favorites(&*values.favorites,node);parameters_->set_extra(std::move(controls));parameters_->bind(&target,&values,node);
   }
   void reset_selected() {
+    if(runtime::local_surface(selected_joint_)){statusBar()->showMessage(QStringLiteral("局部选区没有独立变换。请在参数行重置数值，或选中角色后重置整个对象。"),5000);return;}
     auto edit=history_edit(QStringLiteral("重置选中对象"));
     pose_pins_.clear();renderer_->pose_pins({});
     if(!selected_group_.empty()){set_group_value(selected_group_,{});bind_group();return;}
@@ -1945,7 +1968,20 @@ class Editor final:public EditorWindow {
           const auto id=parent.substr(1);if(by_id.contains(id)&&by_id.at(id)!=by_id.at(node.id)) {expected=by_id.at(id);break;}
           auto p=std::find_if(document_->loaded.nodes.begin(),document_->loaded.nodes.end(),[&](const auto &n){return n.id==id;});if(p==document_->loaded.nodes.end()) break;parent=p->parent;
         }
-        if(by_id.at(node.id)->parent()!=expected) {finish_test(false,"场景树父节点不匹配："+node.id);return;}
+        const auto *item=by_id.at(node.id);
+        const int t=item->data(0,Qt::UserRole).toInt();
+        // 直接绑定角色的局部附件在树中多一段宿主骨骼路径，重开后也必须属于同一实例。
+        if(t>=0&&item->data(0,Qt::UserRole+1).toInt()==-1&&graft_location(*document_,t)!=GraftLocation::other){
+          const auto &scene=document_->loaded.scene;
+          const auto host=scene.instances.at(document_->catalog.targets[t].instance).graft_source;
+          std::vector<SurfaceBranch> branches(scene.instances.size());
+          auto &branch=branches.at(host);
+          for(const auto &o:document_->loaded.objects)if(o.instance==host&&by_id.contains(o.id))branch.root=by_id.at(o.id);
+          for(const auto &s:document_->skeletons.skins)if(s.instance==host)for(const auto &j:s.joints)
+            if(by_id.contains(j.scene_id))branch.remember(j,by_id.at(j.scene_id));
+          expected=graft_tree_parent(*document_,t,expected,branches);
+        }
+        if(item->parent()!=expected) {finish_test(false,"场景树父节点不匹配："+node.id);return;}
       }
       scene_reopen_checks_.push_back({{"stage","reopened"},{"objects",document_->loaded.scene.instances.size()},{"hierarchy_valid",true},{"source_options_restored",true}});
       for(QTreeWidgetItemIterator it(hierarchy_);*it;++it) if((*it)->data(0,Qt::UserRole).toInt()==-4) (*it)->setExpanded(true);
@@ -2598,7 +2634,7 @@ public:
       connect(spin,&QDoubleSpinBox::valueChanged,this,[this](double) {
         auto edit=history_edit(QStringLiteral("修改对象变换"));
         if(selected_light_>=0) {auto &light=snapshot_.lights[size_t(selected_light_)];runtime::TransformValues v;v.translation_cm={float(transform_[0]->value()),float(transform_[1]->value()),float(transform_[2]->value())};v.rotation_degrees={float(transform_[3]->value()),float(transform_[4]->value()),float(transform_[5]->value())};light.transform=runtime::make_transform(v)*light_base_;send();return;}
-        if(selected_<0||selected_joint_>=0) return;auto &t=snapshot_.values[size_t(selected_)].transform;
+        if(selected_<0||selected_joint_!=-1) return;auto &t=snapshot_.values[size_t(selected_)].transform;
         t.translation_cm={float(transform_[0]->value()),float(transform_[1]->value()),float(transform_[2]->value())};
         t.rotation_degrees={float(transform_[3]->value()),float(transform_[4]->value()),float(transform_[5]->value())};
         t.scale={float(transform_[6]->value()/100),float(transform_[7]->value()/100),float(transform_[8]->value()/100)};send();
@@ -2609,7 +2645,7 @@ public:
     light_power_->setProperty("historyInput",true);
     connect(light_power_,&QDoubleSpinBox::valueChanged,this,[this](double value) {if(selected_light_<0) return;auto edit=history_edit(QStringLiteral("修改灯光功率"));auto &p=snapshot_.lights[size_t(selected_light_)].power;const auto previous=std::max({p.x,p.y,p.z});const float ratio=previous>0?float(value)/previous:0;p=previous>0?ir::Vec3{p.x*ratio,p.y*ratio,p.z*ratio}:ir::Vec3{float(value),float(value),float(value)};send();});
     pose_status_=new QLabel(QStringLiteral("双击加载姿势、形态或材质；单选骨骼后 Ctrl+左键双击姿势，仅应用该部位及其后代。"));pose_status_->setWordWrap(true);properties->addWidget(pose_status_);
-    connect(hierarchy_,&QTreeWidget::itemChanged,this,[this](QTreeWidgetItem *item,int column) {const int target=item->data(0,Qt::UserRole).toInt();if(column!=0)return;if(target>=0&&item->data(0,Qt::UserRole+1).toInt()<0)set_visible(size_t(target),item->checkState(0)==Qt::Checked);else if(target==-4)set_node_property(item->data(0,Qt::UserRole+3).toString().toStdString(),false,item->checkState(0)==Qt::Checked);});
+    connect(hierarchy_,&QTreeWidget::itemChanged,this,[this](QTreeWidgetItem *item,int column) {const int target=item->data(0,Qt::UserRole).toInt();if(column!=0)return;if(target>=0&&item->data(0,Qt::UserRole+1).toInt()==-1)set_visible(size_t(target),item->checkState(0)==Qt::Checked);else if(target==-4)set_node_property(item->data(0,Qt::UserRole+3).toString().toStdString(),false,item->checkState(0)==Qt::Checked);});
     auto *reset=new QPushButton(QStringLiteral("重置选中对象"));properties->addWidget(reset);connect(reset,&QPushButton::clicked,this,[this] {reset_selected();});
     extension_panel_=new ExtensionPanel;properties->addWidget(extension_panel_);extension_panel_->changed=[this](runtime::ObjectExtension v,bool shape,double step){change_extension(v,shape,step);};extension_panel_->multiply_scale=[this](bool divide){multiply_extension(divide);};
     extension_panel_->prepare_curve_preview=[this]{return prepare_growth_preview();};extension_panel_->curve_edited=[this](auto v,const auto &settings){change_extension(v,false,0,settings);};

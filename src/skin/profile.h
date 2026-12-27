@@ -13,10 +13,15 @@ struct Profile {
   double foot_fold_seed=0,foot_ridge_seed=0;
   double coarse=1,coarse_warp=1,fine=1,fine_warp=1,grain=1,grain_warp=1;
   double chest_depth=1,chest_warp=1,chest_fine=1,chest_fine_warp=1,chest_grain=1,chest_grain_warp=1;
+  double breast_mode=1,breast_seed=0,nipple_height=1,nipple_radius=1,nipple_folds=1;
+  double duct_count=7,duct_size=1,duct_depth=1,duct_closure=1;
+  double areola_radius=1,gland_height=1,gland_width=1,areola_pigment=1,areola_roughness=1;
   double genital_depth=1,genital_warp=1,genital_fine=1,genital_fine_warp=1,genital_grain=1,genital_grain_warp=1;
   double pore_depth=1,pore_rim=1,pore_width=1,pore_density=1,pore_warp=1;
   double hair_density=1,hair_length=1,hair_diameter=1,hair_curl=1;
   double scale_lip=1,scale_spacing=1,scale_jitter=1,scale_warp=1;
+  double nipple_tip=0,nipple_shoulder=0,nipple_base=0,nipple_indent=0,nipple_oval=0;
+  double nipple_root_folds=1,nipple_mid_folds=1,nipple_fold_density=1;
   bool operator==(const Profile &)const=default;
 };
 using Profiles=std::map<uint32_t,Profile>;
@@ -60,6 +65,28 @@ inline constexpr Field fields[]={
   {"chest_fine_warp","胸部与乳晕","胸部细纹扭曲",&Profile::chest_fine_warp,3,.05,&Profile::fine_warp},
   {"chest_grain","胸部与乳晕","胸部极细纹深度",&Profile::chest_grain,3,.05,&Profile::grain},
   {"chest_grain_warp","胸部与乳晕","胸部极细纹扭曲",&Profile::chest_grain_warp,3,.05,&Profile::grain_warp},
+  {"breast_mode","乳头与乳晕结构","结构模式",&Profile::breast_mode,3,1},
+  {"breast_seed","乳头与乳晕结构","局部随机种子",&Profile::breast_seed,1000,1},
+  {"nipple_height","乳头与乳晕结构","乳头附加高度",&Profile::nipple_height},
+  {"nipple_radius","乳头与乳晕结构","乳头半径倍率",&Profile::nipple_radius},
+  {"nipple_tip","乳头与乳晕结构","顶部饱满度",&Profile::nipple_tip,1},
+  {"nipple_shoulder","乳头与乳晕结构","侧壁饱满度",&Profile::nipple_shoulder,1},
+  {"nipple_base","乳头与乳晕结构","根部隆起",&Profile::nipple_base,1},
+  {"nipple_indent","乳头与乳晕结构","中心凹陷",&Profile::nipple_indent,1},
+  {"nipple_oval","乳头与乳晕结构","横纵拉伸",&Profile::nipple_oval,1},
+  {"nipple_folds","乳头与乳晕结构","端面主褶深度",&Profile::nipple_folds},
+  {"nipple_root_folds","乳头与乳晕结构","侧壁与根部褶皱深度",&Profile::nipple_root_folds,3,.05,&Profile::nipple_folds},
+  {"nipple_mid_folds","乳头与乳晕结构","中型褶皱深度",&Profile::nipple_mid_folds},
+  {"nipple_fold_density","乳头与乳晕结构","中型褶皱密度",&Profile::nipple_fold_density,4},
+  {"duct_count","乳头与乳晕结构","每侧乳管口数量",&Profile::duct_count,15,1},
+  {"duct_size","乳头与乳晕结构","乳管口宽度",&Profile::duct_size},
+  {"duct_depth","乳头与乳晕结构","乳管口深度",&Profile::duct_depth},
+  {"duct_closure","乳头与乳晕结构","乳管口闭合程度",&Profile::duct_closure},
+  {"areola_radius","乳头与乳晕结构","乳晕半径倍率",&Profile::areola_radius},
+  {"gland_height","乳头与乳晕结构","蒙哥马利腺隆起高度",&Profile::gland_height},
+  {"gland_width","乳头与乳晕结构","蒙哥马利腺隆起宽度",&Profile::gland_width},
+  {"areola_pigment","乳头与乳晕结构","局部色素变化",&Profile::areola_pigment},
+  {"areola_roughness","乳头与乳晕结构","局部粗糙度变化",&Profile::areola_roughness},
   {"genital_depth","外生殖部位","外生殖部位沟槽深度",&Profile::genital_depth,3,.05,&Profile::coarse},
   {"genital_warp","外生殖部位","外生殖部位沟槽扭曲",&Profile::genital_warp,3,.05,&Profile::coarse_warp},
   {"genital_fine","外生殖部位","外生殖部位细纹深度",&Profile::genital_fine,3,.05,&Profile::fine},

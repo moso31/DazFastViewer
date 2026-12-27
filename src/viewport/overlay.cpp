@@ -5,12 +5,15 @@
 #include <set>
 
 namespace dfv {
+// 负的绘制索引已用于材质槽，局部面组从正整数的高端分配，和骨骼分开。
+static int overlay_part(int key){return runtime::local_surface(key)?std::numeric_limits<int>::max()+key:key;}
 static uint64_t overlay_key(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,size_t i){
   const auto &instance=scene.instances[i];const auto &mesh=scene.meshes[instance.mesh];runtime::GeometryKey key;key.points(mesh.positions);key.topology(mesh);
   for(const auto &face:mesh.triangles)key.add(uint64_t(face.material_slot));for(auto face:mesh.hidden_polygons)key.add(uint64_t(face));
   key.add(uint64_t(mesh.curves.size()));for(const auto &curve:mesh.curves){key.add(uint64_t(curve.material_slot));key.add(uint64_t(curve.vertices.size()));for(auto v:curve.vertices)key.add(uint64_t(v));}
   key.add(uint64_t(std::any_of(instance.materials.begin(),instance.materials.end(),[&](auto m){return m<scene.materials.size()&&scene.materials[m].cloud.has_value();})));
   if(i<regions.size())for(const auto *values:{&regions[i].detail,&regions[i].body,&regions[i].parents}){key.add(uint64_t(values->size()));for(auto v:*values)key.add(uint64_t(v));}
+  if(i<regions.size())for(auto v:regions[i].surfaces)key.add(uint64_t(v));
   return key.value;
 }
 // 交互预览使用固定的三角形采样。选取遮罩始终使用完整的面、骨骼分区和发丝索引。
@@ -224,6 +227,10 @@ void HoverOverlay::rebuild(const ir::Scene &scene,const std::vector<runtime::Joi
     if(!g->volume&&g->triangle_count++%stride==0)g->clay_faces.push_back(uint32_t(t));
     auto append=[&](int id){auto &part=g->parts[id];part.indices.insert(part.indices.end(),face.vertices.begin(),face.vertices.end());++part.triangles;};
     append(-int(face.material_slot)-2);
+    if(i<regions.size()){
+      const int local=regions[i].surface(int(t));
+      if(runtime::local_surface(local))append(overlay_part(local));
+    }
     if(i>=regions.size()||t>=regions[i].detail.size())continue;
     const auto &region=regions[i];int joint=region.detail[t];
     for(size_t depth=0;joint>=0&&depth<=region.parents.size();++depth){
@@ -298,8 +305,8 @@ void HoverOverlay::swap_delta(HoverOverlay &prepared,const ir::Scene &scene,cons
 }
 size_t HoverOverlay::triangle_count(int hovered,int joint) const {
   if(hovered<0||size_t(hovered)>=geometry_.size()||!geometry_[hovered])return 0;
-  const auto &g=*geometry_[hovered];if(joint<0)return g.triangle_count;
-  auto it=g.parts.find(joint);return it==g.parts.end()?0:it->second.triangles;
+  const auto &g=*geometry_[hovered];if(joint==-1)return g.triangle_count;
+  auto it=g.parts.find(overlay_part(joint));return it==g.parts.end()?0:it->second.triangles;
 }
 size_t HoverOverlay::surface_count(size_t instance,size_t slot) const {
   if(instance>=geometry_.size()||!visible_[instance]||!geometry_[instance])return 0;
@@ -309,7 +316,7 @@ size_t HoverOverlay::surface_count(size_t instance,size_t slot) const {
 void HoverOverlay::draw(const CameraState &camera,int width,int height,int hovered,int joint,const std::vector<uint32_t> *members,const std::vector<std::pair<size_t,size_t>> *surfaces) {
   if(surfaces){if(surfaces->empty())return;hovered=int(surfaces->front().first);joint=-1;members=nullptr;}
   if(hovered<0||size_t(hovered)>=geometry_.size()||(!surfaces&&!members&&!visible_[size_t(hovered)])) return;
-  if(joint>=0&&!triangle_count(hovered,joint))return;
+  if(joint!=-1&&!triangle_count(hovered,joint))return;
   glPushAttrib(GL_ALL_ATTRIB_BITS);glUseProgram(0);glDisable(GL_TEXTURE_2D);glDisable(GL_LIGHTING);glDisable(GL_CULL_FACE);
   glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
   projection(camera,width,height);
@@ -323,7 +330,7 @@ void HoverOverlay::draw(const CameraState &camera,int width,int height,int hover
   if(surfaces){for(const auto &[i,slot]:*surfaces)if(surface_count(i,slot))draw_instance(i,false,-int(slot)-2);}
   else for(size_t i=0;i<geometry_.size();++i)if(visible_[i]){
     const bool selected=members?std::find(members->begin(),members->end(),uint32_t(i))!=members->end():i==size_t(hovered);
-    if(selected)draw_instance(i,false,joint);
+    if(selected)draw_instance(i,false,overlay_part(joint));
   }
   glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glDepthMask(GL_FALSE);glDisable(GL_DEPTH_TEST);glStencilFunc(GL_EQUAL,1,0xff);glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
   glColor4f(1.f,.88f,.32f,.22f);

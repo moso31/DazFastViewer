@@ -1,5 +1,6 @@
 #include "editor/outfit_dialog.h"
 #include "editor/geograft_visibility.h"
+#include "editor/surface_hierarchy.h"
 #include "editor/scene_extension.h"
 #include <fstream>
 #include <QScrollBar>
@@ -20,9 +21,38 @@ static editor::Document fixture() {
   d.formulas.graphs.resize(d.catalog.targets.size());return d;
 }
 static void wheel(QWidget *widget,int delta){const QPointF p(widget->rect().center());QWheelEvent event(p,widget->mapToGlobal(p.toPoint()),{},QPoint(0,delta),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(widget,&event);QApplication::processEvents();}
+static void surface_hierarchy(){
+  auto d=fixture();auto &scene=d.loaded.scene;QTreeWidget tree;
+  std::vector<editor::SurfaceBranch> branches(scene.instances.size());
+  for(int i:{0,1}){
+    auto &b=branches[i];b.root=new QTreeWidgetItem(&tree);
+    auto bone=[&](QTreeWidgetItem *parent,const char *name){
+      auto *item=new QTreeWidgetItem(parent);runtime::Joint j;j.parent=0;j.name=name;
+      b.remember(j,item);return item;
+    };
+    auto *hip=bone(b.root,"hip"),*pelvis=bone(hip,"pelvis"),*chest=bone(hip,"chestLower");
+    auto *left=bone(chest,"lPectoral"),*right=bone(chest,"rPectoral");
+    check(b.breast(runtime::left_areola)==left&&b.breast(runtime::right_areola)==right&&b.breast()==chest,
+          "乳晕选区没有使用本角色的左右胸肌或共用胸部父节点");
+    const int t=2+i;scene.instances[t].graft_source=i;
+    auto &mesh=scene.meshes[t];mesh.graft_vertex_pairs={{0,0}};mesh.material_slots={"Genitalia"};
+    check(editor::graft_tree_parent(d,t,b.root,branches)==pelvis&&editor::graft_tree_parent(d,t,nullptr,branches)==pelvis,
+          "局部附件未归入当前角色的骨盆");
+    check(editor::graft_tree_parent(d,t,hip,branches)==hip,"已有的骨骼父节点被覆盖");
+    mesh.material_slots={"HD Nipples L","HD Nipples R"};
+    check(editor::graft_tree_parent(d,t,b.root,branches)==chest,"双侧附件被挂到单侧胸肌或角色根节点");
+    mesh.material_slots={"Torso"};
+    check(editor::graft_tree_parent(d,t,b.root,branches)==b.root,"普通附件被移入局部面组");
+  }
+  editor::SurfaceBranch missing;missing.root=new QTreeWidgetItem(&tree);
+  auto *group=missing.breast(runtime::left_areola);
+  check(group==missing.breast(runtime::right_areola)&&group->parent()==missing.root&&!(group->flags()&Qt::ItemIsSelectable),
+        "缺少骨骼时选区应共用不可选中的部位分组");
+}
 int main(int argc,char **argv) {
   QApplication app(argc,argv);
   try {
+    surface_hierarchy();
     if(app.arguments().size()>=4&&app.arguments()[1]=="--scene") {
       const auto file=std::filesystem::path(app.arguments()[2].toStdWString());
       auto loaded=editor::load_scene_extension(file,{"H:/G1","H:/G3","C:/Users/Public/Documents/My DAZ 3D Library"},1);
@@ -95,7 +125,11 @@ int main(int argc,char **argv) {
     check(!dialog.findChild<QCheckBox *>("OutfitHost/0")->isEnabled(),"来源角色可以复制给自己");dialog.reject();
     d.loaded.scene.meshes[2].graft_vertex_pairs={{0,0}};d.loaded.scene.instances[2].graft_source=0;auto snapshot=editor::initial_snapshot(d);
     QTreeWidget tree;tree.setItemDelegate(new editor::GeograftVisibilityDelegate(&tree));auto *item=new QTreeWidgetItem(&tree,{QStringLiteral("Geograft")});item->setData(0,Qt::UserRole,2);item->setData(0,Qt::UserRole+1,-1);editor::sync_geograft_visibility(&tree,d,snapshot);tree.show();QTest::qWait(20);
+    auto *local=new QTreeWidgetItem(&tree,{QStringLiteral("本体选区")});local->setData(0,Qt::UserRole,0);local->setData(0,Qt::UserRole+1,-2);
+    local->setData(0,editor::local_replacements_role,QVariantList{2});editor::sync_geograft_visibility(&tree,d,snapshot);
+    check(local->isHidden(),"附件替换后仍显示本体选区");
     check(item->flags().testFlag(Qt::ItemIsUserCheckable),"启用的 Geograft checkbox 无法操作");snapshot.values[2].graft_enabled=false;editor::sync_geograft_visibility(&tree,d,snapshot);
+    check(!local->isHidden()&&!local->data(0,Qt::CheckStateRole).isValid(),"停用附件后没有恢复本体选区或错误创建了显隐开关");
     check(!item->flags().testFlag(Qt::ItemIsUserCheckable)&&!item->data(0,editor::graft_visibility_role).toBool(),"停用后 checkbox 没有置灰禁用");
     QTest::mouseClick(tree.viewport(),Qt::LeftButton,{},tree.visualItemRect(item).topLeft()+QPoint(8,tree.visualItemRect(item).height()/2));QTest::keyClick(&tree,Qt::Key_Space);check(item->checkState(0)==Qt::Checked,"停用的 Geograft checkbox 仍被鼠标或键盘更改");
     snapshot.values[2].graft_enabled=true;editor::sync_geograft_visibility(&tree,d,snapshot);check(item->flags().testFlag(Qt::ItemIsUserCheckable),"重新启用后 checkbox 未恢复");

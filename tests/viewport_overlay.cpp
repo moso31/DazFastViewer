@@ -79,7 +79,16 @@ int main(){
     check(picture("occluder-through-highlight").pixelColor(200,120)==yellow,"有间距的遮挡物阻挡了黄色选区");
     runtime::JointRegions region;region.head=-1;region.detail={7,8};region.body={7,8};overlay.update(scene,{region});glClear(GL_COLOR_BUFFER_BIT);overlay.draw(camera,400,240,0,7);
     const auto part=picture("joint-through-highlight");check(part.pixelColor(230,140)==yellow&&part.pixelColor(170,100).red()==51,"穿透选区没有保持部位范围");
-    scene.meshes[0].triangles[1].material_slot=1;overlay.update(scene,{});const std::vector<std::pair<size_t,size_t>> surfaces{{0,0},{1,0}};glClear(GL_COLOR_BUFFER_BIT);overlay.draw(camera,400,240,-1,-1,nullptr,&surfaces);
+    region.surfaces={runtime::left_areola,runtime::right_areola};overlay.update(scene,{region});
+    for(const int key:{runtime::left_areola,runtime::right_areola}){
+      glClear(GL_COLOR_BUFFER_BIT);overlay.draw(camera,400,240,0,key);
+      const bool left=key==runtime::left_areola;const auto mask=picture(left?"local-left":"local-right");
+      check(mask.pixelColor(left?230:170,left?140:100)==yellow&&mask.pixelColor(left?170:230,left?100:140).red()==51&&
+            overlay.triangle_count(0,key)==1&&overlay.triangle_count(0)==2&&overlay.surface_count(0,0)==2,
+            "局部选区没有独立高亮或与材质槽冲突");
+    }
+    scene.meshes[0].triangles[1].material_slot=1;overlay.update(scene,{region});
+    const std::vector<std::pair<size_t,size_t>> surfaces{{0,0},{1,0}};glClear(GL_COLOR_BUFFER_BIT);overlay.draw(camera,400,240,-1,-1,nullptr,&surfaces);
     const auto material=picture("material-through-highlight");check(material.pixelColor(230,140)==yellow&&material.pixelColor(170,100).red()==51&&overlay.surface_count(0,0)==1,"子材质遮罩范围错误或重复混色");
     const auto builds=overlay.geometry_builds();auto &mesh=scene.meshes[0];const auto original=mesh.positions;
     for(auto &p:mesh.positions)p.x+=2;ir::Delta moved_mesh;moved_mesh.meshes.push_back({0,mesh.positions});overlay.apply(scene,{region},moved_mesh);

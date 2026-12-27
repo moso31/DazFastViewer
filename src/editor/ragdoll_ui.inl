@@ -55,7 +55,7 @@
   }
   void set_ragdoll_pin_edit(bool on){
     if(on){
-      if(!loading_&&document_&&selected_>=0&&selected_joint_<0&&snapshot_.values.at(selected_).ragdoll.enabled)
+      if(!loading_&&document_&&selected_>=0&&selected_joint_==-1&&snapshot_.values.at(selected_).ragdoll.enabled)
         ragdoll_pin_edit_=RagdollPinEdit{scene_identity_,document_->catalog.targets.at(selected_).id};
     }else if(ragdoll_pin_edit_){
       ragdoll_pin_edit_.reset();
@@ -89,7 +89,7 @@
   void bind_ragdoll(){
     if(!ragdoll_panel_)return;
     if(ragdoll_pin_edit_&&ragdoll_pin_edit_->scene!=scene_identity_)ragdoll_pin_edit_.reset();
-    const bool actor=!loading_&&document_&&selected_>=0&&selected_joint_<0&&selected_light_<0&&hierarchy_->selectedItems().size()==1&&growth_character(*document_,size_t(selected_));
+    const bool actor=!loading_&&document_&&selected_>=0&&selected_joint_==-1&&selected_light_<0&&hierarchy_->selectedItems().size()==1&&growth_character(*document_,size_t(selected_));
     const int s=actor?selected_skin():-1;
     if(s<0)ragdoll_panel_->bind(nullptr,{},false);
     else{
@@ -124,7 +124,7 @@
     return {};
   }
   void change_ragdoll(const runtime::RagdollSettings &settings){
-    if(loading_||!document_||selected_<0||selected_joint_>=0)return;
+    if(loading_||!document_||selected_<0||selected_joint_!=-1)return;
     auto &old=snapshot_.values.at(selected_).ragdoll;if(old==settings)return;
     runtime::validate_ragdoll(settings);auto edit=history_edit(QStringLiteral("修改布娃娃参数"));
     if(auto it=ragdolls_.find(selected_);it!=ragdolls_.end()){
@@ -137,7 +137,7 @@
     if(filter_change&&physics_only_->isChecked())QTimer::singleShot(0,this,[this]{refresh_physics_filter();});
   }
   void ragdoll_action(RagdollAction action){
-    if(loading_||!document_||selected_<0||selected_joint_>=0||!growth_character(*document_,selected_))return;
+    if(loading_||!document_||selected_<0||selected_joint_!=-1||!growth_character(*document_,selected_))return;
     const size_t target=selected_;auto it=ragdolls_.find(target);
     if(action==RagdollAction::reset||action==RagdollAction::adopt){
       if(it==ragdolls_.end())return;

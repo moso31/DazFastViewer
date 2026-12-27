@@ -15,7 +15,7 @@
 
 namespace dfv {
 // 独立材质试片，不读取用户资产。用同一会话检查换部位、缩放、导航停稳和远景恢复。
-inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem::path &output){
+inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem::path &output,bool complexion_only=false){
   using namespace ccl;
   auto check=[](bool ok,const char *why){if(!ok)throw std::runtime_error(why);};
   SessionParams params;params.device=device;params.background=params.headless=true;params.samples=24;
@@ -56,6 +56,54 @@ inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem:
       throw std::runtime_error(std::string("试片均匀或微观几何状态不符 ")+report.back().dump());
     return pixels;
   };
+  if(complexion_only){
+    // 只用蓝色平面验证材质链。填充定位用的控制点，其余顶点不参与三角面。
+    auto &tile=source.meshes[0];
+    tile.positions.resize(16556);
+    tile.source_polygon_count=16368;tile.polygon_groups={"lPectoral","rPectoral"};
+    source.materials[0].base_color={.24f,.51f,.72f};
+    source.materials[0].roughness=.42f;
+    source.camera.transform.value[11]=-.020f;
+    auto rest=source;
+    auto &points=rest.meshes[0].positions;
+    for(int i=0;i<4;++i)points[i].x+=.04f;
+    points[6569]={.03f,0,0};points[3913]={.038f,0,0};points[3911]={.022f,0,0};
+    points[3903]={.03f,.008f,0};points[3896]={.03f,-.008f,0};
+    profile.lod=1;profile.hair=false;profile.duct_count=profile.gland_height=profile.nipple_folds=profile.nipple_root_folds=profile.nipple_mid_folds=profile.nipple_height=0;
+    profile.areola_pigment=profile.areola_roughness=0;
+    {thread_scoped_lock lock(scene.mutex);adapter.skin_reference(rest,{{0,profile}});adapter.synchronize(source);}
+    const auto original=render("original");
+    auto variant=[&](const char *name,double color,double rough){
+      profile.areola_pigment=color;profile.areola_roughness=rough;
+      {thread_scoped_lock lock(scene.mutex);adapter.skin_options({{0,profile}},rest);}
+      const auto pixels=render(name);
+      double delta=0;
+      for(size_t i=0;i<pixels.size();++i)delta+=std::abs(pixels[i]-original[i]);
+      report.back()["mean_abs_change"]=delta/pixels.size();
+      return delta/pixels.size();
+    };
+    const double tint=variant("color",1,0),rough=variant("roughness",0,3),restored=variant("restored",0,0);
+    // 关闭轮廓、开口、腺体和着色后，在蓝色试片内部比较大面积的几何明暗变化。
+    // 按小块取平均并看中位数，单独几个很深的凹点无法通过这项检查。
+    profile.breast_mode=0;
+    {thread_scoped_lock lock(scene.mutex);adapter.skin_options({{0,profile}},rest);}
+    const auto plain=render("base_skin");
+    std::vector<double> blocks;
+    for(int y=64;y<320;y+=32)for(int x=64;x<320;x+=32){
+      double change=0;
+      for(int j=y;j<y+32;++j)for(int i=x;i<x+32;++i){
+        const auto k=4*(j*buffers.width+i);
+        change+=std::abs(original[k+1]-plain[k+1]);
+      }
+      blocks.push_back(change/1024);
+    }
+    std::sort(blocks.begin(),blocks.end());
+    report.back()["median_block_change"]=blocks[blocks.size()/2];
+    std::ofstream(output/"complexion.json")<<report.dump(2);
+    check(tint>.001&&rough>.00001&&restored<.00001,"局部色素、粗糙度或还原异常");
+    check(blocks[blocks.size()/2]>.009,"试片外围的起伏过少");
+    return 0;
+  }
   auto sample=[&](const char *name,const char *group,uint32_t slot,float distance,ir::Vec3 centre={}){
     source.camera.transform.value[11]=-distance;
     source.meshes[0].polygon_groups={group};for(auto &t:source.meshes[0].triangles)t.material_slot=slot;

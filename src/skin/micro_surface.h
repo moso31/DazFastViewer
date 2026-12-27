@@ -24,11 +24,18 @@ struct Face {
   bool smooth;
   uint8_t finger_segment=0; // 基面组的指节编号，1 靠掌根，3 靠指尖
 };
+// 由基型的控制点建立，坐标用毫米。局部着色和位移共用，换肤或换 UV 时不变。
+struct BreastFrame {
+  Vec3 origin{},across{},up{};
+  bool hd=false;
+  explicit operator bool()const{return across!=Vec3{};}
+};
 struct Surface {
   std::vector<Vec3> rest,positions;
   std::vector<Face> faces;
+  std::array<BreastFrame,2> breasts{};
   void append(const ir::Mesh &mesh,std::span<const ir::Triangle> triangles,
-              std::span<const uint32_t> vertices={},uint32_t offset=0);
+              std::span<const uint32_t> vertices={},uint32_t offset=0,std::span<const Vec3> reference={});
 };
 // 仅供同一个只读的角色快照连续换镜头。由串行的几何工作线程持有。
 struct Basis;
@@ -47,6 +54,8 @@ struct Detail {
   std::vector<Vec3> base_normals;
   // 仅在中景指腹可分辨时存在。未取模的相位（弧度）与对象空间凹凸振幅（米）。
   std::vector<ir::Vec2> ridge;
+  // 相对原皮肤的色素变化和粗糙度增量。没有命中局部时不分配。
+  std::vector<ir::Vec2> complexion;
   size_t hairs=0,cuticle_steps=0;
   float reuse_mm=.005f,preview_mm=0;
   std::shared_ptr<const SampleTable> samples;

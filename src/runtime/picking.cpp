@@ -1,5 +1,6 @@
 #include "runtime/picking.h"
 #include "runtime/morph.h"
+#include "skin/breast.h"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -208,9 +209,34 @@ JointRegions joint_regions(const ir::Mesh &mesh,const Skin &skin) {
     result.detail.push_back(detail);result.body.push_back(body);
   }return result;
 }
+void local_surfaces(JointRegions &regions,const ir::Mesh &rest){
+  regions.surfaces.clear();
+  std::array<skin::BreastFrame,2> frames{};
+  skin::locate_breasts(frames,rest,rest.positions);
+  if(!frames[0]||!frames[1]||frames[0].hd)return;
+  // 与皮肤生成器共用静止面定位。按原始面索引记录，姿势和缩放不会使选区游动。
+  regions.surfaces.assign(rest.triangles.size(),-1);
+  for(size_t i=0;i<rest.triangles.size();++i){
+    const auto &face=rest.triangles[i];
+    const auto [a,b,c]=face.vertices;
+    const auto &u=rest.positions[a],&v=rest.positions[b],&w=rest.positions[c];
+    const float x=(u.x+v.x+w.x)*(1000.f/3),y=(u.y+v.y+w.y)*(1000.f/3),z=(u.z+v.z+w.z)*(1000.f/3);
+    const auto &p=frames[x<0].origin;
+    if((x-p.x)*(x-p.x)+(y-p.y)*(y-p.y)+(z-p.z)*(z-p.z)>18.f*18.f)continue;
+    const auto zone=skin::region(rest,face.material_slot,face.polygon_group);
+    if(zone==skin::Zone::chest||zone==skin::Zone::areola)
+      regions.surfaces[i]=x<0?right_areola:left_areola;
+  }
+}
 ir::Bounds joint_region_bounds(const ir::Mesh &mesh,const ir::Transform &world,const JointRegions &regions,int joint,const Skin *skin) {
-  ir::Bounds result;if(joint<0) return result;
+  ir::Bounds result;
   auto add=[&](const ir::Triangle &face) {for(auto v:face.vertices) result.add(world.point(mesh.positions.at(v)));};
+  if(local_surface(joint)){
+    for(size_t i=0;i<regions.surfaces.size()&&i<mesh.triangles.size();++i)
+      if(regions.surfaces[i]==joint&&mesh.draws(mesh.triangles[i]))add(mesh.triangles[i]);
+    return result;
+  }
+  if(joint<0)return result;
   for(size_t t=0;t<mesh.triangles.size()&&t<regions.detail.size();++t)
     if(mesh.draws(mesh.triangles[t])&&regions.within(regions.detail[t],joint)) add(mesh.triangles[t]);
   // 某些控制骨骼有蒙皮影响，但没有成为任何面的最大权重；树选取仍按受影响的面聚焦。
@@ -246,6 +272,7 @@ ir::Bounds InstanceGroups::bounds(const ir::Scene &scene,uint32_t instance) cons
 HoverRegion hover_region(const PickHit &hit,int selected_instance,int selected_joint,const std::vector<JointRegions> &regions) {
   if(hit.instance<0||size_t(hit.instance)>=regions.size()) return {};
   const auto &parts=regions[size_t(hit.instance)];
+  if(const auto key=parts.surface(hit.triangle);local_surface(key))return {hit.instance,key};
   if(hit.instance!=selected_instance||parts.detail.empty()) return {hit.instance,-1};
   if(hit.triangle<0||size_t(hit.triangle)>=parts.detail.size()) return {};
   const auto t=size_t(hit.triangle);const int joint=parts.within(selected_joint,parts.body[t])?parts.detail[t]:parts.body[t];

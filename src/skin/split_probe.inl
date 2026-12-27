@@ -10,8 +10,8 @@ struct SplitEdge {
     test(a-b,0);test(b-c,1);test(c-a,2);
     size=std::sqrt(size);
   }
-  bool visible(const View &view)const{
-    return view.sees(centre,.75f*size+.04f+.032f*std::max(0.f,centre.z));
+  bool visible(const View &view,float margin)const{
+    return view.sees(centre,.75f*size+.04f+.032f*std::max(0.f,centre.z),margin);
   }
 };
 
@@ -55,6 +55,7 @@ struct SplitProbe {
   const std::vector<Vertex> &vertices;
   Vec3 origin;
   std::stop_token stop;
+  const LocalRelief &relief;
   std::vector<size_t> roots;
 
   void collect(){
@@ -64,7 +65,7 @@ struct SplitProbe {
       if(face.zone==Zone::none)continue;
       const auto [a,b,c]=face.vertices;
       const SplitEdge edge(vertices[a].view,vertices[b].view,vertices[c].view);
-      if(edge.visible(view)&&edge.size>view.step(edge.centre))roots.push_back(i);
+      if(edge.visible(view,relief.face(face.zone,vertices[a],vertices[b],vertices[c]))&&edge.size>view.step(edge.centre))roots.push_back(i);
     }
     // 重叠的面可能引用完全相同的三个顶点。该情况下只计其中一个。
     const auto key=[&](size_t i){
@@ -87,21 +88,21 @@ struct SplitProbe {
       const auto sum=previous+count;count=0;
       return sum<=threshold&&!stop.stop_requested();
     }
-    bool visit(std::array<const Point *,3> p,int depth,float factor){
+    bool visit(std::array<const Point *,3> p,int depth,float factor,float margin){
       if(depth>=38)return true;
       const SplitEdge edge(p[0]->eye,p[1]->eye,p[2]->eye);
       if(!depth&&view.detail_span(edge.centre.z)>view.blend_start)
         factor=view.back_scale(edge.centre,p[0]->normal+p[1]->normal+p[2]->normal);
-      if(edge.size<=view.step(edge.centre)*spacing*factor||!edge.visible(view))return true;
+      if(edge.size<=view.step(edge.centre)*spacing*factor||!edge.visible(view,margin))return true;
       const auto side=edge.side,end=(side+1)%3;
       const auto &a=*p[side],&b=*p[end];
       Point m{{},(a.eye+b.eye)*.5f,(a.normal+b.normal)*.5f,(a.none+b.none)*.5f,a.boundary&b.boundary};
       if(!m.boundary&&++count>=2048&&!flush())return false;
       m.pos=curved_midpoint(view,a.pos,b.pos,a.normal,b.normal,m.normal,m.none,m.eye);
       p[end]=&m;
-      if(!visit(p,depth+1,factor))return false;
+      if(!visit(p,depth+1,factor,margin))return false;
       p[end]=&b;p[side]=&m;
-      return visit(p,depth+1,factor);
+      return visit(p,depth+1,factor,margin);
     }
   };
 
@@ -121,7 +122,7 @@ struct SplitProbe {
         for(size_t j=begin;j<std::min(roots.size(),begin+8);++j){
           const auto [a,b,c]=surface.faces[roots[j]].vertices;
           const auto p=point(a,6),q=point(b,5),r=point(c,3);
-          if(!counter.visit({&p,&q,&r},0,1))return;
+          if(!counter.visit({&p,&q,&r},0,1,relief.face(surface.faces[roots[j]].zone,vertices[a],vertices[b],vertices[c])))return;
         }
       }
     };

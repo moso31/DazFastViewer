@@ -32,13 +32,19 @@ public:
   PickHit screen(const CameraState &camera,int x,int y,int width,int height,ir::Vec3 *point=nullptr) const;
 };
 int hit_joint(const ir::Mesh &mesh,int triangle,const Skin &skin);
+// 选择键保留 -1 给整个对象。局部面组没有独立实例，也不占用骨骼编号。
+inline constexpr int left_areola=-2,right_areola=-3;
+inline bool local_surface(int key){return key==left_areola||key==right_areola;}
 struct JointRegions {
   std::vector<int> detail,body,parents;
   int head=-1;
+  std::vector<int8_t> surfaces;
+  int surface(int triangle)const{return size_t(triangle)<surfaces.size()?int(surfaces[triangle]):-1;}
   bool within(int joint,int ancestor) const;
   bool within_head(int joint) const;
 };
 JointRegions joint_regions(const ir::Mesh &mesh,const Skin &skin);
+void local_surfaces(JointRegions &regions,const ir::Mesh &rest);
 ir::Bounds joint_region_bounds(const ir::Mesh &mesh,const ir::Transform &world,const JointRegions &regions,int joint,const Skin *skin=nullptr);
 std::vector<uint8_t> viewport_pick_mask(const ir::Scene &scene,const std::vector<Target> &targets);
 // 场景树中实例使用独立选择键，不进入需要独立网格的 Morph 目录。

@@ -57,7 +57,7 @@
   void bind_hd_nipples(){
     if(!hd_panel_)return;
     sync_hd_document();std::vector<std::pair<int,QString>> choices;
-    if(!loading_&&document_&&selected_>=0&&selected_joint_<0&&selected_light_<0&&hierarchy_->selectedItems().size()==1){
+    if(!loading_&&document_&&selected_>=0&&selected_joint_==-1&&selected_light_<0&&hierarchy_->selectedItems().size()==1){
       auto add=[&](int t){if(hd_graft(t))choices.emplace_back(t,text(document_->catalog.targets[t].label));};
       add(selected_);if(choices.empty())for(auto t:geograft_targets(*document_,selected_))add(int(t));
     }

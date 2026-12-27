@@ -1,5 +1,6 @@
 #include "editor/parameters.h"
 #include "editor/selection.h"
+#include "runtime/picking.h"
 #include <QApplication>
 #include <QDoubleSpinBox>
 #include <QSlider>
@@ -104,6 +105,53 @@ static void skin_controls(QApplication &app){
   require(panel.edit_control("micro_skin/chest_depth",4.25)&&panel.edit_control("micro_skin/genital_warp",1.65)&&
           first.chest_depth==4.25&&first.genital_warp==1.65&&first.coarse==1&&first.chest_warp==1&&first.genital_depth==1,
           "胸部和外生殖部位的深度、扭曲未独立保存");
+  require(panel.edit_control("micro_skin/breast_mode",0)&&!panel.edit_control("micro_skin/duct_depth",2)&&
+          panel.edit_control("micro_skin/breast_mode",2)&&!panel.edit_control("micro_skin/gland_height",2)&&
+          !panel.edit_control("micro_skin/nipple_tip",1)&&!panel.edit_control("micro_skin/nipple_root_folds",2)&&
+          panel.edit_control("micro_skin/nipple_mid_folds",1.25)&&panel.edit_control("micro_skin/nipple_fold_density",1.5)&&
+          panel.edit_control("micro_skin/duct_depth",1),"端面与乳晕的模式联动错误");
+  {
+    auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
+    auto *row=rows->itemWidget(rows->currentItem(),0);
+    auto *spin=row->findChild<QDoubleSpinBox *>("valueSpin");
+    auto *limit=row->findChild<QToolButton *>("rangeButton");
+    require(spin&&limit&&!limit->isChecked(),"乳管口参数应沿用共享控件并默认不限幅");
+    const auto style=spin->styleSheet();
+    auto wheel=[&]{
+      auto pos=spin->rect().center();
+      QWheelEvent e(pos,spin->mapToGlobal(pos),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+      QApplication::sendEvent(spin,&e);
+    };
+    wheel();require(first.duct_depth==1,"未点击时滚轮误调了乳管口深度");
+    QTest::mouseClick(spin,Qt::LeftButton);wheel();
+    require(first.duct_depth>1&&spin->styleSheet()==style,"乳管口选中后的滚轮或样式异常");
+    QTest::mouseClick(limit,Qt::LeftButton);spin->setValue(8);
+    require(first.duct_depth==1,"乳管口自定义范围未启用");
+    QTest::mouseClick(limit,Qt::LeftButton);
+    spin->setFocus();spin->selectAll();QTest::keyClicks(spin,"12.75");QTest::keyClick(spin,Qt::Key_Return);
+    require(first.duct_depth==12.75&&spin->value()==12.75,"关闭范围后仍截断乳管口深度");
+  }
+  require(panel.edit_control("micro_skin/breast_mode",1)&&panel.edit_control("micro_skin/gland_height",6.5)&&
+          first.gland_height==6.5&&first.duct_depth==12.75&&first.pore_depth==1,"乳管口、隆起和汗孔参数串值");
+  require(panel.edit_control("micro_skin/nipple_root_folds",6.25)&&panel.edit_control("micro_skin/nipple_tip",-.65)&&
+          first.nipple_root_folds==6.25&&first.nipple_folds==1&&first.nipple_mid_folds==1.25&&first.nipple_fold_density==1.5,
+          "主褶与中型褶皱没有独立调节");
+  {
+    auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
+    auto *row=rows->itemWidget(rows->currentItem(),0);
+    auto *spin=row->findChild<QDoubleSpinBox *>("valueSpin");
+    auto *limit=row->findChild<QToolButton *>("rangeButton");
+    require(spin&&limit&&!limit->isChecked()&&first.nipple_tip<0,"形状参数无法设置负值");
+    auto wheel=[&]{
+      const auto pos=spin->rect().center();
+      QWheelEvent e(pos,spin->mapToGlobal(pos),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+      QApplication::sendEvent(spin,&e);
+    };
+    const auto initial=first.nipple_tip;wheel();require(first.nipple_tip==initial,"未选中时滚轮修改了顶部饱满度");
+    QTest::mouseClick(spin,Qt::LeftButton);wheel();require(first.nipple_tip>initial,"选中后滚轮未修改顶部饱满度");
+    spin->setFocus();spin->selectAll();QTest::keyClicks(spin,"-2.35");QTest::keyClick(spin,Qt::Key_Return);
+    require(first.nipple_tip==-2.35&&first.nipple_shoulder==0,"形状参数被滑条范围截断或互相影响");
+  }
   require(panel.edit_control("micro_skin/pore_depth",16)&&first.pore_depth==16,"毛孔深度滑条范围错误");
   {
     auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
@@ -125,6 +173,8 @@ static void skin_controls(QApplication &app){
   require(panel.edit_control("micro_skin/scale_jitter",1.65)&&first.scale_jitter==1.65&&first.scale_warp==1,"层距随机度与边缘扭曲串值");
   require(panel.edit_control("micro_skin/hair",0)&&!first.hair&&!panel.edit_control("micro_skin/scale_warp",2),"细毛开关没有联动鳞片参数");
   bind(second,"B");
+  require(second.nipple_tip==0&&second.nipple_root_folds==1&&second.nipple_mid_folds==1,"轮廓与褶皱参数串到了其他角色");
+  require(second.breast_mode==1&&second.gland_height==1&&second.duct_depth==1,"乳晕结构参数影响到其他角色");
   require(second.foot_fold_seed==0&&second.foot_ridge_seed==0,"足部种子影响到其他角色");
   require(second.detail_range==1&&first.detail_range==32,"细节距离倍率没有按角色独立保存");
   require(second.fold_seed==0&&first.fold_seed==28019&&second.ridge_seed==0&&first.ridge_seed==94,"手部种子影响到其他角色");
@@ -135,6 +185,11 @@ static void skin_controls(QApplication &app){
   require(first.pore_depth==32.25&&first.pore_rim==8.5&&second.pore_rim==1&&!first.hair&&first.scale_jitter==1.65&&second.scale_jitter==1,"切换角色后皮肤参数丢失");
   dfv::runtime::Target target;dfv::runtime::Properties values;
   std::vector<ParameterControl> controls;
+  append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},true);
+  require(std::none_of(controls.begin(),controls.end(),[](const auto &c){return c.id=="micro_skin/pore_depth";}),"局部选区混入手掌参数");
+  panel.bind_controls(std::move(controls));app.processEvents();
+  require(panel.edit_control("micro_skin/nipple_indent",.25)&&first.nipple_indent==.25&&first.nipple_tip==-2.35,"局部选区未读写同一角色的参数");
+  controls.clear();
   append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;});
   for(const auto *id:{"node","transform/general_scale","transform/0","transform/3","transform/6"}){
     ParameterControl c;c.id=c.label=id;c.read=[](){return 0.;};c.write=[](double){};controls.push_back(c);
@@ -205,6 +260,10 @@ int main(int argc,char **argv) {
     require(dfv::editor::tree_selection(&hierarchy)==fingers,"跨角色切换丢失同一角色的骨骼多选");
     dfv::editor::choose_item(&hierarchy,left,true);
     require(dfv::editor::tree_selection(&hierarchy)==std::vector<dfv::editor::Selection>{{0,2,-1}}&&dfv::editor::active_selection(&hierarchy)==right,"取消左手指尖没有保留右手指尖和活动项");
+    auto *a=bone(dfv::runtime::left_areola),*b=bone(dfv::runtime::right_areola);
+    dfv::editor::choose_item(&hierarchy,a);dfv::editor::choose_item(&hierarchy,b,true);
+    require(dfv::editor::tree_selection(&hierarchy)==std::vector<dfv::editor::Selection>{{0,dfv::runtime::right_areola,-1},{0,dfv::runtime::left_areola,-1}}
+            &&dfv::editor::tree_deletion_selection(&hierarchy).empty(),"左右选区混合或允许误删整个角色");
     std::cout<<"Numeric / hierarchy controls: PASS\n";
     dfv::ir::OptionNode options;options.id="environment";
     dfv::ir::Option mode;mode.id=mode.label="Environment Mode";mode.type="enum";mode.value={2};mode.maximum=3;mode.supported=true;mode.choices={"Dome and Scene","Dome Only","Sun-Sky Only","Scene Only"};

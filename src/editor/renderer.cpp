@@ -557,6 +557,11 @@ void Renderer::run(std::stop_token stop) {
           auto &region=regions.at(skin.instance);region=runtime::joint_regions(mesh,skin);
           head_indices[skin.instance]=region_vertices(mesh,region.body,region.head);
         }
+        const auto &rest_scene=current->loaded.scene;
+        for(const auto &target:current->catalog.targets){
+          const auto &instance=rest_scene.instances.at(target.instance);
+          if(instance.shell_source<0)runtime::local_surfaces(regions.at(target.instance),rest_scene.meshes.at(instance.mesh));
+        }
         geometry_dirty=true;edit_affects_render=false;previous_positions.clear();displayed_liquids.clear();
         navigation_switch={};base_visible=navigation_paused=false;traced_camera=base_camera=skin_upload=0;
         applied_revision=attempted_revision=desired.revision;
@@ -727,7 +732,7 @@ void Renderer::run(std::stop_token stop) {
             const auto &target=current->catalog.targets[selected_target];const auto &instance=render_scene.instances[target.instance];
             if(instance.visible) {
               const auto frame=group_target_frame(*group_source,size_t(selected_target),*group_frames);const auto loaded=group_frames->delta(group_frames->hierarchy.targets[selected_target])*group_source->loaded.scene.instances[target.instance].transform;
-              gizmo_drag.object(frame,desired.values[selected_target].transform,loaded,instance.transform);gizmo_valid=selected_joint<0;
+              gizmo_drag.object(frame,desired.values[selected_target].transform,loaded,instance.transform);gizmo_valid=selected_joint==-1;
               if(selected_joint>=0) for(size_t s=0;s<current->skeletons.skins.size();++s) {const auto &skin=current->skeletons.skins[s];if(skin.instance==target.instance&&size_t(selected_joint)<skin.joints.size()) {gizmo_drag.bone(skin,selected_joint,desired.poses[s],runtime->effective_poses()[s],instance.transform);gizmo_drag.skin=int(s);gizmo_valid=true;break;}}
               gizmo_drag.target=selected_target;
             }
@@ -1573,7 +1578,7 @@ void Renderer::run(std::stop_token stop) {
         } else pose_recovery.material=draw_ik_body();
       }
       state.camera=camera;state.pointer_x=window_->pointer_x;state.pointer_y=window_->pointer_y;
-      auto hover=(preview||base_visible)&&!clay_wait&&!ragdoll_clay?runtime::PickHit{}:picking.screen(camera,state.pointer_x,state.pointer_y,window_->width,window_->height,&state.micro_point);
+      auto hover=picking.screen(camera,state.pointer_x,state.pointer_y,window_->width,window_->height,&state.micro_point);
       state.micro_distance=0;
       if(!active_skin.empty()&&hover.instance>=0&&hover.triangle>=0&&active_skin.contains(runtime::graft_root(render_scene,uint32_t(hover.instance)))){
         const auto &instance=render_scene.instances.at(hover.instance);
@@ -1607,7 +1612,7 @@ void Renderer::run(std::stop_token stop) {
         // 近距离只生成视野内的分块，整群取景仍需使用完整的布置范围。
         if(auto it=desired.crowds.find(instance.id);it!=desired.crowds.end()&&!it->second.settled)
           member_bounds=crowd::bounds(it->second,instance.transform,crowd_ground);
-        else if(selected_joint<0) member_bounds=instance_groups->bounds(render_scene,uint32_t(selected_instance));
+        else if(selected_joint==-1) member_bounds=instance_groups->bounds(render_scene,uint32_t(selected_instance));
         else {
           const auto &r=regions.at(size_t(selected_instance));
           const runtime::Skin *skin=nullptr;for(const auto &s:current->skeletons.skins) if(s.instance==uint32_t(selected_instance)) {skin=&s;break;}
@@ -1634,11 +1639,12 @@ void Renderer::run(std::stop_token stop) {
       auto region=runtime::selection_region(hover,active_region,selected_regions,regions,state.hover_toggle);
       if(region.instance>=0&&render_scene.instances[size_t(region.instance)].prototype>=0) region={int(instance_groups->roots[size_t(region.instance)]),-1};
       state.hovered=region.instance;state.hovered_joint=region.joint;state.hovered_triangles=overlay.triangle_count(region.instance,region.joint);
-      const auto *members=region.instance>=0&&region.joint<0?&instance_groups->members[size_t(region.instance)]:nullptr;
+      const auto *members=region.instance>=0&&region.joint==-1?&instance_groups->members[size_t(region.instance)]:nullptr;
       if(members) {state.hovered_triangles=0;for(auto i:*members) state.hovered_triangles+=overlay.triangle_count(int(i));}
-      const bool presented=(ragdoll_clay||clay_wait||telemetry_.displayed_epoch.load()>=epoch)&&camera.epoch==camera_epoch;
+      // 实时画面直接使用本次机位，不必等待同一机位的离线帧。
+      const bool presented=base_visible||((ragdoll_clay||clay_wait||telemetry_.displayed_epoch.load()>=epoch)&&camera.epoch==camera_epoch);
       if(material_hover_generation!=current->generation)material_hover.clear();state.material_hover_primitives=0;for(auto [i,slot]:material_hover)state.material_hover_primitives+=overlay.surface_count(i,slot);
-      if(presented&&(ragdoll_clay||!preview)&&!pose_recovery.active) overlay.draw(camera,window_->width,window_->height,region.instance,region.joint,members,material_hover.empty()?nullptr:&material_hover);
+      if(presented&&!pose_recovery.active) overlay.draw(camera,window_->width,window_->height,region.instance,region.joint,members,material_hover.empty()?nullptr:&material_hover);
       state.gizmo_shape={};
       if(presented&&selected_instance>=0&&size_t(selected_instance)<render_scene.instances.size()){
         const auto &instance=render_scene.instances[selected_instance];
@@ -1676,7 +1682,7 @@ void Renderer::run(std::stop_token stop) {
       }
       std::shared_ptr<const RagdollMarkerFrame> markers;
       if(ragdoll_view.pin_target==selected_target&&ragdoll_view.pin_generation==current->generation&&!pose_recovery.active&&selection_generation==current->generation&&
-         selections.size()==1&&selected_joint<0&&selected_instance>=0&&state.visible[selected_instance]&&
+         selections.size()==1&&selected_joint==-1&&selected_instance>=0&&state.visible[selected_instance]&&
          selected_target>=0&&size_t(selected_target)<desired.values.size()&&desired.values[selected_target].ragdoll.enabled){
         const int s=current->formulas.graphs[selected_target].skin;
         if(s>=0){

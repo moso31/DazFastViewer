@@ -4,7 +4,7 @@
 
 namespace dfv::editor {
 inline void append_skin_controls(std::vector<ParameterControl> &controls,
-    std::function<skin::Profile()> read,std::function<void(const skin::Profile &,const std::string &)> write){
+    std::function<skin::Profile()> read,std::function<void(const skin::Profile &,const std::string &)> write,bool local=false){
   const std::string prefix="/皮肤微观细节/";
   auto checkbox=[&](const char *key,const char *group,const char *label,bool skin::Profile::*member){
     ParameterControl c;c.id=std::string("micro_skin/")+key;c.group=prefix+group;c.label=label;
@@ -19,6 +19,7 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
   };
   checkbox("enabled","整体","启用皮肤微观细节",&skin::Profile::enabled);
   for(const auto &field:skin::fields){
+    if(local&&std::string_view(field.group)!="整体"&&std::string_view(field.group)!="胸部与乳晕"&&std::string_view(field.group)!="乳头与乳晕结构")continue;
     if(field.value==&skin::Profile::hair_density)checkbox("hair","四肢细毛","显示细毛与毛鳞片",&skin::Profile::hair);
     ParameterControl c;c.id=std::string("micro_skin/")+field.key;c.group=prefix+field.group;c.label=field.label;
     c.slider_minimum=0;c.slider_maximum=field.high;c.step=field.step;
@@ -35,12 +36,45 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
       c.choices={"0 · 轻量","1 · 标准","2 · 精细","3 · 超精细"};
       c.minimum=0;c.maximum=3;c.enforce_limits=true;
     }
+    const bool breast=c.group==prefix+"乳头与乳晕结构",mode=field.value==&skin::Profile::breast_mode;
+    const bool contour=field.value==&skin::Profile::nipple_tip||field.value==&skin::Profile::nipple_shoulder||
+      field.value==&skin::Profile::nipple_base||field.value==&skin::Profile::nipple_indent||field.value==&skin::Profile::nipple_oval;
+    if(contour)c.slider_minimum=-1;
+    if(mode){
+      c.choices={"关闭","自动适配","仅端面细节","完整结构"};
+      c.minimum=0;c.maximum=3;c.enforce_limits=true;
+    }
     const bool hair=c.group==prefix+"四肢细毛"||c.group==prefix+"毛鳞片";
-    c.read_enabled=[=]{auto p=read();return p.enabled&&(!hair||p.hair);};c.enabled=c.read_enabled();
+    c.read_enabled=[=]{
+      auto p=read();
+      if(!p.enabled||(hair&&!p.hair))return false;
+      if(!breast||mode)return true;
+      if(p.breast_mode==0)return false;
+      if(p.breast_mode==2&&(contour||field.value==&skin::Profile::nipple_root_folds||
+        field.value==&skin::Profile::nipple_height||field.value==&skin::Profile::areola_radius||
+        field.value==&skin::Profile::gland_height||field.value==&skin::Profile::gland_width))return false;
+      return true;
+    };c.enabled=c.read_enabled();
     c.read=[=]{return (read().*field.value)*unit;};
     c.write=[=,label=c.label](double v){auto p=read();p.*field.value=v/unit;write(p,label);};
     c.detail="按当前部位的基础值乘以此倍率，1 为默认效果。改变纹路时毛囊根部保持在原处。";
     if(c.group==prefix+"胸部与乳晕")c.detail="仅调整胸部及对应 GeoGraft 的表面纹理。1 为默认效果，与四肢、腹部和外生殖部位独立。";
+    if(breast)c.detail="在角色静止曲面上定位，随姿态变形。1 为默认倍率。自动模式在 HD Nipples 2.0 上只补端面细节。";
+    if(mode)c.detail="自动适配在 G8 / G8.1 Female 本体生成完整结构，在 HD 附件上保留原造型和乳晕贴图。强制完整结构可能与原有置换叠加。关闭只保留原有皮肤纹路。";
+    if(field.value==&skin::Profile::breast_seed)c.detail="仅更换乳管口、浅褶和腺体的局部布局。左右各自变化，按整数取样。";
+    if(field.value==&skin::Profile::nipple_tip)c.detail="0 保持原轮廓。正值让顶部变宽圆，负值收尖。依赖附加高度。";
+    if(field.value==&skin::Profile::nipple_shoulder)c.detail="0 保持原轮廓。正值让侧壁更饱满、接近直立，负值收窄。依赖附加高度。";
+    if(field.value==&skin::Profile::nipple_base)c.detail="0 保持原轮廓。正值增加底部隆起，负值收紧根部。依赖附加高度。";
+    if(field.value==&skin::Profile::nipple_indent)c.detail="0 保持原轮廓。正值压低端面中心，负值使其鼓起。1 约抵消中心的附加高度。";
+    if(field.value==&skin::Profile::nipple_oval)c.detail="0 保持原比例。正值横向拉宽，负值纵向拉长。开口跟随端面，不拉伸外围乳晕。";
+    if(field.value==&skin::Profile::nipple_folds)c.detail="只调节端面的大起伏与主沟。想增加细节时可单独调中型褶皱。";
+    if(field.value==&skin::Profile::nipple_root_folds)c.detail="只调节侧壁纵褶和根部环褶，不加深端面的主沟。";
+    if(field.value==&skin::Profile::nipple_mid_folds)c.detail="增加分布在主沟之间和根部的短褶。0 关闭这一层，不影响主褶与表皮细纹。";
+    if(field.value==&skin::Profile::nipple_fold_density)c.detail="1 为默认疏密，2 将短褶间距减半。只缩放中型褶皱，不改变开口、主褶和皮肤贴图。0 关闭。";
+    if(field.value==&skin::Profile::duct_count)c.detail="每侧端面生成的开口数，取非负整数。0 关闭。部分开口会因闭合、视距或采样精度而不明显。";
+    if(field.value==&skin::Profile::duct_closure)c.detail="0 为完全打开，1 为默认的自然闭合差异，越大越浅窄。";
+    if(field.value==&skin::Profile::areola_pigment||field.value==&skin::Profile::areola_roughness)
+      c.detail="只修改原皮肤的局部着色。0 保留原材质，1 为默认效果。仅端面模式不改变外围乳晕。";
     if(c.group==prefix+"外生殖部位")c.detail="仅调整已识别的外部 GeoGraft 表面。1 为默认效果，不影响内层、躯干和胸部。";
     if(field.value==&skin::Profile::seed)c.detail="更换稳定的纹路、孔位和毛发分布，按整数取样。";
     if(field.value==&skin::Profile::fold_seed)c.detail="按整数取样。每只手、每根手指和每个关节分别生成褶线的数量、位置、长短和交错方式。只换手部褶皱，保留其他部位的纹路。";

@@ -34,6 +34,8 @@
 
 namespace dfv {
 static constexpr char skin_ridge[]="dfv_skin_ridge";
+static constexpr char skin_complexion[]="dfv_skin_complexion";
+static constexpr uint8_t ridge_flag=1,complexion_flag=2;
 static constexpr char skin_base_normal[]="dfv_skin_base_normal";
 static ccl::float3 vector(ir::Vec3 v) {return ccl::make_float3(v.x,v.y,v.z);}
 static ccl::Transform transform(const ir::Transform &t,ir::Vec3 origin) {
@@ -67,7 +69,7 @@ void CyclesAdapter::cloud_quality(const ir::Scene &source){
     i.set_volume_ray_marching(true);i.set_volume_max_steps(384);i.set_max_volume_bounce(std::min(1,volume_settings_->bounces));
   }else if(volume_settings_){i.set_volume_ray_marching(volume_settings_->ray_marching);i.set_volume_max_steps(volume_settings_->steps);i.set_max_volume_bounce(volume_settings_->bounces);volume_settings_.reset();}
 }
-void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,float texel_distance,float emission_strength,bool ridge) {
+void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,float texel_distance,float emission_strength,uint8_t skin_flags) {
   if(source.cloud){cloud_shader(shader,source,scene_);return;}
   if(source.water){water_shader(shader,source,scene_,render_quality_.bump_and_normal);return;}
   const auto m=ir::viewport_material(source,render_quality_);
@@ -181,7 +183,7 @@ void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,floa
     bump->set_invert(m.bump_invert);
     graph->connect(texture(m.bump_texture),bump->input("Height"));if(surface_normal) graph->connect(surface_normal,bump->input("Normal"));surface_normal=bump->output("Normal");
   }
-  if(ridge) {
+  if(skin_flags&ridge_flag) {
     // 相位跨越多个纹脊仍能线性插值。幅度独立控制 Distance，避免遮罩本身产生斜坡。
     auto *attr=graph->create_node<AttributeNode>();attr->set_attribute(ustring(skin_ridge));
     auto *split=graph->create_node<SeparateXYZNode>();graph->connect(attr->output("Vector"),split->input("Vector"));
@@ -192,7 +194,28 @@ void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,floa
     surface_normal=bump->output("Normal");
   }
   ShaderOutput *surface=nullptr;
-  auto *base=color(m.color_texture,m.base_color);
+  // 以零增量兼容普通网格和共享材质。原始颜色、SSS、粗糙度各自保留原图及 UV。
+  ShaderOutput *pigment=nullptr,*rough_delta=nullptr;
+  if(skin_flags&complexion_flag){
+    auto *attr=graph->create_node<AttributeNode>();attr->set_attribute(ustring(skin_complexion));
+    auto *split=graph->create_node<SeparateXYZNode>();graph->connect(attr->output("Vector"),split->input("Vector"));
+    auto *tint=graph->create_node<VectorMathNode>();tint->set_math_type(NODE_VECTOR_MATH_MULTIPLY);
+    tint->set_vector2(make_float3(-.42f,-.9f,-.78f));graph->connect(split->output("X"),tint->input("Vector1"));
+    auto *factor=graph->create_node<VectorMathNode>();factor->set_math_type(NODE_VECTOR_MATH_ADD);factor->set_vector2(one_float3());
+    graph->connect(tint->output("Vector"),factor->input("Vector1"));pigment=factor->output("Vector");
+    rough_delta=split->output("Y");
+  }
+  auto tinted=[&](ShaderOutput *original){
+    if(!pigment)return original;
+    auto *mul=graph->create_node<VectorMathNode>();mul->set_math_type(NODE_VECTOR_MATH_MULTIPLY);
+    graph->connect(original,mul->input("Vector1"));graph->connect(pigment,mul->input("Vector2"));return mul->output("Vector");
+  };
+  auto roughness=[&](ShaderOutput *original){
+    if(!rough_delta)return original;
+    auto *add=graph->create_node<MathNode>();add->set_math_type(NODE_MATH_ADD);
+    graph->connect(original,add->input("Value1"));graph->connect(rough_delta,add->input("Value2"));return add->output("Value");
+  };
+  auto *base=tinted(color(m.color_texture,m.base_color));
   if(m.hair) {
     auto *hair=graph->create_node<PrincipledHairBsdfNode>();hair->set_roughness(m.roughness);hair->set_radial_roughness(m.hair_radial_roughness);
     auto *info=graph->create_node<HairInfoNode>();auto *blend=graph->create_node<MixNode>();blend->set_mix_type(NODE_MIX_BLEND);blend->set_color2(vector(m.hair_tip_color));
@@ -207,9 +230,9 @@ void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,floa
     ShaderOutput *sss_color=base;
     if(m.separate_subsurface_color&&m.subsurface>0) {
       const ir::Vec3 tint={m.translucency_color.x*m.subsurface_color.x,m.translucency_color.y*m.subsurface_color.y,m.translucency_color.z*m.subsurface_color.z};
-      sss_color=color(m.translucency_color_texture>=0?m.translucency_color_texture:m.color_texture,tint);
+      sss_color=tinted(color(m.translucency_color_texture>=0?m.translucency_color_texture:m.color_texture,tint));
     }
-    auto *coat=scalar(m.coat_texture,m.coat),*coat_rough=scalar(m.coat_roughness_texture,m.coat_roughness);
+    auto *coat=scalar(m.coat_texture,m.coat),*coat_rough=roughness(scalar(m.coat_roughness_texture,m.coat_roughness));
     auto *metallic=scalar(m.metallic_texture,m.metallic),*transmission=scalar(m.separate_refraction?-1:m.transmission_texture,m.separate_refraction?0:m.transmission);
     auto principled=[&](ShaderOutput *rough,ShaderOutput *specular,ir::Vec3 tint,int tint_texture=-1) {
       auto *node=graph->create_node<PrincipledBsdfNode>();node->set_ior(m.ior);node->set_thin_wall(m.thin_walled);
@@ -230,11 +253,11 @@ void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,floa
       graph->connect(metallic,scatter->input("Metallic"));graph->connect(transmission,scatter->input("Transmission Weight"));if(surface_normal) graph->connect(surface_normal,scatter->input("Normal"));
       return mix(node->output("BSDF"),scatter->output("BSDF"),sss);
     };
-    auto *rough=scalar(m.roughness_texture,m.roughness,m.roughness_from_glossiness);
+    auto *rough=roughness(scalar(m.roughness_texture,m.roughness,m.roughness_from_glossiness));
     surface=principled(rough,m.weighted_glossy?scalar(-1,0):scalar(m.specular_texture,m.specular),m.specular_color,m.specular_color_texture);
     if(m.translucency>0) {
       // Iray 的薄壁透光属于底层漫反射；外层高光和 Top Coat 不应再乘 (1 - 透光权重)。
-      auto *translucent=graph->create_node<TranslucentBsdfNode>();graph->connect(color(m.translucency_color_texture,m.translucency_color),translucent->input("Color"));
+      auto *translucent=graph->create_node<TranslucentBsdfNode>();graph->connect(tinted(color(m.translucency_color_texture,m.translucency_color)),translucent->input("Color"));
       if(surface_normal) graph->connect(surface_normal,translucent->input("Normal"));
       surface=mix(surface,translucent->output("BSDF"),scalar(m.translucency_texture,m.translucency));
     }
@@ -245,8 +268,8 @@ void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,floa
       surface=mix(surface,gloss->output("BSDF"),scalar(m.specular_texture,m.specular));
     }
     if(m.dual_weight>0) {
-      auto *a=principled(scalar(m.dual_roughness1_texture,m.dual_roughness1),scalar(-1,m.dual_specular),{1,1,1});
-      auto *b=principled(scalar(m.dual_roughness2_texture,m.dual_roughness2),scalar(-1,m.dual_specular),{1,1,1});
+      auto *a=principled(roughness(scalar(m.dual_roughness1_texture,m.dual_roughness1)),scalar(-1,m.dual_specular),{1,1,1});
+      auto *b=principled(roughness(scalar(m.dual_roughness2_texture,m.dual_roughness2)),scalar(-1,m.dual_specular),{1,1,1});
       surface=mix(surface,mix(b,a,scalar(-1,m.dual_ratio)),scalar(m.dual_texture,m.dual_weight));
     }
     if(m.separate_refraction&&m.transmission>0){
@@ -486,7 +509,7 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
     auto canonical=edit.value;for(auto *index:ir::texture_indices(canonical)) if(*index>=0) *index=texture_map_.at(size_t(*index));
     canonical_materials_[edit.index]=std::move(canonical);source_.materials[edit.index]=edit.value;
     if(!edit.value.water&&!edit.value.cloud)emission_strengths_=ir::emission_strengths(source_);
-    material(*shader,canonical_materials_[edit.index],bump_distances_.at(edit.index),emission_strengths_[edit.index],ridge_materials_[edit.index]);++stats_.material_updates;
+    material(*shader,canonical_materials_[edit.index],bump_distances_.at(edit.index),emission_strengths_[edit.index],skin_materials_[edit.index]);++stats_.material_updates;
   }
   for(const auto &edit:delta.lights) {
     light_power_[edit.index]=edit.value.power;lights_[edit.index]->set_strength(ir::scene_lights(options_)?vector(edit.value.power):ccl::zero_float3());lights_[edit.index]->tag_update(&scene_);
@@ -520,7 +543,7 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
   if(!delta.meshes.empty()||!delta.instances.empty()) {
     const auto strengths=ir::emission_strengths(source_);
     for(size_t m=0;m<strengths.size();++m) if(strengths[m]!=emission_strengths_[m]) {
-      material(*shaders_[m],canonical_materials_[m],bump_distances_[m],strengths[m],ridge_materials_[m]);++stats_.material_updates;
+      material(*shaders_[m],canonical_materials_[m],bump_distances_[m],strengths[m],skin_materials_[m]);++stats_.material_updates;
     }
     emission_strengths_=strengths;
   }

@@ -33,7 +33,7 @@ struct SkinInput {
     Part(const ir::Mesh &m,const std::vector<ir::Vec3> &reference,uint32_t slot=0,bool show=true)
       :rest(reference),offset(slot),visible(show){
       mesh.material_slots=m.material_slots;mesh.polygon_groups=m.polygon_groups;
-      mesh.graft_target_vertices=m.graft_target_vertices;mesh.smooth=m.smooth;
+      mesh.graft_target_vertices=m.graft_target_vertices;mesh.source_polygon_count=m.source_polygon_count;mesh.smooth=m.smooth;
       mesh.hidden_polygons=m.hidden_polygons;
     }
   };
@@ -51,7 +51,7 @@ struct SkinInput {
       for(size_t i=0;i<parts.size();++i){
         if(stop.stop_requested())return {};
         const auto &part=parts[i];refs.emplace_back(part.rest);
-        if(part.visible)s.append(part.mesh,graft->triangles(i),graft->vertices(i),part.offset);
+        if(part.visible)s.append(part.mesh,graft->triangles(i),graft->vertices(i),part.offset,part.rest);
       }
       if(topology_only||s.faces.empty()||stop.stop_requested())return s;
       s.rest=graft->interpolate(refs);s.positions=graft->positions();
@@ -61,7 +61,7 @@ struct SkinInput {
         if(!skin::near_surface(mesh.positions,xf,camera,settings.profile,settings.lod))return {};
         s.positions=subd.evaluate(mesh.positions);s.rest=subd.evaluate(part.rest);
       }
-      s.append(mesh,subd.active()?subd.triangles():mesh.triangles);
+      s.append(mesh,subd.active()?subd.triangles():mesh.triangles,{},0,part.rest);
     }
     return s;
   }
@@ -113,11 +113,14 @@ static std::unique_ptr<ccl::Mesh> skin_mesh(const skin::Detail &result,std::stop
     for(size_t v=0;v<result.base_normals.size();++v)normal[v]=vector(result.base_normals[v]);
     for(size_t v=result.base_normals.size();v<vertex_count;++v)normal[v]=zero_float3();
   }
-  if(!result.ridge.empty()){
-    auto *phase=detail->attributes.add(ustring(skin_ridge),TypeFloat2,ATTR_ELEMENT_VERTEX)->data_for_write<float2>();
-    for(size_t v=0;v<result.ridge.size();++v)phase[v]=make_float2(result.ridge[v].x,result.ridge[v].y);
-    for(size_t v=result.ridge.size();v<vertex_count;++v)phase[v]=make_float2(0,0);
-  }
+  auto attribute=[&](const char *name,const std::vector<ir::Vec2> &values){
+    if(values.empty())return;
+    auto *data=detail->attributes.add(ustring(name),TypeFloat2,ATTR_ELEMENT_VERTEX)->data_for_write<float2>();
+    for(size_t v=0;v<values.size();++v)data[v]=make_float2(values[v].x,values[v].y);
+    for(size_t v=values.size();v<vertex_count;++v)data[v]=make_float2(0,0);
+  };
+  attribute(skin_ridge,result.ridge);
+  attribute(skin_complexion,result.complexion);
   auto *uv=detail->attributes.add(ATTR_STD_UV,ustring("UVMap"))->data_for_write<float2>();
   auto &indices=detail->get_triangles();
   auto &slots=detail->get_shader();
@@ -164,13 +167,13 @@ struct CyclesAdapter::SkinWork {
     // 让临时面和顶点数组在后台释放，避免在场景锁内销毁数百 MB 的数据。
     struct Surface {
       size_t vertices,faces,hairs;
-      bool ridge;
+      bool ridge,complexion;
       ir::Vec3 origin;
       float reuse_mm;
       explicit Surface(const skin::Detail &d)
         :vertices(d.samples?d.samples->address.size():d.positions.size()),
          faces(d.samples?d.samples->triangles.size():d.faces.size()),
-         hairs(d.hairs),ridge(!d.ridge.empty()),origin(d.origin),reuse_mm(d.reuse_mm){}
+         hairs(d.hairs),ridge(!d.ridge.empty()),complexion(!d.complexion.empty()),origin(d.origin),reuse_mm(d.reuse_mm){}
     };
     std::vector<Surface> surfaces;
     size_t extra_vertices=0,extra_bytes=0;
@@ -479,11 +482,12 @@ bool CyclesAdapter::prepare_skin(const ir::Camera *pending){
       // 只从能与新视图一起驻留的历史记录中选择。预先按未去重的总顶点数
       // 给附加几何、UV、三角形和加速结构留空间，不挤占当前镜头的细分额度。
       // 每个历史顶点按两个三角形计，预留位置、法线、面角属性和 BVH 的开销。
-      constexpr size_t bytes_per_vertex=320+sizeof(ir::Vec2);
-      // 历史视图可能首次带入凹凸属性，届时原网格也要为每个顶点留一项。
-      size_t ridge_bytes=0;
-      std::vector<bool> have_ridge;
-      for(const auto &current:result.batch->details)have_ridge.push_back(!current.ridge.empty());
+      constexpr size_t bytes_per_vertex=320+2*sizeof(ir::Vec2);
+      // 历史视图可能首次带入局部着色属性，届时当前网格也要为每个顶点留一项。
+      size_t attribute_bytes=0;
+      auto attributes=[](const skin::Detail &d){return unsigned(!d.ridge.empty())+2u*unsigned(!d.complexion.empty());};
+      std::vector<unsigned> present;
+      for(const auto &current:result.batch->details)present.push_back(attributes(current));
       size_t remaining=limit-result.batch->bytes,geometry_left=limit;
       std::vector<std::vector<const skin::Detail*>> layers(inputs.size());
       for(const auto &old:history){
@@ -494,10 +498,10 @@ bool CyclesAdapter::prepare_skin(const ir::Camera *pending){
           const auto &d=old->details[i];
           if(!d.samples||!result.batch->details[i].samples)continue;
           const auto extra=d.samples->address.size()-d.samples->base_vertices;
-          const auto attribute=!d.ridge.empty()&&!have_ridge[i]?
-            result.batch->details[i].samples->address.size()*sizeof(ir::Vec2):0;
+          const unsigned added=attributes(d)&~present[i];
+          const auto attribute=((added&1u)+(added>>1))*result.batch->details[i].samples->address.size()*sizeof(ir::Vec2);
           if(attribute>geometry_left||extra>(geometry_left-attribute)/bytes_per_vertex)continue;
-          if(attribute){have_ridge[i]=true;ridge_bytes+=attribute;}
+          present[i]|=added;attribute_bytes+=attribute;
           geometry_left-=extra*bytes_per_vertex+attribute;layers[i].push_back(&d);
         }
       }
@@ -510,7 +514,7 @@ bool CyclesAdapter::prepare_skin(const ir::Camera *pending){
         if(d.positions.size()>current.samples->address.size())
           result.extra_vertices+=d.positions.size()-current.samples->address.size();
       }
-      result.extra_bytes=result.extra_vertices*bytes_per_vertex+ridge_bytes;
+      result.extra_bytes=result.extra_vertices*bytes_per_vertex+attribute_bytes;
       result.assemble(stop,display);
       return result;
     };
@@ -603,8 +607,8 @@ bool CyclesAdapter::commit_skin(){
       const auto &now=*current.samples;
       view.history_vertices=vertex_count-std::min(vertex_count,now.address.size());
       view.history_faces=face_count-std::min(face_count,now.triangles.size());
-      // 历史视图若首次引入纹脊属性，当前网格的顶点也都需要分配该属性。
-      if(result.ridge&&current.ridge.empty())view.history_ridge_vertices=vertex_count;
+      const size_t added=(result.ridge&&current.ridge.empty())+(result.complexion&&current.complexion.empty());
+      view.history_float2=added*(vertex_count-view.history_vertices);
     }
     object->set_tfm(skin_transform(placement,render_origin_,result.origin));
     object->set_geometry(detail);object->tag_update(&scene_);
@@ -636,15 +640,14 @@ size_t CyclesAdapter::skin_history_device_bytes()const{
   size_t total=0;
   for(const auto &view:skin_views_){
     const size_t v=view.history_vertices,f=view.history_faces;
-    if(!v&&!f&&!view.history_ridge_vertices)continue;
+    if(!v&&!f&&!view.history_float2)continue;
+    total+=bytes(d.attributes_float2,view.history_float2);
     total+=bytes(d.tri_vindex,f)+bytes(d.tri_shader,f);
     // 使用 Cycles 实际提交的属性表。命名 UV、切线和逐角法线都可能随材质变化。
     for(size_t i=view.detail->attr_map_offset;i<d.attributes_map.size();i+=ATTR_PRIM_TYPES){
       const auto &a=d.attributes_map.data()[i];
       if(a.id==ATTR_STD_NONE)break;
       size_t n=(a.element&ATTR_ELEMENT_VERTEX)?v:(a.element&ATTR_ELEMENT_CORNER)?3*f:(a.element&ATTR_ELEMENT_FACE)?f:0;
-      if(view.history_ridge_vertices&&a.type==NODE_ATTR_FLOAT2&&(a.element&ATTR_ELEMENT_VERTEX))
-        n=view.history_ridge_vertices;
       if(!n)continue;
       if(a.element&ATTR_ELEMENT_IS_NORMAL)total+=bytes(d.attributes_normal,n);
       else if(a.element&ATTR_ELEMENT_IS_BYTE)total+=bytes(d.attributes_uchar4,n);

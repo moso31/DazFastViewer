@@ -1,4 +1,5 @@
 #include "skin/relief.h"
+#include "skin/breast.h"
 #include "skin/vertex_pages.h"
 #include <atomic>
 #include <chrono>
@@ -74,7 +75,8 @@ Zone region(const ir::Mesh &mesh,uint32_t slot,uint32_t group){
   if(m=="face"||m=="head"||m=="ears")return Zone::body;
   return Zone::none;
 }
-void Surface::append(const ir::Mesh &mesh,std::span<const ir::Triangle> triangles,std::span<const uint32_t> vertices,uint32_t offset){
+void Surface::append(const ir::Mesh &mesh,std::span<const ir::Triangle> triangles,std::span<const uint32_t> vertices,uint32_t offset,std::span<const Vec3> reference){
+  locate_breasts(breasts,mesh,reference.empty()?std::span<const Vec3>(mesh.positions):reference);
   std::map<std::pair<uint32_t,uint32_t>,Zone> zones;
   for(const auto &t:triangles){
     if(!mesh.draws(t))continue;
@@ -92,7 +94,7 @@ void Surface::append(const ir::Mesh &mesh,std::span<const ir::Triangle> triangle
 
 size_t Detail::bytes()const{
   size_t n=(positions.capacity()+normals.capacity()+base_normals.capacity())*sizeof(Vec3)+faces.capacity()*sizeof(Face);
-  n+=ridge.capacity()*sizeof(ir::Vec2);
+  n+=(ridge.capacity()+complexion.capacity())*sizeof(ir::Vec2);
   if(samples)n+=samples->bytes();
   return n;
 }
@@ -172,14 +174,14 @@ struct View {
     return range<=1?scaled:std::min(actual,std::max(blend_start,scaled));
   }
   float middle(float z)const{return smooth(blend_start,blend_end,detail_span(z));}
-  bool sees(Vec3 p,float r)const{
-    return p.z+r>0&&detail_span(p.z-r)<fade_end&&std::abs(p.x)<(p.z+r)*hx+r&&std::abs(p.y)<(p.z+r)*hy+r;
+  bool sees(Vec3 p,float r,float margin=0)const{
+    return p.z+r+margin>0&&detail_span(p.z-r)<fade_end&&std::abs(p.x)<(p.z+r)*hx+r+margin&&std::abs(p.y)<(p.z+r)*hy+r+margin;
   }
   // 只有三点都在同一裁剪面外才排除。大三角形可能横跨整个画面。
-  unsigned outside(Vec3 p)const{
-    const float r=.25f+std::max(0.f,p.z)*.05f;
+  unsigned outside(Vec3 p,float margin=0)const{
+    const float r=.25f+std::max(0.f,p.z)*.05f+margin;
     return (p.x>p.z*hx+r)|((p.x< -p.z*hx-r)<<1)|((p.y>p.z*hy+r)<<2)|
-           ((p.y< -p.z*hy-r)<<3)|((p.z<-.2f)<<4)|((detail_span(p.z)>=fade_end)<<5);
+           ((p.y< -p.z*hy-r)<<3)|((p.z<-.2f-margin)<<4)|((detail_span(p.z)>=fade_end)<<5);
   }
   float step(Vec3 p)const{
     if(range>=1&&span(p.z)<=blend_start)return std::max(min_step,p.z*pitch);
@@ -193,8 +195,8 @@ struct View {
     const float facing=dot(unit(normal_direction(normal)),unit(p));
     return 1+2.5f*mix*smooth(.04f,.46f,facing);
   }
-  float fade(Vec3 p)const{
-    const float side=std::max(std::abs(p.x)-hx*p.z,std::abs(p.y)-hy*p.z);
+  float fade(Vec3 p,float margin=0)const{
+    const float side=std::max(std::abs(p.x)-hx*p.z,std::abs(p.y)-hy*p.z)-margin;
     const auto depth=std::max(0.f,p.z);
     return (1-smooth(fade_start,fade_end,detail_span(p.z)))*(1-smooth(.02f+.026f*depth,.12f+depth*.05f,side));
   }
@@ -214,6 +216,47 @@ struct Vertex {
   std::array<float,size_t(Zone::count)> weight{};
   float compression=0,height=0;
   uint32_t previous=UINT32_MAX,chart=0;
+};
+// 高度沿变形后的法线施加。基面在画外时，置换后的点仍可能落在屏幕内。
+// 只给可能碰到局部结构的基面留余量，沿二分树传递，避免为每个新顶点分配数据。
+struct LocalRelief {
+  const View &view;
+  const Profile &profile;
+  BreastPattern patterns[2];
+  LocalRelief(const Surface &s,const View &v,const Profile &p):view(v),profile(p),
+    patterns{{s.breasts[0],p,0},{s.breasts[1],p,1}}{}
+  float weight(const Vertex &v)const{
+    return v.weight[size_t(patterns[v.rest.x<0].hd()?Zone::areola:Zone::chest)];
+  }
+  float margin(Vec3 point,float radius)const{
+    const auto e=patterns[point.x<0].extent(point,radius,profile);
+    // 平面函数 ±x-hx*z、±y-hy*z 的变化量。非等比缩放也要包括向深度方向的位移。
+    return (std::abs(e.crown)+e.detail)*plane_scale;
+  }
+  float face(Zone zone,const Vertex &a,const Vertex &b,const Vertex &c,bool normals_ready=true)const{
+    if(zone!=Zone::chest&&zone!=Zone::areola)return 0;
+    const auto p=(a.rest+b.rest+c.rest)*(1.f/3);
+    const float radius=std::sqrt(std::max({dot(a.rest-p,a.rest-p),dot(b.rest-p,b.rest-p),dot(c.rest-p,c.rest-p)}));
+    const auto e=patterns[p.x<0].extent(p,radius,profile);
+    if(!normals_ready||!e.crown)return (std::abs(e.crown)+e.detail)*plane_scale;
+    // 法线在三角形内插值后再归一化。用公共方向上的最小投影给长度取下界。
+    // 正对镜头的凸起通常只会扩大投影，不应在四周再细分一圈等高的画外网格。
+    const auto axis=unit(a.deformed+b.deformed+c.deformed);
+    const float lower=std::min({dot(a.deformed,axis),dot(b.deformed,axis),dot(c.deformed,axis)});
+    if(lower<.1f)return (std::abs(e.crown)+e.detail)*plane_scale;
+    auto sweep=[&](Vec3 n){
+      const auto d=view.direction(n)*.001f;
+      auto plane=[&](float k){return std::max(0.f,k*e.crown)+std::abs(k)*e.detail;};
+      return std::max({plane(view.hx*d.z+d.x),plane(view.hx*d.z-d.x),
+                       plane(view.hy*d.z+d.y),plane(view.hy*d.z-d.y),plane(d.z)});
+    };
+    return std::max({sweep(a.deformed),sweep(b.deformed),sweep(c.deformed)})/lower;
+  }
+  float plane_scale=[&]{
+    const auto a=view.direction({.001f,0,0}),b=view.direction({0,.001f,0}),c=view.direction({0,0,.001f});
+    const Vec3 x{a.x,b.x,c.x},y{a.y,b.y,c.y},z{a.z,b.z,c.z};
+    return std::max({length(x+z*view.hx),length(x-z*view.hx),length(y+z*view.hy),length(y-z*view.hy),length(z)});
+  }();
 };
 struct PadCharts {
   std::vector<PadChart> digits;
@@ -666,6 +709,7 @@ bool PreparedSurface::fits(size_t limit)const{
 namespace {
 struct Builder {
   const Surface &s;const View &view;Settings settings;std::stop_token stop;
+  LocalRelief relief{s,view,settings.profile};
   std::vector<Vertex> vertices;
   std::vector<Vec3> centres;
   PadCharts pads;
@@ -721,7 +765,10 @@ struct Builder {
         const auto x=vertices[a].view,y=vertices[b].view,z=vertices[c].view;
         const auto depth=std::min({x.z,y.z,z.z});
         if(!near_limb&&f.zone==Zone::limb&&depth<=hair_range_mm&&visible_pores(x,y,z))near_limb=true;
-        if(depth<nearest&&!(view.outside(x)&view.outside(y)&view.outside(z)))nearest=depth;
+        if(depth<nearest){
+          const float pad=relief.face(f.zone,vertices[a],vertices[b],vertices[c],false);
+          if(!(view.outside(x,pad)&view.outside(y,pad)&view.outside(z,pad)))nearest=depth;
+        }
       }
       if(base)continue;
       const auto rest=cross(vertices[b].rest-vertices[a].rest,vertices[c].rest-vertices[a].rest);
@@ -814,12 +861,13 @@ struct Builder {
     return index;
   }
   // 最长边二分。第一遍只看镜头，第二遍把同一条边的所有分点带给另一侧，包括 UV 缝和附件。
-  bool split(const Face &f,int depth,float factor=1){
+  bool split(const Face &f,int depth,float factor=1,float margin=0){
     if(stop.stop_requested())return false;
     if(f.zone!=Zone::none&&depth<38){
       const auto &ids=f.vertices;
       const SplitEdge edge(vertices[ids[0]].view,vertices[ids[1]].view,vertices[ids[2]].view);
       const auto centre=edge.centre;
+      if(!depth)margin=relief.face(f.zone,vertices[ids[0]],vertices[ids[1]],vertices[ids[2]]);
       if(!depth&&view.detail_span(centre.z)>view.blend_start){
         // 迎向镜头的手背和轮廓优先。背面的共边仍会在 stitch 中补齐。
         const auto n=vertices[ids[0]].deformed+vertices[ids[1]].deformed+vertices[ids[2]].deformed;
@@ -830,12 +878,12 @@ struct Builder {
       float step=view.step(centre)*spacing*factor;
       if((f.zone==Zone::finger||f.zone==Zone::palm||f.zone==Zone::toe||f.zone==Zone::sole)&&size<=step&&size>.46f*step)
         step*=std::min({pad_step(vertices[ids[0]]),pad_step(vertices[ids[1]]),pad_step(vertices[ids[2]])});
-      if(pass)step=std::max(step,focus.step(view,centre,size)*spacing);
-      if(size>step&&edge.visible(view)){
+      if(pass)step=std::max(step,focus.step(view,centre,size,margin)*spacing);
+      if(size>step&&edge.visible(view,margin)){
         if(vertices.size()-s.positions.size()>=budget)return false;
         const auto m=midpoint(ids[side],ids[(side+1)%3]);
         if(settings.retain_samples)cuts.push_back((m<<2)|(side+1));
-        for(auto child:divide(f,side,m))if(!split(child,depth+1,factor))return false;
+        for(auto child:divide(f,side,m))if(!split(child,depth+1,factor,margin))return false;
         return true;
       }
     }
@@ -933,7 +981,8 @@ struct Builder {
   using Clock=std::chrono::steady_clock;
   static double elapsed(Clock::time_point t){return std::chrono::duration<double,std::milli>(Clock::now()-t).count();}
   bool fits(size_t points,size_t faces,size_t skin,size_t splits)const{
-    return SampleTable::minimum_bytes(points,faces,skin,splits,settings.need_base_normals)+out.ridge.capacity()*sizeof(ir::Vec2)<=settings.cache_limit;
+    return SampleTable::minimum_bytes(points,faces,skin,splits,settings.need_base_normals)+
+      (out.ridge.capacity()+out.complexion.capacity())*sizeof(ir::Vec2)<=settings.cache_limit;
   }
   Detail build(){
     const auto begin=Clock::now();
@@ -965,7 +1014,7 @@ struct Builder {
     if(stop.stop_requested())return {};
     const auto setup=elapsed(begin);
     if(settings.preview&&lod.priority&&final_budget>=1000000&&final_budget>=4ull*lod.first_budget&&
-       focus.locate(s,view,vertices,lod.tiles,stop)){
+       focus.locate(s,view,vertices,lod.tiles,stop,relief)){
       const auto retain=settings.retain_samples;settings.retain_samples=false;
       size_t limit=lod.first_budget;
       for(int i=0;i<lod.passes&&limit*3<final_budget;++i,limit*=4){
@@ -1049,11 +1098,13 @@ struct Builder {
     part.out.reuse_mm=out.reuse_mm;part.out.preview_mm=out.preview_mm;
     part.vertices.reserve(mesh.source.size());part.out.positions.reserve(mesh.source.size());
     if(!out.ridge.empty())part.out.ridge.reserve(mesh.source.size());
+    if(!out.complexion.empty())part.out.complexion.reserve(mesh.source.size());
     if(!out.base_normals.empty())part.out.base_normals.reserve(mesh.source.size());
     for(auto id:mesh.source){
       if(stop.stop_requested())return;
       part.vertices.push_back(vertices[id]);part.out.positions.push_back(out.positions[id]);
       if(!out.ridge.empty())part.out.ridge.push_back(out.ridge[id]);
+      if(!out.complexion.empty())part.out.complexion.push_back(out.complexion[id]);
       if(!out.base_normals.empty())part.out.base_normals.push_back(out.base_normals[id]);
     }
     part.finish(nullptr,follicles);
@@ -1079,7 +1130,7 @@ struct Builder {
       out.origin={snap(origin.x),snap(origin.y),snap(origin.z)};
     }
     if(!pass&&budget>=2500000){
-      SplitProbe probe{s,view,vertices,out.origin,stop};
+      SplitProbe probe{s,view,vertices,out.origin,stop,relief};
       probe.collect();
       // 预检只统计严格内部的边，随步长变大单调减少。若第二档仍超支，
       // 可连同第一档一起跳过，实际建网格时的误差阈值和重试序列保持一致。
@@ -1121,7 +1172,7 @@ struct Builder {
     if(!pass&&last_pass&&settings.lod.progress&&added>=2000000){
       const auto target=std::min<size_t>(1100000,added/5);
       if(target>=2*last_points){
-        progress.emplace(s,view,vertices,edges,stop,std::move(focus));
+        progress.emplace(s,view,vertices,edges,stop,std::move(focus),relief);
         selecting=std::async(std::launch::async,[&,target]{return progress->collect(target,last_points);});
       }
     }
@@ -1129,6 +1180,15 @@ struct Builder {
     if(stop.stop_requested())return {};
     out.split_ms=elapsed(start);
     const auto sampling=Clock::now();
+    const auto &profile=settings.profile;
+    const bool breast=profile.breast_mode!=0&&(s.breasts[0]||s.breasts[1])&&
+      std::any_of(vertices.begin(),vertices.end(),[&](const Vertex &v){
+        if(!relief.weight(v))return false;
+        const auto side=v.rest.x<0;
+        return length(v.rest-s.breasts[side].origin)<1.6f*relief.patterns[side].reach()&&
+          view.fade(v.view,relief.margin(v.rest,0))>0;
+      });
+    if(breast&&(profile.areola_pigment!=0||profile.areola_roughness!=0))out.complexion.resize(vertices.size());
     std::shared_ptr<SampleTable> table;
     std::vector<SampleTable::Height> heights;
     if(settings.retain_samples&&fits(vertices.size(),out.faces.size(),vertices.size(),cuts.size())){
@@ -1141,7 +1201,6 @@ struct Builder {
       heights.resize(vertices.size());
     }
     std::atomic_size_t reused=0;
-    const auto &profile=settings.profile;
     const float amount=float(profile.strength);
     if(settings.need_base_normals)out.base_normals.resize(vertices.size());
     const float pixels=float(std::min(view.camera.width,view.camera.height));
@@ -1161,12 +1220,16 @@ struct Builder {
     // Cycles 的 Normal 插口使用世界空间。只转换存在的法线，避免普通网格将缺省零向量归一化。
     const auto inv=settings.need_base_normals?ir::inverse(view.placement).value:ir::Transform{}.value;
     auto sample_vertex=[&](size_t i,size_t &hits){
-      auto &v=vertices[i];const float fade=view.fade(v.view);
+      auto &v=vertices[i];
+      const float local=breast?relief.weight(v):0;
+      float fade=view.fade(v.view);
+      const float pad_mm=local>0&&(fade<1||v.view.z<-.2f)?relief.margin(v.rest,0):0;
+      if(pad_mm>0)fade=view.fade(v.view,pad_mm);
       if(settings.need_base_normals){
         auto axis=[&](int j){return inv[j]*v.deformed.x+inv[j+4]*v.deformed.y+inv[j+8]*v.deformed.z;};
         out.base_normals[i]=unit({axis(0),axis(1),axis(2)});
       }
-      if(fade<=0||v.view.z<-.2f||v.weight[0]==1)return;
+      if(fade<=0||v.view.z<-.2f-pad_mm||v.weight[0]==1)return;
       const float mix=view.middle(v.view.z);
       float d=view.step(v.view)*spacing*view.back_scale(v.view,v.deformed)*pad_step(v);
       if(pass&&!out.ridge.empty()&&ridge_zone(v)!=Zone::none)d=ridge_step(v,d);
@@ -1229,7 +1292,16 @@ struct Builder {
         out.ridge[i]=bump.value;
       }
       if(table)heights[i]={d,mix,h};
-      if(mix<1)h+=(1-mix)*follicles.pits(v.rest,sample.d,profile);
+      float follicle_weight=1-mix;
+      if(local>0){
+        const float w=local;
+        const auto extra=relief.patterns[v.rest.x<0].sample(v.rest,ridge_step(v,d),v.compression,profile);
+        // 乳晕内不用躯干毛囊代替腺体。细小表皮纹理仍跟随原胸部参数。
+        follicle_weight*=1-w*extra.coverage;
+        h+=extra.height*w;
+        if(!out.complexion.empty())out.complexion[i]={extra.complexion.x*w*fade,extra.complexion.y*w*fade};
+      }
+      if(follicle_weight>0)h+=follicle_weight*follicles.pits(v.rest,sample.d,profile);
       v.height=.001f*h*amount*fade;
     };
     // 每个顶点恰好采样一次。临时帧只读取第一批，余下的采样、打包可与其并行。
@@ -1353,6 +1425,10 @@ struct Composition {
     const auto other=old.ridge.empty()?ir::Vec2{}:old.ridge[v];
     return {current.y!=0||other.y==0?current.x:other.x,std::lerp(current.y,other.y,w)};
   }
+  static ir::Vec2 blend_complexion(ir::Vec2 current,const Detail &old,uint32_t v,float w){
+    const auto other=old.complexion.empty()?ir::Vec2{}:old.complexion[v];
+    return {std::lerp(current.x,other.x,w),std::lerp(current.y,other.y,w)};
+  }
   void inherit(uint32_t id,const PatchCursor &layer,uint32_t v){
     const float w=history_weight[id];
     if(!w||assigned[id])return;
@@ -1361,6 +1437,7 @@ struct Composition {
     out.positions[id]=out.positions[id]*(1-w)+(old.position+layer.offset)*w;
     out.normals[id]=unit(out.normals[id]*(1-w)+old.normal*w);
     if(!out.ridge.empty())out.ridge[id]=blend_ridge(out.ridge[id],layer.detail,v,w);
+    if(!out.complexion.empty())out.complexion[id]=blend_complexion(out.complexion[id],layer.detail,v,w);
     assigned[id]=1;
   }
   uint32_t extend(uint32_t a,uint32_t b,const PatchCursor &layer,uint32_t v){
@@ -1376,6 +1453,10 @@ struct Composition {
     if(!out.ridge.empty()){
       const auto x=out.ridge[a],y=out.ridge[b];
       out.ridge.push_back(blend_ridge({.5f*(x.x+y.x),.5f*(x.y+y.y)},layer.detail,v,w));
+    }
+    if(!out.complexion.empty()){
+      const auto x=out.complexion[a],y=out.complexion[b];
+      out.complexion.push_back(blend_complexion({.5f*(x.x+y.x),.5f*(x.y+y.y)},layer.detail,v,w));
     }
     history_weight.push_back(w);assigned.push_back(old.height.step!=0);
     return id;
@@ -1457,6 +1538,9 @@ Detail compose(std::span<const Face> base,const ir::Transform &placement,const i
   if(c.base_normals){out.base_normals.reserve(capacity);out.base_normals=current.base_normals;}
   if(std::any_of(layers.begin(),layers.end(),[](const auto &l){return !l.detail.ridge.empty();})){
     out.ridge.reserve(capacity);out.ridge=current.ridge;out.ridge.resize(t.edges.size());
+  }
+  if(std::any_of(layers.begin(),layers.end(),[](const auto &l){return !l.detail.complexion.empty();})){
+    out.complexion.reserve(capacity);out.complexion=current.complexion;out.complexion.resize(t.edges.size());
   }
   for(uint32_t i=0;i<t.edges.size();++i){
     if((i&4095)==0&&stop.stop_requested())return {};

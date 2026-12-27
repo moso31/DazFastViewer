@@ -29,6 +29,19 @@ static void joint_region_selection() {
   require(runtime::selection_region({0,3},{1,-1},multi,regions,true).joint==5,"脚趾多选受集合顺序影响");
   multi={{0,8},{1,4}};require(runtime::selection_region({0,2},{1,4},multi,regions,true).joint==2,"Ctrl 借用了另一只脚或另一角色的三级选择");
   const auto world=ir::Transform::translate({100,-20,5});
+  {
+    auto local=regions;
+    local[0].surfaces={-1,-1,runtime::left_areola,-1,runtime::right_areola};
+    require(runtime::hover_region({0,2},-1,-1,local).joint==runtime::left_areola&&
+            runtime::selection_region({0,4},{0,2},{},local,true).joint==runtime::right_areola&&
+            runtime::hover_region({1,2},0,2,local).joint==-1,"局部选区层级或左右归属错误");
+    const auto b=runtime::joint_region_bounds(mesh,world,local[0],runtime::left_areola);
+    require(!b.empty&&b.minimum==ir::Vec3{106,-10,7}&&b.maximum==ir::Vec3{107,-9,8},"局部选区取景没有应用实例变换");
+    auto changed=mesh;changed.positions[6].z=0;
+    require(runtime::joint_region_bounds(changed,world,local[0],runtime::left_areola).minimum.z==5,"局部取景未跟随姿态");
+    changed.hidden_polygons={2};
+    require(runtime::joint_region_bounds(changed,world,local[0],runtime::left_areola).empty,"被附件隐藏的本体仍可聚焦");
+  }
   auto bounds=runtime::joint_region_bounds(mesh,world,parts,3,&skin);
   require(!bounds.empty&&bounds.minimum==ir::Vec3{104,-10,7}&&bounds.maximum==ir::Vec3{117,-9,8},"父脚趾聚焦没有包含后代或丢失世界变换");
   bounds=runtime::joint_region_bounds(mesh,world,parts,9,&skin);

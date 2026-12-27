@@ -7,17 +7,18 @@ struct ProgressMesh {
   const std::vector<EdgeLink> &edges;
   std::stop_token stop;
   Focus focus;
+  const LocalRelief &relief;
   size_t limit;
   std::vector<EdgeLink> links;
   std::vector<uint32_t> source;
   Detail frame;
 
-  bool visit(const Face &f,int depth){
+  bool visit(const Face &f,int depth,float margin){
     if(stop.stop_requested())return false;
     if(f.zone!=Zone::none&&depth<38){
       const auto [i,j,k]=f.vertices;
       const SplitEdge e(points[source[i]].view,points[source[j]].view,points[source[k]].view);
-      if(e.visible(view)&&e.size>focus.step(view,e.centre,e.size)){
+      if(e.visible(view,margin)&&e.size>focus.step(view,e.centre,e.size,margin)){
         const auto a=f.vertices[e.side],b=f.vertices[(e.side+1)%3];
         if(const auto m=SampleTable::find(edges,source[a],source[b])){
           auto id=SampleTable::find(links,a,b);
@@ -27,7 +28,7 @@ struct ProgressMesh {
             id=uint32_t(source.size());source.push_back(m);
             links.push_back({0,std::min(a,b),links[hi].head});links[hi].head=id;
           }
-          for(const auto &child:divide(f,e.side,id))if(!visit(child,depth+1))return false;
+          for(const auto &child:divide(f,e.side,id))if(!visit(child,depth+1,margin))return false;
           return true;
         }
       }
@@ -46,7 +47,10 @@ struct ProgressMesh {
       source.resize(n);std::iota(source.begin(),source.end(),0u);
       links.assign(n,{});frame.faces.clear();
       bool done=true;
-      for(const auto &f:base.faces)if(!visit(f,0)){done=false;break;}
+      for(const auto &f:base.faces){
+        const auto [a,b,c]=f.vertices;
+        if(!visit(f,0,relief.face(f.zone,points[a],points[b],points[c]))){done=false;break;}
+      }
       if(done){
         if(source.size()-n<last+last/2)return false;
         stitch(frame,links,stop);

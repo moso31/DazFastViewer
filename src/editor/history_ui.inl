@@ -26,6 +26,7 @@
     result.special=target;if(target==-4){result.object=group;return result;}
     if(target>=0&&size_t(target)<document_->catalog.targets.size()){
       const auto &t=document_->catalog.targets[target];result.object=t.id;result.special=-1;
+      if(runtime::local_surface(joint))result.joint=joint==runtime::left_areola?"@surface/left-areola":"@surface/right-areola";
       if(joint>=0)for(const auto &skin:document_->skeletons.skins)if(skin.instance==t.instance&&size_t(joint)<skin.joints.size())result.joint=skin.joints[joint].id;
     }else if(target<=-5&&size_t(-5-target)<document_->loaded.scene.instances.size()){result.object=document_->loaded.scene.instances[size_t(-5-target)].id;result.special=-5;}
     return result;

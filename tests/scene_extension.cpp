@@ -54,6 +54,14 @@ static void inactive_scene_morphs(const fs::path &folder){
   s.values[0].micro_skin.pore_rim=8.5;s.values[0].micro_skin.pore_warp=6.75;s.values[0].micro_skin.ridge_warp=8.5;
   s.parameter_settings[d.catalog.targets[0].id]["parameters//micro_skin/pore_depth"]={false,0,12,.05};
   s.values[0].micro_skin.detail_range=32;
+  s.values[0].micro_skin.breast_mode=2;s.values[0].micro_skin.breast_seed=28271;
+  s.values[0].micro_skin.duct_count=21;s.values[0].micro_skin.duct_depth=12.75;
+  s.values[0].micro_skin.nipple_tip=-2.35;s.values[0].micro_skin.nipple_shoulder=1.3;
+  s.values[0].micro_skin.nipple_indent=.46;s.values[0].micro_skin.nipple_base=-.23;s.values[0].micro_skin.nipple_oval=-.4;
+  s.values[0].micro_skin.nipple_folds=2.25;s.values[0].micro_skin.nipple_root_folds=.55;
+  s.values[0].micro_skin.nipple_mid_folds=4.8;s.values[0].micro_skin.nipple_fold_density=1.7;
+  s.values[0].micro_skin.gland_height=6.5;s.values[0].micro_skin.areola_pigment=0;
+  s.parameter_settings[d.catalog.targets[0].id]["parameters//micro_skin/duct_depth"]={false,0,7,.025};
   s.values[0].micro_skin.foot_fold_seed=12879;s.values[0].micro_skin.foot_ridge_seed=3940;
   s.values[0].micro_skin.fold_seed=28019;
   s.values[0].micro_skin.ridge_seed=169;
@@ -74,6 +82,8 @@ static void inactive_scene_morphs(const fs::path &folder){
   {
     auto old=expected;auto &p=old["objects"][object]["micro_skin"];
     p.erase("pore_rim");
+    p.erase("breast_mode");p.erase("breast_seed");p.erase("duct_count");p.erase("duct_depth");p.erase("gland_height");p.erase("areola_pigment");
+    for(auto name:{"nipple_tip","nipple_shoulder","nipple_base","nipple_indent","nipple_oval","nipple_mid_folds","nipple_fold_density"})p.erase(name);
     p.erase("foot_fold_seed");p.erase("foot_ridge_seed");p.erase("detail_range");p.erase("fold_seed");p.erase("ridge_seed");
     for(const auto &field:skin::fields)if(field.legacy)p.erase(field.key);
     p["coarse"]=2.7;p["fine_warp"]=.31;p["grain"]=1.27;
@@ -82,6 +92,10 @@ static void inactive_scene_morphs(const fs::path &folder){
     check(skin.pore_rim==1&&skin.pore_depth==32.25,"旧场景的孔缘没有使用默认高度或覆盖了孔深");
     check(skin.foot_fold_seed==0&&skin.foot_ridge_seed==0,"旧场景未采用足部种子默认值");
     check(skin.detail_range==1,"旧场景改变了细节距离");
+    check(skin.nipple_tip==0&&skin.nipple_base==0&&skin.nipple_oval==0&&skin.nipple_folds==2.25&&skin.nipple_root_folds==2.25&&
+          skin.nipple_mid_folds==1&&skin.nipple_fold_density==1,"旧场景的褶皱深度没有同时传给端面和根部");
+    check(skin.breast_mode==1&&skin.duct_count==7&&skin.duct_depth==1&&skin.breast_seed==0&&skin.areola_pigment==1,
+          "旧场景的乳晕结构没有使用自动适配默认值");
     check(skin.fold_seed==0&&skin.ridge_seed==0,"旧场景未使用默认手部种子");
     check(skin.chest_depth==2.7&&skin.genital_depth==2.7&&skin.chest_fine_warp==.31&&skin.genital_grain==1.27,
           "旧场景未保留原有身体沟槽设置");

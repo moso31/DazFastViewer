@@ -2,20 +2,20 @@
   uint64_t physics_command_sequence_=0;
   void bind_physics() {
     if(!physics_panel_)return;
-    const bool eligible=!loading_&&document_&&selected_>=0&&selected_joint_<0&&selected_light_<0&&hierarchy_->selectedItems().size()==1&&physics_eligible(*document_,size_t(selected_));
+    const bool eligible=!loading_&&document_&&selected_>=0&&selected_joint_==-1&&selected_light_<0&&hierarchy_->selectedItems().size()==1&&physics_eligible(*document_,size_t(selected_));
     physics_panel_->setVisible(eligible);if(!eligible)return;
     const auto &target=document_->catalog.targets[size_t(selected_)];const auto &mesh=document_->loaded.scene.meshes[document_->loaded.scene.instances[target.instance].mesh];
     auto slots=mesh.material_slots;if(slots.empty())slots.push_back("#0");
     physics_panel_->bind(snapshot_.values[size_t(selected_)].physics,slots);
   }
   void change_physics(runtime::PhysicsObjectSettings value) {
-    if(loading_||!document_||selected_<0||selected_joint_>=0)return;
+    if(loading_||!document_||selected_<0||selected_joint_!=-1)return;
     auto &current=snapshot_.values[size_t(selected_)].physics;value.run_sequence=current.run_sequence;value.reset_sequence=current.reset_sequence;if(current==value)return;const bool filter_change=current.enabled!=value.enabled;
     auto edit=history_edit(QStringLiteral("修改物理参数"));current=std::move(value);send();if(filter_change&&physics_only_->isChecked())QTimer::singleShot(0,this,[this]{refresh_physics_filter();});
   }
 
   void simulate_physics(bool reset) {
-    if(loading_||!document_||selected_<0||selected_joint_>=0)return;
+    if(loading_||!document_||selected_<0||selected_joint_!=-1)return;
     auto &value=snapshot_.values[size_t(selected_)].physics;if(!value.enabled)return;
     value.paused=false;const auto sequence=std::max({physics_command_sequence_,value.run_sequence,value.reset_sequence})+1;physics_command_sequence_=sequence;if(reset)value.reset_sequence=sequence;else value.run_sequence=sequence;send();
   }

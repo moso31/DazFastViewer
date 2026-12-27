@@ -32,7 +32,7 @@
 
 namespace {
 struct Options {
-  bool micro_skin_check=false;
+  bool micro_skin_check=false,complexion_check=false;
   bool prune_hidden=false;
   bool displacement_check=false,bump_scale_check=false,graft_check=false,graft_scale_check=false,render_subdivision=false,emission_check=false;
   bool raw_sampling=false,devices=false,smoke=false,benchmark=false,medium=true,readback=false,inspect=false,strict=false,fullscreen=false,help=false,dump_shaders=false,export_scene=false,material_delta_check=false;
@@ -62,6 +62,7 @@ Options parse(int argc,char **argv) {
     else if(arg=="--displacement-check") o.displacement_check=true;
     else if(arg=="--bump-scale-check") o.bump_scale_check=true;
     else if(arg=="--micro-skin-check") o.micro_skin_check=true;
+    else if(arg=="--micro-complexion-check") o.micro_skin_check=o.complexion_check=true;
     else if(arg=="--graft-check") o.graft_check=true;
     else if(arg=="--graft-scale-check") o.graft_scale_check=true;
     else if(arg=="--dump-shaders") o.dump_shaders=true;
@@ -440,6 +441,7 @@ int wmain(int argc,wchar_t **wide_argv) {
                <<"  --prune-hidden  仅上传可见对象及其使用的材质资源\n"
                <<"  --displacement-check  GPU 置换、同步与缩放回归\n"
                <<"  --micro-skin-check  局部微观几何与细毛渲染回归\n"
+               <<"  --micro-complexion-check  独立色板验证局部色素、粗糙度及恢复\n"
                <<"  --graft-scale-check --file test7.duf  big_01 / Right Breast 2 的 80% 到 8000% 回归\n"
                <<"  --dump-shaders  导出材质图和绑定诊断，不创建窗口或执行渲染\n"
                <<"  --export-scene  无需 GPU 导出参考场景、相机、灯光及材质参数\n"
@@ -464,7 +466,7 @@ int wmain(int argc,wchar_t **wide_argv) {
     }
     if(options.displacement_check) return dfv::displacement_check(select_device(options.backend),std::filesystem::absolute(options.output));
     if(options.bump_scale_check) return dfv::bump_scale_check(select_device(options.backend),std::filesystem::absolute(options.output));
-    if(options.micro_skin_check) return dfv::micro_skin_check(select_device(options.backend),std::filesystem::absolute(options.output));
+    if(options.micro_skin_check) return dfv::micro_skin_check(select_device(options.backend),std::filesystem::absolute(options.output),options.complexion_check);
     if(options.graft_check) return dfv::graft_check(select_device(options.backend),std::filesystem::absolute(options.output),options.prune_hidden);
     if(options.graft_scale_check) return dfv::graft_scale_check(select_device(options.backend),options.file,options.content_roots,std::filesystem::absolute(options.output));
     return run(options,select_device(options.backend));

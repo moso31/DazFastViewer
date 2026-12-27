@@ -7,7 +7,7 @@ struct Focus {
   std::vector<size_t> visible;
   float x=.5f,y=.5f,focus_depth=0,radius2=1,scale=1,outer=1;
   bool locate(const Surface &s,const View &v,const std::vector<Vertex> &points,
-              int tiles,std::stop_token stop){
+              int tiles,std::stop_token stop,const LocalRelief &relief){
     n=tiles;depth.assign(n*n,Hit{});
     auto project=[&](Vec3 p){
       const float iz=1/p.z;
@@ -19,7 +19,8 @@ struct Focus {
       if(face.zone==Zone::none)continue;
       const auto [i,j,k]=face.vertices;
       const auto p=points[i].view,q=points[j].view,r=points[k].view;
-      if(v.outside(p)&v.outside(q)&v.outside(r))continue;
+      const float margin=relief.face(face.zone,points[i],points[j],points[k]);
+      if(v.outside(p,margin)&v.outside(q,margin)&v.outside(r,margin))continue;
       visible.push_back(index);
       auto hit=[&](int t,int l,float z){
         auto &d=depth[t*n+l];
@@ -93,14 +94,14 @@ struct Focus {
     const float outside=std::max({0.f,-u,u-1,-w,w-1});
     return v.span(p.z)*std::min(outer*(1+4*outside),scale*(1+(dx*dx+dy*dy)/radius2));
   }
-  float step(const View &v,Vec3 p,float size)const{
+  float step(const View &v,Vec3 p,float size,float margin)const{
     if(p.z<.001f)return p.z+size>.001f?v.span(focus_depth)*outer:size;
     const float u=.5f+.5f*p.x/(p.z*v.hx),w=.5f+.5f*p.y/(p.z*v.hy);
     const int i=int(std::clamp(u*n,0.f,float(n-1))),j=int(std::clamp(w*n,0.f,float(n-1)));
     // 斜视时分区边缘可能比中心远得多。只按同一命中面的斜率放宽遮挡，
     // 不借用邻区的背景深度，以免远处皮肤消耗前景的细分预算。
     const auto &d=depth[j*n+i];
-    const float front=p.z-.4f-size*1.25f;
+    const float front=p.z-.4f-size*1.25f-margin;
     if(front>d.z*1.14f){
       const float ratio=1+d.dx*(u-(i+.5f)/n)+d.dy*(w-(j+.5f)/n);
       if(front*std::max(.33f,ratio)>d.z*1.14f)return size;

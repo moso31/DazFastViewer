@@ -1,4 +1,5 @@
 #include "skin/relief.h"
+#include "skin/breast.h"
 #include "skin/vertex_pages.h"
 #include "runtime/graft_surface.h"
 #include "runtime/view_cache.h"
@@ -320,7 +321,7 @@ void profile(){
   }
   require(limb>1.8*belly&&difference>1,"腹部过粗或趾甲与指甲相同");
   // 分别改变每一级纹路，确认另外两组和保护区域保持逐点一致。
-  for(const auto &field:fields)if(field.legacy){
+  for(const auto &field:fields)if(field.legacy&&(std::string_view(field.key).starts_with("chest_")||std::string_view(field.key).starts_with("genital_"))){
     const bool chest=std::string_view(field.key).starts_with("chest_");
     auto local=defaults,body=defaults;local.*field.value=2.2;body.*field.legacy=2.2;
     for(auto zone:{Z::chest,Z::areola,Z::genital,Z::abdomen,Z::limb,Z::none}){
@@ -910,8 +911,188 @@ void pan_check(const Surface &s,const ir::Transform &xf,Profile profile,CameraSt
     }
   }
 }
+void breast_test(){
+  BreastFrame f{{30,0,0},{1,0,0},{0,1,0}},hd=f;hd.hd=true;
+  Profile p;p.lod=0;p.hair=false;p.pore_depth=p.pore_density=0;
+  const BreastPattern body(f,p,0),legacy(hd,p,0),other(f,p,1);
+  auto full=p;full.breast_mode=3;BreastPattern both(hd,full,0);
+  auto off=p;off.duct_count=0;BreastPattern none(f,off,0);
+  auto deep=p;deep.duct_depth=12;BreastPattern more(f,deep,0);
+  auto no_glands=p;no_glands.gland_height=0;BreastPattern bare(f,no_glands,0);
+  int glands=0,ducts=0,different=0;
+  for(int i=-210;i<=210;++i)for(int j=-210;j<=210;++j){
+    const auto q=f.origin+P{.1f*i,.1f*j,0};
+    const auto a=body.sample(q,.006f,0,p),b=legacy.sample(q,.006f,0,p),c=both.sample(q,.006f,0,full);
+    require(a.height==c.height&&a.complexion==c.complexion,"完整结构随是否有附件改变");
+    require(std::isfinite(a.height)&&std::isfinite(a.complexion.x),"结构出现无效数值");
+    if(length(q-f.origin)>5)require(b.height==0&&b.complexion==ir::Vec2{},"HD 自动模式叠加了已有的根部或乳晕");
+    if(length(q-f.origin)>20)require(a.height==0&&a.complexion==ir::Vec2{},"乳晕边界未恢复原皮肤");
+    const auto surrounding=bare.sample(q,.006f,0,no_glands);
+    if(a.height-surrounding.height>.05f){
+      ++glands;require(a.complexion.y<surrounding.complexion.y-.01f,"隆起与粗糙度位置不一致");
+    }
+    const auto plain=none.sample(q,.006f,0,off);
+    if(plain.height-a.height>.001f){
+      ++ducts;
+      require(a.complexion.x>plain.complexion.x&&length(q-f.origin)<3,"乳管口位置或材质错误");
+      require(std::abs(plain.height-more.sample(q,.006f,0,deep).height-12*(plain.height-a.height))<.00001f,
+              "乳管口深度倍率被截断");
+      require(body.sample(q,.9f,0,p).height==none.sample(q,.9f,0,off).height,"远距离未滤除微小开口");
+    }
+    different+=a.height!=other.sample(q,.006f,0,p).height;
+  }
+  require(glands>100&&ducts>1&&different>100,"缺少隆起、乳管口或左右布局雷同");
+  // 单独检查没有大轮廓、开口和腺体的区域，避免用个别深坑掩盖大面积平坦。
+  auto texture=off;
+  texture.nipple_height=texture.nipple_folds=texture.nipple_root_folds=texture.nipple_mid_folds=texture.gland_height=0;
+  BreastPattern patch(f,texture,0);
+  auto smooth_patch=texture;
+  smooth_patch.chest_depth=smooth_patch.chest_fine=smooth_patch.chest_grain=0;
+  {
+    auto shape=smooth_patch;shape.nipple_height=1;
+    auto at=[&](const Profile &p,float x,float y=0){return BreastPattern(f,p,0).sample(f.origin+P{x,y,0},.06f,0,p).height;};
+    auto tip=shape;tip.nipple_tip=1;
+    auto narrow=shape;narrow.nipple_tip=-1;
+    require(at(tip,1.5f)>at(shape,1.5f)&&at(narrow,1.5f)<at(shape,1.5f),"顶部饱满度未改变截面");
+    auto shoulder=shape;shoulder.nipple_shoulder=1;
+    auto base=shape;base.nipple_base=1;
+    require(at(shoulder,3)>at(shape,3)&&at(base,4.5f)>at(shape,4.5f)&&at(base,0)==at(shape,0),"侧壁或根部形状串值");
+    auto indent=shape;indent.nipple_indent=1;
+    require(at(indent,0)<.03f&&at(indent,3)==at(shape,3),"端面凹陷未局限在中心");
+    auto oval=shape;oval.nipple_oval=1;
+    require(std::abs(at(oval,3)-at(shape,2))<.00001f&&at(oval,0,3)==at(shape,0,3),"横向拉伸影响了纵向");
+    oval.nipple_oval=-1;
+    require(std::abs(at(oval,0,3)-at(shape,0,2))<.00001f&&at(oval,3)==at(shape,3),"纵向拉伸影响了横向");
+    auto folds=smooth_patch;folds.nipple_mid_folds=1;
+    auto dense=folds;dense.nipple_fold_density=2;
+    auto zero=folds;zero.nipple_fold_density=0;
+    auto strong=folds;strong.nipple_mid_folds=8;
+    auto root=smooth_patch;root.nipple_root_folds=2;
+    auto main=smooth_patch;main.nipple_folds=2;
+    int up=0,down=0,changes=0,dense_changes=0,roots=0;
+    double sum=0;
+    for(int j=-50;j<=50;j+=2){
+      float prev=0,prev_dense=0;
+      for(int i=-59;i<=59;++i){
+        const float x=i*.1f,y=j*.1f,r=std::hypot(x,y);
+        const float mid=at(folds,x,y),d=at(dense,x,y);
+        require(at(zero,x,y)==0&&std::abs(at(strong,x,y)-8*mid)<.00001f,"中褶深度被截断或密度为零未关闭");
+        if(r<1.8f)require(at(root,x,y)==0,"根部加深影响了端面中心");
+        if(r>3.7f)require(at(main,x,y)==0,"端面主沟加深影响了根部");
+        if(r>4&&std::abs(at(root,x,y))>.05f)++roots;
+        if(r<5){
+          up+=mid>.012f;down+=mid<-.012f;sum+=mid;
+          changes+=prev*mid<0;dense_changes+=prev_dense*d<0;
+        }
+        prev=mid;prev_dense=d;
+      }
+    }
+    require(roots>100&&up>200&&down>200&&std::abs(sum)<15,"中型褶皱缺少起伏或整体过度下陷");
+    require(changes>150&&dense_changes>changes*1.4,"提高密度后没有增加中型褶皱");
+    auto unchanged=p;unchanged.nipple_root_folds=5;unchanged.nipple_tip=-2;unchanged.nipple_oval=2;unchanged.nipple_indent=3;
+    BreastPattern hd_shape(hd,unchanged,0);
+    for(int j=0;j<60;++j){
+      auto q=f.origin+P{j*.1f,.7f,0};
+      require(hd_shape.sample(q,.06f,0,unchanged).height==legacy.sample(q,.06f,0,p).height,"自动模式改变了 HD 附件原有轮廓");
+    }
+  }
+  for(float y:{0.f,4.f,8.f,12.f})for(float step:{.06f,.13f}){
+    int raised=0,lowered=0;
+    for(int j=-20;j<=20;++j)for(int i=-20;i<=20;++i){
+      const auto q=f.origin+P{i*.1f,y+j*.1f,0};
+      const auto a=patch.sample(q,step,0,texture),b=patch.sample(q,step,0,smooth_patch);
+      require(b.height==0,"局部皮丘未跟随胸部纹理开关");
+      raised+=a.height>.02f;lowered+=a.height<-.02f;
+      if(std::abs(a.height)>.04f)require(a.complexion!=b.complexion,"皮丘缺少对应的局部材质");
+    }
+    require(raised>100&&lowered>100,"局部只有少数点状起伏");
+  }
+  // Test7 的完整结构在 5 倍高度下曾出现等高平台。去掉细纹后单独检查轮廓，
+  // 不能依赖一个中心凹坑把原本平坦的截面误判为有曲率。
+  for(double height:{1.,5.}){
+    auto shape=off;shape.nipple_height=height;shape.nipple_folds=shape.nipple_root_folds=shape.nipple_mid_folds=shape.gland_height=0;
+    shape.chest_depth=shape.chest_fine=shape.chest_grain=0;
+    BreastPattern surface(f,shape,0);
+    auto h=[&](P p){return surface.sample(f.origin+p,.06f,0,shape).height;};
+    for(P axis:{P{1,0,0},P{0,1,0},P{-1,0,0},P{0,-1,0}}){
+      require(h({})-h(axis*1.8f)>.095f*height&&h(axis*1.8f)>h(axis*3.5f),"端面出现平顶或折返");
+      // 偏心轮廓各方向的根部半径不同，逐段检查斜率能否平滑回到零。
+      float prev=h(axis*3.5f),slope=h(axis*3.4f)-prev;
+      for(int j=36;j<=62;++j){
+        const float next=h(axis*(.1f*j)),drop=prev-next;
+        require(drop>=0&&std::abs(drop-slope)<.006f*height,"根部出现折返或硬边");
+        prev=next;slope=drop;
+      }
+      require(prev==0&&slope==0,"轮廓在根部未回到基面");
+    }
+  }
+  // 用不同的采样原点覆盖开口落在网格空隙的情况。确认普通精度仍能分辨多个独立凹点。
+  for(float step:{.06f,.13f})for(int k=0;k<4;++k){
+    std::vector<P> points;
+    float deepest=0;
+    for(float y=-3+.24f*k*step;y<3;y+=step)for(float x=-3+.19f*k*step;x<3;x+=step){
+      const auto q=f.origin+P{x,y,0};
+      const float depth=none.sample(q,step,0,off).height-body.sample(q,step,0,p).height;
+      deepest=std::max(deepest,depth);
+      if(depth>.055f&&
+         std::none_of(points.begin(),points.end(),[&](P pt){return length(q-pt)<.55f;}))points.push_back(q);
+    }
+    require(points.size()>=5&&deepest>.17f,"实际采样步长下乳管口丢失过多或过浅");
+  }
+  // 合成试片检查未命中、缓存、形变和历史拼接。局部位置来自静止网格，与材质 UV 独立。
+  auto s=plane(Zone::chest);for(auto &point:s.rest)point.x+=.030f;
+  Settings cfg{p};cfg.retain_samples=true;
+  auto c=camera(.008f);
+  auto missing=refine(s,{},c,cfg);
+  require(missing.complexion.empty(),"未知拓扑不应生成局部材质");
+  s.breasts[0]=f;
+  auto first=refine(s,{},c,cfg);
+  require(first.samples&&first.complexion.size()==first.positions.size()&&first.positions!=missing.positions,"本体微观结构未写入几何或属性");
+  const auto n=first.complexion.size();
+  require(first.bytes()>=first.samples->bytes()+n*sizeof(ir::Vec2),"缓存遗漏局部属性");
+  cfg.previous=first.samples;
+  auto again=refine(s,{},c,cfg);
+  require(again.reused>0&&again.complexion==first.complexion&&again.positions==first.positions,"命中缓存后局部结构发生变化");
+  for(auto &face:s.faces)face.uv.fill({.8f,.4f});
+  for(auto &pt:s.positions)pt.x+=.012f;
+  c.transform.value[3]=.012f;cfg.previous.reset();
+  auto moved=refine(s,{},c,cfg);
+  auto peak=[](const auto &d){float f=0;for(auto q:d.complexion)f=std::max(f,q.x);return f;};
+  require(std::abs(peak(first)-peak(moved))<.005f,"换 UV 或平移后局部位置漂移");
+  c.transform.value[3]=.014f;auto next=refine(s,{},c,cfg);
+  const Detail *history[]={&moved};auto display=compose(s.faces,{},c,next,history);
+  require(display.complexion.size()==display.positions.size()&&peak(display)>.1f,"历史视图没有移交局部材质");
+  cfg.profile.breast_mode=0;
+  require(refine(s,{},c,cfg).complexion.empty(),"关闭后仍分配局部材质");
+
+  // Test7 从下方近看，中心在画面下沿外约 1 毫米，沿法线隆起后移入视口。
+  // 直接测量中心附近的实际位移，防止仅扩大细分区域、仍按基面位置抹掉高度。
+  auto tilted=plane(Zone::chest);tilted.breasts[0]=f;
+  const P centre{0,-.00535f,0},normal{0,.8f,-.6f},up{0,.6f,.8f};
+  for(auto &x:tilted.rest)x.x+=.030f;
+  for(auto &x:tilted.positions)x=centre+P{x.x,0,0}+up*x.y;
+  Settings close{off};close.profile.lod=2;close.profile.nipple_height=5;
+  close.profile.nipple_folds=close.profile.nipple_root_folds=close.profile.nipple_mid_folds=close.profile.gland_height=0;
+  close.profile.chest_depth=close.profile.chest_fine=close.profile.chest_grain=0;
+  close.lod.first_budget=16000;close.lod.levels[2].grid=550;
+  int previews=0;
+  auto verify=[&](const Detail &d){
+    int samples=0;
+    for(auto pt:d.positions){
+      const auto delta=(pt+d.origin-centre)*1000.f;
+      if(std::abs(delta.x)>.35f||std::abs(dot(delta,up))>.35f)continue;
+      ++samples;
+      require(dot(delta,normal)>5.4f,"移入画面的隆起仍按基面位置被裁掉");
+    }
+    require(samples>=6,"移入画面的隆起没有分配细分采样点");
+  };
+  close.preview=[&](Detail &&d,int){verify(d);++previews;};
+  auto oblique=refine(tilted,{},camera(.010f),close);
+  verify(oblique);require(previews>0,"缺少斜视预览检查");
+  require(topology(oblique.faces)==topology(tilted.faces),"扩大局部采样区后产生破面");
+}
 // 可选真实 DUFEX 验证只读取数据，不保存场景或渲染角色。
-void inspect(const char *file,const char *project,bool pan){
+void inspect(const char *file,const char *project,bool pan,bool breast=false){
   nlohmann::json config;std::ifstream(project)>>config;
   std::vector<std::filesystem::path> paths;for(auto &r:config.at("content_roots"))paths.push_back(std::filesystem::u8path(r.get<std::string>()));
   auto loaded=editor::load_scene_extension(std::filesystem::u8path(file),paths,1);
@@ -924,6 +1105,82 @@ void inspect(const char *file,const char *project,bool pan){
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   poses.evaluate(snapshot.values,snapshot.poses);
+  if(breast){
+    bool body=false,hd=false;
+    for(auto &m:scene.meshes){
+      if(!figure(m)&&!m.graft_target_vertices)continue;
+      const auto index=size_t(&m-scene.meshes.data());
+      const auto &rest=doc.loaded.scene.meshes[index].positions;
+      Surface s;s.append(m,m.triangles,{},0,rest);
+      if(!s.breasts[0])continue;
+      std::vector<runtime::JointRegions> regions(1);
+      runtime::local_surfaces(regions[0],doc.loaded.scene.meshes[index]);
+      require(regions[0].surfaces.empty()==s.breasts[0].hd,"本体选区被套用到 HD 附件或未生成");
+      for(const auto &frame:s.breasts){
+        require(bool(frame),"一侧缺少参考点");
+        const auto zone=frame.hd?Zone::areola:Zone::chest;
+        float nearest=100;uint32_t v=0;
+        for(const auto &face:s.faces)if(face.zone==zone)for(auto j:face.vertices){
+          const auto d=length(rest.at(j)*1000-frame.origin);
+          if(d<nearest){nearest=d;v=j;}
+        }
+        if(nearest>1&&!frame.hd)continue; // 被附件遮住的宿主
+        require(nearest<.01f,"端面不在可见面组内");
+        if(!frame.hd){
+          const int key=frame.origin.x>0?runtime::left_areola:runtime::right_areola;
+          const auto bounds=runtime::joint_region_bounds(m,{},regions[0],key);
+          require(!bounds.empty&&length(bounds.maximum-bounds.minimum)<.1f,"本体局部聚焦退回整人或空选区");
+          size_t hits=0;
+          for(size_t t=0;t<m.triangles.size();++t){
+            const auto &face=m.triangles[t];
+            if(!m.draws(face)||std::find(face.vertices.begin(),face.vertices.end(),v)==face.vertices.end())continue;
+            const runtime::PickHit hit{0,int(t)};
+            require(runtime::hover_region(hit,-1,-1,regions).joint==key&&runtime::selection_region(hit,{}, {},regions,true).joint==key,
+                    "原生局部悬停和点击不一致");
+            ++hits;
+          }
+          require(hits>0,"原生局部没有可拾取面");
+          std::cout<<"local "<<key<<" triangles "<<std::count(regions[0].surfaces.begin(),regions[0].surfaces.end(),key)
+                   <<" diagonal_mm "<<length(bounds.maximum-bounds.minimum)*1000<<std::endl;
+        }
+        s.rest=rest;s.positions=m.positions;
+        P normal{};
+        for(const auto &face:s.faces)if(std::find(face.vertices.begin(),face.vertices.end(),v)!=face.vertices.end()){
+          const auto [i,j,k]=face.vertices;
+          normal=normal+unit(cross(m.positions[j]-m.positions[i],m.positions[k]-m.positions[i]));
+        }
+        normal=unit(normal);
+        const auto right=unit(cross(normal,{0,0,1})),up=cross(right,normal),eye=m.positions[v]+normal*.011f;
+        auto c=camera(.011f);c.width=256;c.height=224;
+        c.transform.value={right.x,up.x,-normal.x,eye.x,right.y,up.y,-normal.y,eye.y,right.z,up.z,-normal.z,eye.z};
+        Settings cfg;cfg.profile.enabled=true;cfg.profile.hair=false;cfg.profile.lod=1;cfg.local_origin=true;
+        cfg.retain_samples=true;
+        auto a=refine(s,{},c,cfg);cfg.profile.breast_mode=0;auto b=refine(s,{},c,cfg);
+        require(!a.complexion.empty()&&b.complexion.empty()&&a.samples&&b.samples,"实际面组缺少局部结构或网格样本");
+        // 开启隆起后，画面边缘会额外分割。沿二分边对应同一基面位置，不能按数组下标比较。
+        const auto &edges=a.samples->edges;
+        std::vector<uint32_t> match(edges.size(),UINT32_MAX);
+        for(uint32_t i=0;i<edges.size();++i){
+          if(i<s.positions.size())match[i]=i;
+          if(match[i]==UINT32_MAX)continue;
+          for(auto j=edges[i].head;j;j=edges[j].next){
+            const auto other=match[edges[j].other];
+            if(other==UINT32_MAX)continue;
+            if(auto id=SampleTable::find(b.samples->edges,match[i],other))match[j]=id;
+          }
+        }
+        size_t hits=0;float offset=0;
+        for(size_t j=0;j<edges.size();++j)if(match[j]!=UINT32_MAX&&a.complexion[j]!=ir::Vec2{}){
+          ++hits;offset=std::max(offset,1000*length(a.positions[j]-b.positions[match[j]]));
+        }
+        std::cout<<"breast "<<(frame.hd?"HD":"native")<<" vertex "<<v<<" changed "<<hits<<" peak_mm "<<offset
+                 <<" attribute_bytes "<<a.complexion.size()*sizeof(ir::Vec2)<<" sample_ms "<<a.sample_ms<<" off_ms "<<b.sample_ms<<std::endl;
+        require(hits>100&&offset>.005f&&(frame.hd?offset<.32f:offset>.8f),"实际网格局部结构未生效或旧 HD 出现重复隆起");
+        (frame.hd?hd:body)=true;
+      }
+    }
+    require(body&&hd,"该验证场景应同时包含原生及 HD 两种可见曲面");return;
+  }
   if(pan){
     require(snapshot.view.has_value(),"文件没有保存机位");
     const auto &v=*snapshot.view;
@@ -1011,6 +1268,9 @@ void inspect(const char *file,const char *project,bool pan){
 }
 }
 int main(int argc,char **argv)try{
+  if(argc==4&&std::string_view(argv[3])=="--breast-check"){inspect(argv[1],argv[2],false,true);return 0;}
+  breast_test();
+  if(argc==2&&std::string_view(argv[1])=="--breast-only"){std::cout<<"breast passed\n";return 0;}
   if(argc==4&&std::string_view(argv[3])=="--saved-pan"){inspect(argv[1],argv[2],true);return 0;}
   profile();tessellation();mid_ridges();hand_ridges();sweat_pores();hand_folds();finger_axis();foot_details();detail_distance();focus_preview();preview_hairs();progress_mesh();hand_distance();partial_view();adjacent_nails();closeup();weld();
   CameraState start;start.target={};start.yaw=0;start.pitch=-std::numbers::pi_v<float>*.5f;start.distance=.006f;

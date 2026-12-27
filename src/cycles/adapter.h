@@ -29,7 +29,7 @@ class CyclesAdapter {
   friend class editor::navigation::RayViewport;
   ccl::Scene &scene_;
   std::vector<ccl::Shader *> shaders_;
-  std::vector<bool> ridge_materials_;
+  std::vector<uint8_t> skin_materials_;
   std::vector<ir::Texture> textures_;
   std::vector<float> bump_distances_;
   std::vector<float> emission_strengths_;
@@ -60,7 +60,7 @@ class CyclesAdapter {
     ir::Transform placement,generated_placement;
     ir::Vec3 anchor;
     float reuse_mm,preview_mm;
-    size_t history_vertices=0,history_faces=0,history_ridge_vertices=0;
+    size_t history_vertices=0,history_faces=0,history_float2=0;
   };
   std::vector<SkinView> skin_views_;
   bool all_skin_views_=false;
@@ -103,7 +103,7 @@ class CyclesAdapter {
   std::vector<ir::Material> canonical_materials_;
   std::vector<ccl::Shader *> retired_shaders_;
   std::vector<int> texture_map_;
-  void material(ccl::Shader &shader,const ir::Material &value,float texel_distance=0,float emission_strength=0,bool ridge=false);
+  void material(ccl::Shader &shader,const ir::Material &value,float texel_distance=0,float emission_strength=0,uint8_t skin_flags=0);
 public:
   explicit CyclesAdapter(ccl::Scene &scene,bool final_render=false,bool prune_hidden=false,RenderQuality quality={}):scene_(scene),final_render_(final_render),prune_hidden_(prune_hidden),render_quality_(quality) {}
   void load(const ir::Scene &scene);

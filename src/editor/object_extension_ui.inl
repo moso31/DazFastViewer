@@ -119,7 +119,7 @@
       for(const auto &[key,value]:curve_settings)snapshot_.parameter_settings[document_->catalog.targets[size_t(t)].id][key]=value;
       send();bind_extension();
       // 只刷新已挂载行，年龄步进不重建数千项 Morph 目录。
-      if(selected_joint_<0){QSignalBlocker block(transform_[1]);transform_[1]->setValue(snapshot_.values[t].transform.translation_cm.y);}
+      if(selected_joint_==-1){QSignalBlocker block(transform_[1]);transform_[1]->setValue(snapshot_.values[t].transform.translation_cm.y);}
       parameters_->refresh(0);
       if(!missing.empty()){QStringList names;for(const auto &m:missing)names<<text(m);statusBar()->showMessage(QStringLiteral("部分生长参数不可用：")+names.join(QStringLiteral("、")),10000);}
     }catch(const std::exception &e){bind_extension();statusBar()->showMessage(text(e.what()),8000);}
@@ -139,7 +139,7 @@
       apply_parameters_->setEnabled(!pending_parameters_.empty());
       send();bind_extension();
       if(selected_>=0&&selected_light_<0&&std::find(result.edited.begin(),result.edited.end(),size_t(selected_))!=result.edited.end()){
-        if(selected_joint_<0){QSignalBlocker block(transform_[1]);transform_[1]->setValue(snapshot_.values[size_t(selected_)].transform.translation_cm.y);}
+        if(selected_joint_==-1){QSignalBlocker block(transform_[1]);transform_[1]->setValue(snapshot_.values[size_t(selected_)].transform.translation_cm.y);}
         parameters_->refresh(0);
       }
       if(!result.missing.empty()){
