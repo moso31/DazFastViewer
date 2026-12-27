@@ -104,7 +104,21 @@ static void skin_controls(QApplication &app){
   require(panel.edit_control("micro_skin/chest_depth",4.25)&&panel.edit_control("micro_skin/genital_warp",1.65)&&
           first.chest_depth==4.25&&first.genital_warp==1.65&&first.coarse==1&&first.chest_warp==1&&first.genital_depth==1,
           "胸部和外生殖部位的深度、扭曲未独立保存");
-  require(panel.edit_control("micro_skin/pore_depth",4.25)&&first.pore_depth==4.25,"毛孔深度被建议范围截断");
+  require(panel.edit_control("micro_skin/pore_depth",16)&&first.pore_depth==16,"毛孔深度滑条范围错误");
+  {
+    auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
+    auto *row=rows->itemWidget(rows->currentItem(),0);
+    auto *spin=row->findChild<QDoubleSpinBox *>("valueSpin");
+    auto *limit=row->findChild<QToolButton *>("rangeButton");
+    require(spin&&limit&&!limit->isChecked(),"毛孔深度默认限幅");
+    QTest::mouseClick(limit,Qt::LeftButton);spin->setValue(32.25);
+    require(first.pore_depth==1,"主动启用的范围未生效");
+    QTest::mouseClick(limit,Qt::LeftButton);
+    spin->setFocus();spin->selectAll();QTest::keyClicks(spin,"32.25");QTest::keyClick(spin,Qt::Key_Return);
+    require(first.pore_depth==32.25&&spin->value()==32.25,"关闭范围后仍截断毛孔深度");
+  }
+  require(first.pore_rim==1&&panel.edit_control("micro_skin/pore_rim",8.5)&&first.pore_rim==8.5&&first.pore_depth==32.25,
+          "孔缘高度未独立生效或被建议范围截断");
   require(panel.edit_control("micro_skin/hair_density",100)&&std::abs(first.hair_density*85-100)<1.e-5,"100% 生毛比例换算错误");
   require(panel.edit_control("micro_skin/hair_diameter",38)&&first.hair_diameter==2,"毛根直径单位换算错误");
   require(panel.edit_control("micro_skin/hair_length",2.24)&&first.hair_length==2,"毛发长度单位换算错误");
@@ -118,7 +132,7 @@ static void skin_controls(QApplication &app){
   require(!second.enabled&&panel.edit_control("micro_skin/enabled",1)&&panel.edit_control("micro_skin/ridge_warp",1.75)&&panel.edit_control("micro_skin/ridge_mid",1.3),"第二个角色参数不可用");
   require(second.ridge_mid==1.3&&first.ridge_mid==1&&second.ridge_warp==1.75&&first.ridge_warp==1&&second.pore_depth==1&&second.hair,"皮肤参数串到了其他角色");
   bind(first,"A");
-  require(first.pore_depth==4.25&&!first.hair&&first.scale_jitter==1.65&&second.scale_jitter==1,"切换角色后皮肤参数丢失");
+  require(first.pore_depth==32.25&&first.pore_rim==8.5&&second.pore_rim==1&&!first.hair&&first.scale_jitter==1.65&&second.scale_jitter==1,"切换角色后皮肤参数丢失");
   dfv::runtime::Target target;dfv::runtime::Properties values;
   std::vector<ParameterControl> controls;
   append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;});

@@ -60,5 +60,9 @@ struct RidgeBump {
 float height_mm(Zone zone,const Sample &s,RidgeBump *bump=nullptr);
 void ridge_bump(Zone zone,const Sample &s,RidgeBump &bump);
 float mid_height_mm(Zone zone,const Sample &s);
+// 以未开孔的局部表面为零点。先求原始截面再分别缩放两侧，避免改变孔口的过零位置。
+inline float pore_height_mm(float h,const Profile &p){
+  return h*float(h<0?p.pore_depth:p.pore_rim);
+}
 float follicle_depth_mm(float radius,float distance);
 }

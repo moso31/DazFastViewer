@@ -55,14 +55,15 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
     if(field.value==&skin::Profile::ridge_seed)c.detail="按整数取样。单独更换指腹和掌面细纹的走向、疏密和各区强弱。保留手部大褶和脚部纹路。";
     if(field.value==&skin::Profile::ridge_mid)c.detail="中景用逐像素凹凸补足手指、手掌和脚趾上网格无法表现的纹脊。0 关闭，1 默认，调高不增加细分。像素不足时自动淡出。需在渲染设置中启用“凹凸与法线”。";
     if(field.value==&skin::Profile::ridge_breaks)c.detail="控制细脊在褶皱边缘的转向、分支和间断。0 为连续纹脊。";
-    if(field.value==&skin::Profile::pore_depth)c.detail="同时调整毛囊开口和脊上汗孔的深度。0 可抹平凹陷，2 以上用于突出漏斗形轮廓。";
+    if(field.value==&skin::Profile::pore_depth)c.detail="同时调整毛囊开口和纹脊上汗孔的凹陷。0 抹平整个孔口，1 为默认深度。可直接输入超过 16 的倍率。加深时孔位、孔径和孔缘高度保持不变。";
+    if(field.value==&skin::Profile::pore_rim)c.detail="单独调整毛孔与汗孔的外缘隆起。1 为默认高度，0 保留凹陷并去掉隆起。毛孔凹陷深度为 0 时整个孔口关闭。";
     if(field.value==&skin::Profile::pore_density)c.detail="改变孔口数量。四肢细毛从这些孔口生长，毛发数量也会随之变化。";
     if(field.value==&skin::Profile::hair_density)c.detail="只改变带毛的四肢毛囊占比。100% 时每个毛囊长一根，0% 时只保留孔口。";
     if(field.value==&skin::Profile::hair_length)c.detail="单位为毫米。按弯曲后的毛干中轴计量，每根毛发长短略有变化。";
     if(field.value==&skin::Profile::hair_diameter)c.detail="单位为微米。控制毛根的平均直径，沿毛干逐渐收细。";
     if(field.value==&skin::Profile::scale_spacing)c.detail="极近距离时改变相邻鳞片间距。增大间距会减少片数。";
-    if(field.value==&skin::Profile::scale_jitter)c.detail="调节同一根毛干上各层间距的变化幅度，片数和总长度保持不变。0 为等距，2 为最大变化。";
-    if(field.value==&skin::Profile::scale_warp)c.detail="调节每层翘边的倾斜、缺口与搭接变化。0 为平齐边缘，2 为最大扭曲。";
+    if(field.value==&skin::Profile::scale_jitter)c.detail="调节同一根毛干上各层间距的变化幅度，片数和总长度保持不变。0 为等距。";
+    if(field.value==&skin::Profile::scale_warp)c.detail="调节每层翘边的倾斜、缺口与搭接变化。0 为平齐边缘。";
     controls.push_back(std::move(c));
   }
 }

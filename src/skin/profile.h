@@ -3,7 +3,7 @@
 #include <map>
 
 namespace dfv::skin {
-// 数值用原始单位保存。滑条的建议范围和实际计算的安全上限分别管理。
+// 数值用原始单位保存。Field::high 只决定滑条的建议范围，不限制渲染倍率。
 struct Profile {
   bool enabled=false,hair=true;
   double strength=1,seed=0,lod=2,detail_range=1;
@@ -14,7 +14,7 @@ struct Profile {
   double coarse=1,coarse_warp=1,fine=1,fine_warp=1,grain=1,grain_warp=1;
   double chest_depth=1,chest_warp=1,chest_fine=1,chest_fine_warp=1,chest_grain=1,chest_grain_warp=1;
   double genital_depth=1,genital_warp=1,genital_fine=1,genital_fine_warp=1,genital_grain=1,genital_grain_warp=1;
-  double pore_depth=1,pore_width=1,pore_density=1,pore_warp=1;
+  double pore_depth=1,pore_rim=1,pore_width=1,pore_density=1,pore_warp=1;
   double hair_density=1,hair_length=1,hair_diameter=1,hair_curl=1;
   double scale_lip=1,scale_spacing=1,scale_jitter=1,scale_warp=1;
   bool operator==(const Profile &)const=default;
@@ -66,7 +66,8 @@ inline constexpr Field fields[]={
   {"genital_fine_warp","外生殖部位","外生殖部位细纹扭曲",&Profile::genital_fine_warp,3,.05,&Profile::fine_warp},
   {"genital_grain","外生殖部位","外生殖部位极细纹深度",&Profile::genital_grain,3,.05,&Profile::grain},
   {"genital_grain_warp","外生殖部位","外生殖部位极细纹扭曲",&Profile::genital_grain_warp,3,.05,&Profile::grain_warp},
-  {"pore_depth","毛孔与汗孔","毛孔凹陷深度",&Profile::pore_depth,4},
+  {"pore_depth","毛孔与汗孔","毛孔凹陷深度",&Profile::pore_depth,16},
+  {"pore_rim","毛孔与汗孔","孔缘隆起高度",&Profile::pore_rim},
   {"pore_width","毛孔与汗孔","孔口宽度",&Profile::pore_width},
   {"pore_density","毛孔与汗孔","孔口密度",&Profile::pore_density},
   {"pore_warp","毛孔与汗孔","孔口不规则度",&Profile::pore_warp},

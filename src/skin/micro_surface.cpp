@@ -458,10 +458,14 @@ using Key=std::array<int,3>;
 struct Hash {
   size_t operator()(const Key &k)const{return uint32_t(k[0])*73856093u^uint32_t(k[1])*19349663u^uint32_t(k[2])*83492791u;}
 };
-Key bin(Vec3 p){return {int(std::floor(p.x*4)),int(std::floor(p.y*4)),int(std::floor(p.z*4))};}
 struct Follicles {
   std::vector<Root> roots;
   std::unordered_multimap<Key,size_t,Hash> nearby;
+  // 孔口放大时同步放大空间桶，避免单个毛囊占用的桶数随宽度立方增长。
+  float bins_per_mm=4;
+  Key bin(Vec3 p)const{
+    return {int(std::floor(p.x*bins_per_mm)),int(std::floor(p.y*bins_per_mm)),int(std::floor(p.z*bins_per_mm))};
+  }
   void add(const Root &root){
     const float r=root.radius*3.5f;const Vec3 span{r,r,r};
     const auto lo=bin(root.rest-span),hi=bin(root.rest+span);
@@ -477,13 +481,15 @@ struct Follicles {
       const Vec3 v=p-f.rest;const float l=length(v);
       if(l>3.5f*f.radius||f.radius<.0001f)continue;
       const float a=dot(v,f.axis)/std::max(l,.0001f);
-      const float w=std::min(2.f,float(profile.pore_warp));
+      const float w=float(profile.pore_warp);
       const float shape=1+w*(.12f*(a*a-.45f)+.038f*std::sin(a*12+f.radius*41));
       // 狭窄孔口向外渐变成浅漏斗，周边细纹朝开口收束。
       const float ring=smooth(.6f,1.12f,l/f.radius)*(1-smooth(1.12f,3.4f,l/f.radius));
-      h+=follicle_depth_mm(f.radius,l*shape)-.055f*w*f.radius*ring*std::pow(.5f+.5f*std::cos(21*a+f.radius*75),3.f);
+      const float section=follicle_depth_mm(f.radius,l*std::abs(shape))-
+        .055f*w*f.radius*ring*std::pow(.5f+.5f*std::cos(21*a+f.radius*75),3.f);
+      h+=pore_height_mm(section,profile);
     }
-    return std::clamp(h*float(profile.pore_depth),-.48f,.06f)*(1-smooth(.024f,.18f,d));
+    return h*(1-smooth(.024f,.18f,d));
   }
 };
 
@@ -494,13 +500,16 @@ struct Rim {
   std::array<float,rim_size> arc{},lift{},overlap{};
 };
 std::vector<Rim> cuticles(int count,uint32_t seed,const Profile &p,int sides){
-  const float jitter=std::min(2.f,float(p.scale_jitter));
-  const float warp=std::min(2.f,float(p.scale_warp));
+  const float jitter=float(p.scale_jitter);
+  const float warp=float(p.scale_warp);
   std::vector<float> s(count+1);
+  // 归一化前减去最大指数，极大的随机度也不会产生 inf / inf。
+  float peak=-std::numeric_limits<float>::infinity();
   for(int i=1;i<=count;++i){
-    const float variation=2*random01(seed+137u*i)-1;
-    s[i]=s[i-1]+std::exp2(.82f*jitter*variation);
+    s[i]=.82f*jitter*(2*random01(seed+137u*i)-1);
+    peak=std::max(peak,s[i]);
   }
+  for(int i=1;i<=count;++i)s[i]=s[i-1]+std::exp2(s[i]-peak);
   for(float &v:s)v/=s.back();
   std::vector<Rim> rims(count+1);
   rims.back().arc.fill(1);
@@ -518,8 +527,9 @@ std::vector<Rim> cuticles(int count,uint32_t seed,const Profile &p,int sides){
       // 相邻边沿的偏移均小于各自较短层距的一半，最强扭曲下仍有正的片距。
       const float shift=.21f*skew+.115f*wobble+.145f*scallop+.035f*std::cos(7*a+lean);
       rim.arc[j]=s[i]+gap*.45f*std::tanh(3*warp*shift);
-      rim.lift[j]=std::clamp(1+warp*(.39f*scallop+.16f*wobble+.24f*(random01(key+3)-.5f)),.23f,1.45f);
-      rim.overlap[j]=std::clamp(.27f+warp*(.14f*scallop+.08f*skew),.085f,.42f);
+      rim.lift[j]=std::max(0.f,1+warp*(.39f*scallop+.16f*wobble+.24f*(random01(key+3)-.5f)));
+      // 搭接不能穿过下一片的起点（层距的 55%）。
+      rim.overlap[j]=std::clamp(.27f+warp*(.14f*scallop+.08f*skew),0.f,.55f);
     }
   }
   return rims;
@@ -568,7 +578,8 @@ void strand(Detail &out,const Root &root,Vec3 base,const View &view,uint32_t slo
   }else if(pass&&eye.z>=2.f){
     sides=std::min(sides,4+2*pass);segments=2+4*pass;
   }
-  const float lip=.09f*std::min(3.f,float(p.scale_lip));
+  const float lip=.09f*std::max(0.f,float(p.scale_lip));
+  const float shaft=std::max(.001f,1-lip);
   const auto rims=scales?cuticles(segments,root.seed,p,sides):std::vector<Rim>{};
   auto parameter=[&](float s){
     if(s<=0||s>=1)return s;
@@ -585,7 +596,7 @@ void strand(Detail &out,const Root &root,Vec3 base,const View &view,uint32_t slo
       const float t=parameter(s),q=std::clamp(s,0.f,1.f);
       const Vec3 tangent=unit(along+n*(tilt+bend*.24f*(1-2*t))+side*(bend*curl*t*(3.2f-1.8f*t)));
       const Vec3 up=unit(cross(tangent,side)),right=cross(up,tangent);
-      const float radius=(root.diameter*.5f)*(1-lip+lip*raise)*(1-.64f*q-.345f*q*q*q);
+      const float radius=(root.diameter*.5f)*(shaft+lip*raise)*(1-.64f*q-.345f*q*q*q);
       const float angle=2*std::numbers::pi_v<float>*j/sides;
       out.positions.push_back(point(t)+(right*std::cos(angle)+up*std::sin(angle))*(radius*.001f));
     }
@@ -684,7 +695,9 @@ struct Builder {
   float spacing=1;
   size_t budget=0;
   float nearest=std::numeric_limits<float>::infinity();
-  float pore_margin()const{return std::max(2.f,2.f*float(settings.profile.hair_length));}
+  float pore_margin()const{
+    return std::max({2.f,2.f*float(settings.profile.hair_length),.196f*float(settings.profile.pore_width)});
+  }
   bool visible_pores(Vec3 a,Vec3 b,Vec3 c)const{
     if(view.span(std::min({a.z,b.z,c.z}))>=view.blend_end)return false;
     const auto mid=(a+b+c)*(1.f/3);
@@ -944,6 +957,7 @@ struct Builder {
     // 近处四肢在第一轮前固定毛囊，所有轮次沿用同一批随机位置与生毛比例。
     // 其它取景仍然推迟毛孔准备，避免影响掌跖和大范围预览。
     auto prepare_pores=[&]{
+      follicles.bins_per_mm=4/std::max(1.f,float(profile.pore_width));
       if(middle<1)for(const auto &f:s.faces){if(stop.stop_requested())return;pores(f);}
     };
     const bool early=near_limb&&profile.hair&&profile.hair_density>0;
@@ -1005,7 +1019,7 @@ struct Builder {
             out.ridge[a].y=out.ridge[b].y=0;
         }
       }
-      if(std::none_of(out.ridge.begin(),out.ridge.end(),[](auto v){return v.y>0;}))
+      if(std::none_of(out.ridge.begin(),out.ridge.end(),[](auto v){return v.y!=0;}))
         std::vector<ir::Vec2>().swap(out.ridge);
     }
     shade();if(stop.stop_requested())return;
@@ -1136,13 +1150,13 @@ struct Builder {
     auto ridge_step=[&](const Vertex &v,float step){
       return pass?std::max(step,focus.sampling_step(view,v.view)*spacing):step;
     };
-    if(profile.ridge_mid>0&&profile.ridges>0&&amount>0&&
+    if(profile.ridge_mid!=0&&profile.ridges!=0&&amount!=0&&
        std::any_of(vertices.begin(),vertices.end(),[&](const Vertex &v){
          const Zone zone=ridge_zone(v);
          if(zone==Zone::none||v.view.z<=0||view.fade(v.view)<=0)return false;
          const float period=ridge_period(zone,profile);
          return view.span(v.view.z)<pixels*period/1.65f&&
-                (view.middle(v.view.z)>0||ridge_step(v,view.step(v.view)*spacing)*(1.25f+.36f*float(profile.ridge_warp))>.094f*period);
+                (view.middle(v.view.z)>0||ridge_step(v,view.step(v.view)*spacing)*(1.25f+.36f*std::abs(float(profile.ridge_warp)))>.094f*period);
        }))out.ridge.resize(vertices.size());
     // Cycles 的 Normal 插口使用世界空间。只转换存在的法线，避免普通网格将缺省零向量归一化。
     const auto inv=settings.need_base_normals?ir::inverse(view.placement).value:ir::Transform{}.value;
@@ -1296,13 +1310,10 @@ float priority_step(std::span<const Vec3> positions,const ir::Transform &placeme
 }
 Detail refine(const Surface &surface,const ir::Transform &placement,const ir::Camera &camera,Settings settings,std::stop_token stop){
   if(stop.stop_requested()||surface.rest.size()!=surface.positions.size()||!near_surface(surface.positions,placement,camera,settings.profile,settings.lod))return {};
-  // 仅对求值副本设置数值安全界限，保留文件中和参数面板内的原值。
-  for(const auto &field:fields){
-    double &v=settings.profile.*field.value;
-    if(field.value==&Profile::detail_range){v=detail_range(settings.profile);continue;}
-    const bool seed=field.value==&Profile::seed||field.value==&Profile::fold_seed||field.value==&Profile::ridge_seed||
-                    field.value==&Profile::foot_fold_seed||field.value==&Profile::foot_ridge_seed;
-    v=seed?std::round(std::fmod(v,1.e8)):std::clamp(v,0.,5.);
+  // 只有离散的随机种子需要转换成整数。连续参数直接使用面板或场景中的值。
+  for(auto field:{&Profile::seed,&Profile::fold_seed,&Profile::ridge_seed,&Profile::foot_fold_seed,&Profile::foot_ridge_seed}){
+    double &v=settings.profile.*field;
+    v=std::round(std::fmod(v,1.e8));
   }
   const View view(placement,camera,settings.profile,settings.lod);
   return Builder{surface,view,settings,stop}.build();
@@ -1340,7 +1351,7 @@ struct Composition {
   // 同一纹心的相位由基型决定，与视角无关。只混合振幅，零振幅不带入无效相位。
   static ir::Vec2 blend_ridge(ir::Vec2 current,const Detail &old,uint32_t v,float w){
     const auto other=old.ridge.empty()?ir::Vec2{}:old.ridge[v];
-    return {current.y>0||other.y==0?current.x:other.x,std::lerp(current.y,other.y,w)};
+    return {current.y!=0||other.y==0?current.x:other.x,std::lerp(current.y,other.y,w)};
   }
   void inherit(uint32_t id,const PatchCursor &layer,uint32_t v){
     const float w=history_weight[id];

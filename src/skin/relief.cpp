@@ -86,7 +86,7 @@ float skin_lines(Vec3 p,float d,float strength,const Lines &profile){
   const float e=noise(p*2.1f+Vec3{15,2,0}),q=noise(p*6.8f);
   const Vec3 warped=p+Vec3{a*.18f+.036f*e,b*.23f+.038f*c,.10f*(b-a)+.024f*(c-e)}*float(profile.coarse_warp);
   float h=0;
-  if(d<.24f&&profile.coarse>0){
+  if(d<.24f&&profile.coarse!=0){
     const float branch=network({warped.x*1.19f,warped.y*1.97f+.72f*warped.x,warped.z*1.83f},.113f+.025f*q);
     const float t=warped.x*.86f-warped.y*1.54f+warped.z*1.29f;
     const float u=warped.x*1.51f+warped.y*.31f-warped.z*.41f;
@@ -97,7 +97,7 @@ float skin_lines(Vec3 p,float d,float strength,const Lines &profile){
     const float pillow=.007f*(a+.63f*e)+.006f*(c+.58f*q)-.004f*std::cos(t*tau);
     h+=float(profile.coarse)*band(d,.26f)*(pillow-(.042f+.012f*a+.008f*q)*branch-.050f*furrow);
   }
-  if(d<.09f&&profile.fine>0){
+  if(d<.09f&&profile.fine!=0){
     const float w=float(profile.fine_warp);
     const float f=p.x*2.16f-p.y*3.8f+p.z*3.41f+w*(.97f*a+.52f*e+.21f*q);
     const float g=p.x*4.85f-p.y*.89f-p.z*1.84f+w*(.86f*b+.31f*c+.20f*q);
@@ -170,15 +170,11 @@ struct Crease {
     cover=std::max(cover,mask*(1-smooth(.18f,1.72f,t)));
     bank=std::max(bank,mask*line(t-1.34f,1.26f));
   }
-  float over(float lower,float amount)const{
-    return lower*(1-cover*std::min(1.f,amount))-depth*amount;
-  }
+  float exposed(float amount)const{return 1-cover*std::min(1.f,std::abs(amount));}
+  float over(float lower,float amount)const{return lower*exposed(amount)-depth*amount;}
 };
 float fold_strength(const Sample &s){
-  const float amount=float(s.profile.folds)*(1+1.15f*s.compression);
-  // 深褶受挤压时逐渐收缓，避免整段撞上位移下限，形成平底的切槽。
-  if(amount<=2)return amount;
-  return 2+(amount-2)/(1+.65f*(amount-2));
+  return float(s.profile.folds)*(1+1.15f*s.compression);
 }
 // 只按部位和用户种子取样。同一条褶线的参数沿全长不变，和视距、细分序号无关。
 uint32_t hand_seed(const Sample &s,bool digit,bool ridges=false){
@@ -220,9 +216,9 @@ void pad_creases(Crease &large,const Sample &s,bool foot,bool digit,float u,floa
                   float long_warp,float n,float m,float ripple,bool dorsal=false){
   large.filtered=true;
   const auto seed=(foot?foot_seed(s,digit):hand_seed(s,digit))^(dorsal?0x85ebca6bu:0u);
-  const float twist=float(s.profile.fold_warp),shape=2*twist/(1+twist);
-  const float warp=twist*((digit?.26f:.53f)*long_warp+.082f*n+.026f*m+.004f*ripple);
-  const float breadth=(1+.16f*long_warp+.11f*n+.05f*m)*(.92f+.08f*fold_strength(s));
+  const float shape=float(s.profile.fold_warp);
+  const float warp=shape*((digit?.26f:.53f)*long_warp+.082f*n+.026f*m+.004f*ripple);
+  const float breadth=(1+.16f*long_warp+.11f*n+.05f*m)*(1+.092f*s.compression);
   const float depth=.96f+.15f*long_warp+.14f*n+.07f*m;
   auto fold=[&](float x,float width,float size,float envelope){
     if(envelope<=0)return;
@@ -247,7 +243,7 @@ void pad_creases(Crease &large,const Sample &s,bool foot,bool digit,float u,floa
       const auto key=mix_bits(seed+i+1);
       auto r=[&](unsigned k){return random01(key+k);};
       const float x=u-(dorsal?centre:finger.crease_centre(i))-.17f*radius*(r(0)-.5f);
-      if(std::abs(x)>15+3.2f*s.d)continue;
+      if(std::abs(x)>15+(3+.12f*radius)*std::abs(shape)+3.2f*s.d)continue;
       const float bow=(dorsal?-.13f:foot?(base?.085f:-.052f):base?.064f:i==1?-.037f:.03f)+shape*.12f*(r(1)-.5f);
       const float arc=x-radius*y*(bow*y+shape*.09f*(r(2)-.5f));
       // 指根在指蹼前急转向侧面。提早收浅，避免深褶在切线附近投出突兀的三角阴影。
@@ -326,8 +322,8 @@ void creases(Crease &large,Crease &mid,const Sample &s,bool foot,bool digit,
   const auto &p=s.profile;
   const float long_warp=noise(.115f*u,.087f*v,key);
   const float ripple=noise(u*2.7f,v*3.1f,key+7);
-  if(p.folds>0)pad_creases(large,s,foot,digit,u,v,long_warp,n,m,ripple);
-  if(p.secondary<=0||s.d>.82f)return;
+  if(p.folds!=0)pad_creases(large,s,foot,digit,u,v,long_warp,n,m,ripple);
+  if(p.secondary==0||s.d>.82f)return;
   mid.filtered=true;
   const float visible=1-smooth(.26f,.82f,s.d);
   // 不等长的弧段在不同方向交汇。每条弧线单独取角度、宽度和端点，越靠近主褶支线越深。
@@ -424,24 +420,17 @@ Ridges sole_ridges(const Sample &s,float u,float v,uint32_t seed){
   strength=std::lerp(strength,gain,fore);
   return {(phase*(.93f+.085f*r(30)))/sole.scale,strength*(1+.09f*noise(.04f*u,.066f*v,r(31)))};
 }
-// 掌侧和跖侧分层塑形，背面只保留浅沟。
-float friction(Zone zone,const Sample &s,RidgeBump *bump,bool shade_only=false){
-  const bool foot=zone==Zone::sole||zone==Zone::toe,digit=zone==Zone::finger||zone==Zone::toe;
-  const auto [u,v,volar,origin]=chart(s,foot,digit);
-  // 指趾侧缘跨过切线后再完全淡出，避免侧面出现一条笔直的分界。
-  const float weight=smooth(-.19f,.65f,volar);
-  const float dorsal=shade_only?0:skin_lines(s.p,s.d,.67f,s.profile);
-  if(weight==0&&!bump)return dorsal;
+struct RidgeField {
+  float phase,gain,n,m,disturbed,split,gap;
+  Crease large,mid;
+};
+RidgeField ridge_field(const Sample &s,bool foot,bool digit,float u,float v,float key,float period,uint32_t layout){
   const auto &p=s.profile;
-  const float seed=shift(p).x;
-  const float period=ridge_period(zone,p);
   // 各指趾采用有开口的回环流线。沿纹路缓慢弯折，局部叠加不等距、偏斜和窄沟。
-  const float key=seed+std::abs(s.p.x)*.022f+s.p.z*.009f;
   const float n=noise(u*.43f,v*.47f,key+3),m=noise(u*1.14f,v*.94f,key+1);
   const float warp=float(p.ridge_warp);
   const float x=u+warp*(.24f*n+.066f*m+.015f*noise(u*4.4f,v*4.7f,key));
   const float y=v+warp*(.25f*noise(v*.52f,u*.37f,key+6)+.052f*noise(v*1.14f,u*1.15f,key+3));
-  const auto layout=foot?foot_seed(s,digit,true):hand_seed(s,digit,true);
   auto param=[&](unsigned i){return random01(layout+i)-.5f;};
   const float a=x+2+(foot?.25f:.14f+.19f*param(0))*y+.47f*wave(y*.11f+key*.13f);
   const float b=y+(foot?.21f:.15f+.20f*param(1))*x+.34f*wave(.08f*x+key*.3f);
@@ -480,27 +469,88 @@ float friction(Zone zone,const Sample &s,RidgeBump *bump,bool shade_only=false){
   const float near_fold=std::max(large.bank,.78f*mid.bank);
   const float breaks=float(p.ridge_breaks);
   const float local=noise(u*1.6f,v*1.8f,key+15);
-  const float disturbed=std::min(1.f,breaks*(.12f+.83f*near_fold+.54f*smooth(.36f,.86f,n)));
+  const float disturbed=breaks*(.12f+.83f*near_fold+.54f*smooth(.36f,.86f,n));
   // 纹脊大体连续。沟肩局部偏转并分出短支，部分纹脊在沟壁前终止。
   const float phase=curve/period+(digit?.42f:0)+warp*.12f*noise(curve*1.65f,y*.35f,key)+
                     disturbed*(.22f*local+.14f*m);
-  const float split=disturbed*smooth(-.24f,.56f,local-.5f*n);
-  const float gap=disturbed*smooth(-.06f,.66f,m-.56f*local);
+  // 分支覆盖率与断口覆盖率是遮罩，偏转量仍由完整的倍率决定。
+  const float split=std::min(1.f,std::abs(disturbed)*smooth(-.24f,.56f,local-.5f*n));
+  const float gap=std::min(1.f,std::abs(disturbed)*smooth(-.06f,.66f,m-.56f*local));
+  return {phase,ridges.gain,n,m,disturbed,split,gap,large,mid};
+}
+// 用基型表面的毫米坐标量孔径。只在孔心取纹脊相位，整枚汗孔共用同一个脊顶权重。
+// 直接用纹脊相位与极角量孔径会在回环中心、分叉和掌垫转弯处把孔拉成长缝。
+float sweat_pores(const Sample &s,bool foot,bool digit,float u,float v,float key,float period,uint32_t layout){
+  const auto &p=s.profile;
+  if(p.pore_depth==0||p.pore_density<=0||p.pore_width<=0)return 0;
+  const float width=float(p.pore_width),warp=float(p.pore_warp);
+  if(s.d>=.86f*.062f*width)return 0;
+  // 交错的候选点阵中约四分之一落在脊顶。默认每条脊上平均约 0.46 mm 一个孔。
+  constexpr float dy=.8660254f;
+  const float pitch=std::sqrt(.25f*period*.46f/(dy*float(p.pore_density)));
+  if(pitch<=s.d)return 0;
+  const float x=(.8f*u+.6f*v)/pitch,y=(.8f*v-.6f*u)/pitch;
+  constexpr float jitter=.18f;
+  const float reach=1.44f*.062f*width/pitch+jitter;
+  float h=0;
+  for(int j=int(std::ceil((y-reach)/dy));j<=(y+reach)/dy;++j){
+    const float row=x-.5f*(j&1);
+    for(int i=int(std::ceil(row-reach));i<=row+reach;++i){
+      const auto seed=mix_bits(cell(i,j,0)^layout);
+      const float dx=(row-i-jitter*(2*random01(seed)-1))*pitch;
+      const float dv=(y-j*dy-jitter*(2*random01(seed+1)-1))*pitch;
+      const float r=(.044f+.018f*random01(seed+2))*width;
+      const float d2=dx*dx+dv*dv;
+      if(d2>sq(1.44f*r)||s.d>=.86f*r)continue;
+      const float du0=.8f*dx-.6f*dv,dv0=.6f*dx+.8f*dv;
+      float centre_key=key;
+      if(s.pad){
+        const auto offset=s.pad->along*du0+s.pad->across*dv0;
+        centre_key+=(std::abs(s.p.x-offset.x)-std::abs(s.p.x))*.022f-offset.z*.009f;
+      }
+      const auto centre=ridge_field(s,foot,digit,u-du0,v-dv0,centre_key,period,layout);
+      const float crown=1-smooth(.09f,.16f,std::abs(periodic(centre.phase)));
+      if(crown==0)continue;
+      const float angle=tau*random01(seed+3);
+      const float axis=dx*std::cos(angle)+dv*std::sin(angle);
+      const float ellipse=1+std::abs(warp)*(.03f+.15f*random01(seed+4));
+      const float pore=std::sqrt(d2+(ellipse*ellipse-1)*axis*axis)/r;
+      const float amount=std::max(0.f,1+warp*(1.45f*random01(seed+5)-.86f));
+      const float visibility=crown*(1-centre.gap)*(1-centre.split)*(1-smooth(.27f,.86f,s.d/r));
+      const float section=.0035f*line(pore-1,.44f)-.030f*line(pore,1.1f);
+      h+=amount*visibility*pore_height_mm(section,p);
+    }
+  }
+  return h;
+}
+// 掌侧和跖侧分层塑形，背面只保留浅沟。
+float friction(Zone zone,const Sample &s,RidgeBump *bump,bool shade_only=false){
+  const bool foot=zone==Zone::sole||zone==Zone::toe,digit=zone==Zone::finger||zone==Zone::toe;
+  const auto [u,v,volar,origin]=chart(s,foot,digit);
+  // 指趾侧缘跨过切线后再完全淡出，避免侧面出现一条笔直的分界。
+  const float weight=smooth(-.19f,.65f,volar);
+  const float dorsal=shade_only?0:skin_lines(s.p,s.d,.67f,s.profile);
+  if(weight==0&&!bump)return dorsal;
+  const auto &p=s.profile;
+  const float period=ridge_period(zone,p),warp=float(p.ridge_warp);
+  const float key=shift(p).x+std::abs(s.p.x)*.022f+s.p.z*.009f;
+  const auto layout=foot?foot_seed(s,digit,true):hand_seed(s,digit,true);
+  const auto [phase,gain,n,m,disturbed,split,gap,large,mid]=ridge_field(s,foot,digit,u,v,key,period,layout);
   // 几何采样已覆盖的部分不再做凹凸。以纹脊在屏幕上的像素数滤掉远景和斜面混叠。
-  const float footprint=s.d*(1+.36f*warp+.25f*disturbed)/period;
+  const float footprint=s.d*(1+.36f*std::abs(warp)+.25f*std::abs(disturbed))/period;
   const float relief=1-smooth(.094f,.312f,footprint);
-  const float variation_scale=ridges.gain*(1-.84f*gap)*std::max(.16f,1+warp*(.17f*n+.11f*m));
+  const float variation_scale=gain*(1-.84f*gap)*std::max(0.f,1+warp*(.17f*n+.11f*m));
   const float primary=fold_strength(s);
   const float secondary=float(p.secondary)*(1+.35f*s.compression);
   if(bump){
     const float missing=1-(1-bump->middle)*relief;
     const float screen=smooth(1.65f,3.35f,period/std::max(1.e-6f,bump->pixel_mm));
-    const float mask=(1-large.cover*std::min(1.f,primary))*(1-mid.cover*std::min(1.f,secondary));
+    const float mask=large.exposed(primary)*mid.exposed(secondary);
     const float depth=(zone==Zone::finger?.000020f:.000022f)*float(p.ridges*p.ridge_mid)*variation_scale*mask*weight;
     bump->value={tau*phase,depth*missing*screen};
     if(shade_only||weight==0)return dorsal;
   }
-  const float width=std::clamp(.285f+warp*(.033f*n+.027f*m),.17f,.40f);
+  const float width=std::max(.0001f,.285f+warp*(.033f*n+.027f*m));
   const float trench=line(periodic(phase-.5f),width);
   const float branch=line(periodic(phase+.17f*m-.13f*n),.196f)*split;
   const float crown=.5f+.5f*std::cos(tau*phase);
@@ -509,28 +559,11 @@ float friction(Zone zone,const Sample &s,RidgeBump *bump,bool shade_only=false){
   float h=(digit?.069f:.063f)*relief*(crown*(1.38f-.38f*crown)-.55f);
   h-=(foot?.035f:.029f)*grooves*std::max(trench,1.3f*branch);
   h*=float(p.ridges)*variation_scale;
-  // 沿脊计算弧长，按脊和孔位扰动间距、直径、横向偏移和深浅。
-  if(s.d<.15f&&crown>.32f&&p.pore_density>0&&p.pore_width>0){
-    const float row=std::floor(phase+.5f);
-    const float dist=.46f/float(p.pore_density);
-    const float arc=digit?std::atan2(a,-bend_back)*std::max(.1f,(row-.42f)*period)+std::copysign(std::max(0.f,b),a):
-                           foot?.83f*y-.51f*x:.85f*x-.51f*y;
-    const float t=arc/dist+variation(row+seed)*3;
-    const float i=std::floor(t+.5f),z=row*101+i+seed;
-    const float w=float(p.pore_warp);
-    const float r=(.044f+.018f*variation(z))*float(p.pore_width);
-    const float along=(t-i+w*.25f*(variation(z+36)-.5f))*dist;
-    const float across=(phase-row)*period+w*.046f*(variation(z+64)-.5f);
-    const float pore=std::hypot(across,along*(.92f+.26f*variation(z+27)))/r;
-    const float amount=std::max(0.f,1+w*(1.45f*variation(z+19)-.86f));
-    const float visibility=smooth(.32f,.8f,crown)*(1-smooth(.31f,.5f,std::abs(t-i)))*(1-gap)*(1-split);
-    h+=float(p.pore_depth)*amount*visibility*(1-smooth(.27f,.86f,s.d/r))*
-       (.0035f*line(pore-1,.44f)-.030f*line(pore,1.1f));
-  }
+  h+=sweat_pores(s,foot,digit,u,v,key,period,layout);
   const float layers=mid.over(h,secondary);
   // 主沟内不叠加汗孔和纹脊，但保留连续的表皮细纹，避免沟底像一条抹平的带子。
   const float surface=large.over(layers,primary)+.34f*dorsal;
-  return std::lerp(dorsal,std::max(-.55f,surface),weight);
+  return std::lerp(dorsal,surface,weight);
 }
 }
 // 用未扭曲的主线分配网格，给两侧的偏移和支线留出余量。换种子不改变细分布局。
@@ -565,11 +598,11 @@ float mid_height_mm(Zone zone,const Sample &s){
   const auto w=q+Vec3{.74f*a,.62f*b,.46f*(a-b)}*float(lines.coarse_warp);
   const float strength=digit||pad?1.f:zone==Zone::limb?.73f:zone==Zone::abdomen?.30f:.48f;
   float h=0;
-  if(lines.coarse>0){
+  if(lines.coarse!=0){
     const float furrow=network({w.x*.20f,w.y*.31f+w.x*.11f,w.z*.255f},.16f);
     h=float(lines.coarse)*band(s.d,3.4f)*(.025f*a+.036f*b-(.117f+.032f*a)*(furrow-.43f));
   }
-  if(lines.fine>0&&s.d<1.7f){
+  if(lines.fine!=0&&s.d<1.7f){
     const auto r=q+Vec3{a,b,-a}*(.41f*float(lines.fine_warp));
     const float across=.267f*r.x-.235f*r.y-.163f*r.z;
     const float groove=line(periodic(across),.22f)*smooth(-.54f,.47f,b);
@@ -583,7 +616,7 @@ float mid_height_mm(Zone zone,const Sample &s){
   const float key=lines.origin.x+std::abs(s.p.x)*.022f+s.p.z*.009f;
   const float n=noise(u*.43f,v*.47f,key+3),m=noise(u*1.14f,v*.94f,key+1);
   const float primary=fold_strength(s);
-  if(digit&&weight<1&&p.folds>0){
+  if(digit&&weight<1&&p.folds!=0){
     // 指背的短弧以关节为中心，向指侧渐隐。两侧副褶长度、弧度不同。
     Crease back;
     pad_creases(back,s,foot,true,u,v,a,n,m,b,true);
@@ -596,7 +629,7 @@ float mid_height_mm(Zone zone,const Sample &s){
     const float surface=h*(digit?.32f:.46f);
     h=std::lerp(h,large.over(mid.over(surface,float(p.secondary)),primary),weight);
   }
-  return std::clamp(h,-.55f,.36f);
+  return h;
 }
 float follicle_depth_mm(float radius,float distance){
   if(radius<=0)return 0;

@@ -31,13 +31,22 @@ void hand_folds(){
   auto sample=[&](float u,float v,const Profile &profile){
     return Sample{chart.origin+chart.along*u+chart.across*v,chart.volar,.48f,0,{},profile,&chart};
   };
+  auto exaggerated=p;exaggerated.folds=24;
+  float deepest=0;
+  for(int i=-60;i<=60;++i){
+    const auto base=sample(-39+.05f*i,0,p),high=sample(-39+.05f*i,0,exaggerated);
+    const float h=height_mm(Zone::finger,high);
+    deepest=std::max(deepest,-h);
+    require(h==8*height_mm(Zone::finger,base)&&h==mid_height_mm(Zone::finger,high),"大褶深度未按倍率同步到近景和中景");
+  }
+  require(deepest>1,"大褶深度仍受旧下限截断");
   // 中景横截面上分别数指节两侧的谷。随机数应按手、手指和关节分配，不能随采样点重抽。
   auto valleys=[&](float v){
     int count=0;bool inside=false;
     for(int k=-160;k<=160;++k){
       const auto s=sample(-40+.05f*k,v,p);
       const float h=mid_height_mm(Zone::finger,s);
-      require(h==height_mm(Zone::finger,s)&&std::isfinite(h)&&h>-.55f,"指节褶在远近档之间移动或出现平底截断");
+      require(h==height_mm(Zone::finger,s)&&std::isfinite(h),"指节褶在远近档之间移动或出现无效高度");
       if(h<-.083f&&!inside){++count;inside=true;}
       if(h>-.042f)inside=false;
     }
@@ -138,7 +147,7 @@ void foot_details(){
   for(int i=0;i<180;++i){
     const auto t=sample(-42+.21f*i,2);
     const float h=height_mm(Zone::toe,t);
-    require(h==mid_height_mm(Zone::toe,t)&&h>-.55f,"拇趾屈褶在远近档位置不一致或发生截断");
+    require(h==mid_height_mm(Zone::toe,t)&&std::isfinite(h),"拇趾屈褶在远近档位置不一致或出现无效高度");
     if(i<12)require(std::abs(h)<.001f,"拇趾下方出现第三道固定褶");
     ++p.foot_fold_seed;changed+=std::abs(h-height_mm(Zone::toe,t));--p.foot_fold_seed;
     require(h==height_mm(Zone::toe,t),"拇趾种子恢复后褶线不稳定");
@@ -204,6 +213,55 @@ void hand_ridges(){
             "手部纹脊种子没有独立改变手部细纹");
     --p.ridge_seed;
     require(ridge(u,3,zone)==before,"恢复纹脊种子后布局改变");
+  }
+}
+void sweat_pores(){
+  // 只保留汗孔。用纹心附近负高度连通域的两个主轴测量孔形，包含斜向的长缝。
+  Profile p;p.folds=p.secondary=p.ridges=p.coarse=p.fine=p.grain=0;
+  PadChart pad{{600,-40,1000},{1,0,0},{0,1,0},{0,0,-1}};
+  pad.digit=1;pad.joints={{{-67,0,10},{-39,0,9},{-17,0,8}}};
+  for(auto zone:{Zone::finger,Zone::toe}){
+    pad.plantar=zone==Zone::toe;
+    pad.origin=pad.plantar?P{45,-117,11}:P{600,-40,1000};
+    const float centre=pad.plantar?-8.f:-2.f;
+    constexpr int n=300;
+    std::vector<bool> inside(n*n);
+    auto height=[&](int id,const Profile &profile){
+      const P pt=pad.origin+P{centre+.01f*(id%n-n/2),.01f*(id/n-n/2),0};
+      return height_mm(zone,{pt,pad.volar,.005f,0,{},profile,&pad});
+    };
+    int bottom=0,rim=0;float deepest=0,highest=0;
+    for(int id=0;id<n*n;++id){
+      const float h=height(id,p);
+      if(h<deepest){bottom=id;deepest=h;}
+      if(h>highest){rim=id;highest=h;}
+      inside[id]=h<-.003f;
+    }
+    auto deep=p;deep.pore_depth=32;
+    require(deepest<-.02f&&height(bottom,deep)==32*deepest,"汗孔深度被截断或改变了孔位");
+    require(highest>0&&height(rim,deep)==highest,"加深汗孔时抬高了孔缘");
+    deep.pore_rim=8;
+    require(height(rim,deep)==8*highest&&height(bottom,deep)==32*deepest,"孔缘高度被截断或改变了孔底");
+    int holes=0;
+    for(int id=0;id<n*n;++id)if(inside[id]){
+      std::vector<int> points{id};inside[id]=false;
+      double x=0,y=0,xx=0,yy=0,xy=0;bool edge=false;
+      for(size_t i=0;i<points.size();++i){
+        const int a=points[i]%n,b=points[i]/n;
+        x+=a;y+=b;xx+=a*a;yy+=b*b;xy+=a*b;
+        if(!a||!b||a==n-1||b==n-1){edge=true;continue;}
+        for(int step:{-1,1,-n,n})if(inside[points[i]+step]){
+          inside[points[i]+step]=false;points.push_back(points[i]+step);
+        }
+      }
+      const double count=double(points.size());
+      if(edge||count<12)continue;
+      xx-=x*x/count;yy-=y*y/count;xy-=x*y/count;
+      const auto diff=std::hypot(xx-yy,2*xy);
+      require(xx+yy+diff<1.7*1.7*(xx+yy-diff),"纹心附近的汗孔被拉成长缝");
+      ++holes;
+    }
+    require(holes>=12,"回环纹心缺少脊顶汗孔");
   }
 }
 void mid_ridges(){
@@ -357,11 +415,11 @@ void tessellation(){
   ir::Transform parent;parent.value[0]=parent.value[5]=.5f;parent.value[1]=-.5f;parent.value[4]=.5f;
   require(std::abs(projected_scale(parent*stretch,front)-std::sqrt(32.))<1.e-6,
           "旋转父级下没有按画面内的最大拉伸折算细分");
-  Profile p;p.strength=2;const auto deep=refine(s,{},camera(.005f),{p,2});
+  Profile p;p.strength=16;const auto deep=refine(s,{},camera(.005f),{p,2});
   float height=0;
   for(size_t i=0;i<a.positions.size();++i){
     height=std::max(height,std::abs(a.positions[i].z));
-    require(deep.positions[i].z==2*a.positions[i].z,"增强模式改变了纹理尺度或幅值错误");
+    require(deep.positions[i].z==16*a.positions[i].z,"增强模式改变了纹理尺度或幅值错误");
   }
   require(height>.000025f&&s.positions==copy,"缺少实际起伏或污染了控制笼");
   const auto arm=plane(Zone::limb);const auto b=refine(arm,{},camera(.009f),{defaults,2});
@@ -378,11 +436,32 @@ void tessellation(){
   require(varied.hairs==close.hairs&&even.hairs==close.hairs&&even.positions!=varied.positions&&
           varied.positions!=close.positions,"层距和翘边未独立影响毛鳞片");
   require(close.positions==refine(arm,{},eye,{defaults,2}).positions,"相同镜头下毛鳞片随机跳动");
+  for(auto field:{&Profile::scale_warp,&Profile::scale_jitter,&Profile::scale_lip}){
+    auto strong=defaults;strong.*field=6;
+    const auto six=refine(arm,{},eye,{strong,2});
+    strong.*field=8;
+    const auto eight=refine(arm,{},eye,{strong,2});
+    require(six.cuticle_steps&&eight.cuticle_steps&&six.positions!=eight.positions,"毛鳞片仍按旧倍率限幅");
+  }
   p.hair=true;p.scale_lip=0;
   require(!refine(arm,{},eye,{p,2}).cuticle_steps,"鳞片翘起为零时仍生成鳞片");
   p=defaults;p.pore_depth=3;
   const auto pits=refine(arm,{},camera(.009f),{p,2});
   require(pits.hairs==b.hairs&&pits.positions!=b.positions,"毛孔深度未生效或改变了生毛数量");
+  {
+    Profile q;q.hair=false;q.coarse=q.fine=q.grain=q.pore_rim=0;q.pore_width=2;q.pore_warp=8;
+    const auto one=refine(arm,{},camera(.009f),{q});
+    q.pore_depth=32;
+    const auto enlarged=refine(arm,{},camera(.009f),{q});
+    require(one.positions.size()==enlarged.positions.size(),"毛孔深度改变了网格布局");
+    float depth=0;
+    for(size_t i=0;i<one.positions.size();++i){
+      require(enlarged.positions[i].z==32*one.positions[i].z,"毛囊深度在生成几何时被截断");
+      depth=std::max(depth,enlarged.positions[i].z);
+    }
+    q.pore_warp=6;
+    require(depth>.00048f&&refine(arm,{},camera(.009f),{q}).positions!=enlarged.positions,"毛囊深度或孔口扭曲仍有限幅");
+  }
   p=defaults;p.hair_density=100./85;
   const auto full=refine(arm,{},camera(.009f),{p,2});
   p.hair_density=15./85;
@@ -933,7 +1012,7 @@ void inspect(const char *file,const char *project,bool pan){
 }
 int main(int argc,char **argv)try{
   if(argc==4&&std::string_view(argv[3])=="--saved-pan"){inspect(argv[1],argv[2],true);return 0;}
-  profile();tessellation();mid_ridges();hand_ridges();hand_folds();finger_axis();foot_details();detail_distance();focus_preview();preview_hairs();progress_mesh();hand_distance();partial_view();adjacent_nails();closeup();weld();
+  profile();tessellation();mid_ridges();hand_ridges();sweat_pores();hand_folds();finger_axis();foot_details();detail_distance();focus_preview();preview_hairs();progress_mesh();hand_distance();partial_view();adjacent_nails();closeup();weld();
   CameraState start;start.target={};start.yaw=0;start.pitch=-std::numbers::pi_v<float>*.5f;start.distance=.006f;
   auto tile=plane(Zone::palm);tile.faces[1].uv.fill({1,1});
   auto p=defaults;p.lod=0;

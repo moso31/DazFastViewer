@@ -50,7 +50,9 @@ static void inactive_scene_morphs(const fs::path &folder){
     s.values[t].transform.translation_cm.x=double(t)*125;
     for(size_t m=0;m<target.morphs.size();++m)if(target.morphs[m].id==(t==0?first_id:second_id))s.values[t].morphs[m]=t==0?0.f:.6f;
   }
-  s.values[0].micro_skin.enabled=true;s.values[0].micro_skin.pore_depth=4.25;
+  s.values[0].micro_skin.enabled=true;s.values[0].micro_skin.pore_depth=32.25;
+  s.values[0].micro_skin.pore_rim=8.5;s.values[0].micro_skin.pore_warp=6.75;s.values[0].micro_skin.ridge_warp=8.5;
+  s.parameter_settings[d.catalog.targets[0].id]["parameters//micro_skin/pore_depth"]={false,0,12,.05};
   s.values[0].micro_skin.detail_range=32;
   s.values[0].micro_skin.foot_fold_seed=12879;s.values[0].micro_skin.foot_ridge_seed=3940;
   s.values[0].micro_skin.fold_seed=28019;
@@ -59,7 +61,7 @@ static void inactive_scene_morphs(const fs::path &folder){
   s.values[0].micro_skin.scale_jitter=1.72;s.values[0].micro_skin.scale_warp=.67;
   s.view=std::array<float,6>{.2f,0,1,.005f,.4f,2.6f};s.view_roll=-2.36f;
   s.values[0].micro_skin.lod=3;s.values[0].micro_skin.secondary=1.42;s.values[0].micro_skin.ridge_breaks=.52;s.values[0].micro_skin.ridge_mid=1.35;
-  s.values[0].micro_skin.chest_depth=3.85;s.values[0].micro_skin.genital_warp=1.7;
+  s.values[0].micro_skin.chest_depth=9.25;s.values[0].micro_skin.genital_warp=7.5;
   s.values[0].micro_skin.chest_fine=.44;s.values[0].micro_skin.genital_grain_warp=2.4;
   s.values[1].micro_skin.enabled=true;s.values[1].micro_skin.hair=false;s.values[1].micro_skin.ridge_warp=.23;
   s.parameter_settings[d.catalog.targets[1].id]["parameters//micro_skin/ridge_warp"]={true,0,2,.01};
@@ -71,11 +73,13 @@ static void inactive_scene_morphs(const fs::path &folder){
   const auto object=d.catalog.targets[0].id;
   {
     auto old=expected;auto &p=old["objects"][object]["micro_skin"];
+    p.erase("pore_rim");
     p.erase("foot_fold_seed");p.erase("foot_ridge_seed");p.erase("detail_range");p.erase("fold_seed");p.erase("ridge_seed");
     for(const auto &field:skin::fields)if(field.legacy)p.erase(field.key);
     p["coarse"]=2.7;p["fine_warp"]=.31;p["grain"]=1.27;
     auto before=initial_snapshot(d);apply_snapshot_json(d,before,old);
     const auto &skin=before.values[0].micro_skin;
+    check(skin.pore_rim==1&&skin.pore_depth==32.25,"旧场景的孔缘没有使用默认高度或覆盖了孔深");
     check(skin.foot_fold_seed==0&&skin.foot_ridge_seed==0,"旧场景未采用足部种子默认值");
     check(skin.detail_range==1,"旧场景改变了细节距离");
     check(skin.fold_seed==0&&skin.ridge_seed==0,"旧场景未使用默认手部种子");
