@@ -844,7 +844,9 @@ void Renderer::run(std::stop_token stop) {
         !edit_pending&&!editing&&!size_changed&&!resolution_changed&&input_time>=resize_until&&
         !clay_wait&&!ragdoll_clay&&!pose_recovery.active&&!refine_pending&&
         applied_revision==desired.revision&&gpu_revision==applied_revision;
-      const bool combine_camera=can_combine&&camera.epoch!=camera_epoch&&navigation_switch.coalesce(camera,input_time);
+      // 有人群批次时，首条输入也直接用实时几何。提交光追小图会同步等上一次采样取消。
+      const bool combine_camera=can_combine&&camera.epoch!=camera_epoch&&
+        navigation_switch.coalesce(camera,input_time,navigation.has_crowds());
       const bool settled=can_combine&&navigation_switch.settled(camera,input_time);
       const bool pressed=camera.navigating&&camera.epoch==traced_camera&&!preview;
       const bool navigation_preview=(camera.needs_preview(camera_epoch,input_time)&&!resume&&!settled&&!pressed)||
@@ -1206,7 +1208,9 @@ void Renderer::run(std::stop_token stop) {
       GLContext::Binding binding(window_->present_context);
       display->set_reconstruction(quality.reconstruction);
       display->set_sharpen(quality.sharpen);
-      const bool bounds_dirty=geometry_dirty||!crowd_delta.meshes.empty()||!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.masks.empty();
+      // 人群 LOD 在下方才并入 delta。单独记录普通几何变化，避免每次停稳都卸载整套导航资源。
+      const bool scene_geometry_dirty=geometry_dirty||!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.masks.empty();
+      const bool bounds_dirty=scene_geometry_dirty||!crowd_delta.meshes.empty();
       for(auto &[target,points]:state.hd_graft_surfaces){
         const auto m=render_scene.instances.at(current->catalog.targets[target].instance).mesh;
         if(!points||geometry_dirty||std::any_of(delta.meshes.begin(),delta.meshes.end(),[m](const auto &edit){return edit.index==m;}))
@@ -1252,22 +1256,29 @@ void Renderer::run(std::stop_token stop) {
       const auto beauty=display->drawn_frame();
       navigation_timing("navigation_cycles_cpu");
       // 动态网格和物理提交可在同一编辑版本内变化。禁止复用旧姿势、旧遮罩或旧灯光。
-      if(bounds_dirty||refinement_finished||!delta.grafts.empty()||!delta.materials.empty()||
+      if(scene_geometry_dirty||refinement_finished||!delta.grafts.empty()||!delta.materials.empty()||
          !delta.lights.empty()||delta.options)navigation.invalidate();
+      else if(!crowd_delta.meshes.empty())navigation.crowds_changed();
       const bool base_safe=!physics_commit.valid()&&!ragdoll_clay&&!first_clay_pending&&
         !pose_recovery.active&&!editing&&!edit_pending&&!refine_pending&&applied_revision==desired.revision&&
         applied_revision==gpu_revision&&!size_changed;
+      // 人群同步期间也可能有新输入。光追仍认 applied_view，实时画面按临近绘制时的机位出图。
+      if(base_safe&&!clay_wait&&navigation.has_crowds())camera=window_->mailbox.latest();
+      state.crowds_pending=!current->crowds.empty()&&(crowd_dirty||crowd_camera_epoch!=camera.epoch);
       if(base_safe)navigation.update(current->generation,applied_revision,render_scene,*adapter,
-        !queued.pending&&!camera.navigating&&now()>=preview_until,telemetry_,window_->prepare_context);
-      const bool current_frame=beauty.id&&beauty.epoch==epoch&&!queued.pending&&camera.epoch==applied_view.epoch;
+        !queued.pending&&!camera.navigating&&now()>=preview_until&&camera.epoch==camera_epoch&&!state.crowds_pending,
+        telemetry_,window_->prepare_context);
+      // 会话启动期间的延迟重置可能给旧尺寸的小图标上新代次。只有尺寸也吻合才能交接和校准。
+      const bool current_frame=beauty.id&&beauty.epoch==epoch&&beauty.width==buffers.width&&beauty.height==buffers.height&&
+        !queued.pending&&camera.epoch==applied_view.epoch;
       const bool blocked=skin_upload&&skin_upload==epoch&&beauty.epoch<epoch;
       const bool moving=camera.navigating||now()<camera.preview_until||camera.epoch!=traced_camera;
       const bool can_preview=base_safe&&navigation.ready()&&(!clay_wait||moving);
       if(!can_preview)navigation_switch={};
-      // 接管后等正常画质的光追帧，避免停手时短暂闪回四分之一尺寸。
-      const bool handoff=current_frame&&(!navigation_switch.active||!preview);
+      // 正常尺寸的光追帧也可能早于新机位的人群。保持实时绘制，避免先切到旧批次再跳变。
+      const bool handoff=current_frame&&(!navigation_switch.active||(!preview&&!state.crowds_pending));
       const bool need_preview=can_preview&&navigation_switch.update(camera,now(),handoff||traced_camera==camera.epoch,
-        blocked||(!active_skin.empty()&&adapter->stats().micro_current_triangles>=1000000&&
+        (navigation.has_crowds()&&camera.epoch!=camera_epoch)||blocked||(!active_skin.empty()&&adapter->stats().micro_current_triangles>=1000000&&
             std::abs(camera.distance-shown_view.distance)>.2f*shown_view.distance));
       base_visible=need_preview&&navigation.draw(camera,window_->width,window_->height,*display,
         sampling_.navigation_benchmark&&base_camera!=camera.epoch?&telemetry_:nullptr);
@@ -1293,14 +1304,19 @@ void Renderer::run(std::stop_token stop) {
         navigation.save(output_/("settled-"+std::to_string(camera.epoch)+".png"),window_->width,window_->height,
                         window_->prepare_context,telemetry_);
       }
-      state.crowds_pending=!current->crowds.empty()&&(crowd_dirty||crowd_camera_epoch!=camera.epoch);
       if(beauty.id&&beauty.epoch>=epoch&&!queued.pending){
         shown_view=applied_view;
         if(!state.crowds_pending){crowd_supplement.clear();state.crowd_preview_epoch=0;}
       }
-      if(!base_visible&&!crowd_supplement.empty()&&beauty.id&&!ragdoll_clay&&!clay_wait&&!pose_recovery.active)
-        overlay.draw_crowd(shown_view,window_->width,window_->height,beauty.width,beauty.height,
-                           crowd_motion_view.epoch,crowd_supplement);
+      if(!crowd_supplement.empty()&&!ragdoll_clay&&!clay_wait&&!pose_recovery.active){
+        // 未覆盖的区域用后台补出的世界空间人物补齐，投影必须跟随当前显示的底图。
+        if(base_visible&&state.crowds_pending)
+          overlay.draw_crowd(camera,window_->width,window_->height,window_->width,window_->height,
+                             crowd_motion_view.epoch,crowd_supplement);
+        else if(!base_visible&&beauty.id)
+          overlay.draw_crowd(shown_view,window_->width,window_->height,beauty.width,beauty.height,
+                             crowd_motion_view.epoch,crowd_supplement);
+      }
       if(base_visible&&window_->automated_pointer)
         capture_frame(current->generation,applied_revision,camera,CaptureLayer::crowd_preview);
       if(!base_visible&&!ragdoll_clay&&beauty.id&&beauty.epoch>=epoch&&camera.epoch==camera_epoch&&!queued.pending&&!editing&&!pose_recovery.active&&!clay_wait&&applied_revision==desired.revision){

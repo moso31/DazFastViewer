@@ -59,17 +59,25 @@ def movement_groups(rows, result, inputs, frames):
     stops = [float(r["seconds"]) for r in rows if r["event"] == "navigation_drag_end"]
     if not starts or len(starts) != len(stops):
         raise ValueError("缺少拖动开始或结束记录")
-    input_groups, times = [], []
-    for a, b, limit in zip(starts, stops, starts[1:] + [math.inf]):
+    input_groups, times, drags = [], [], []
+    for i, (a, b, limit) in enumerate(zip(starts, stops, starts[1:] + [math.inf])):
         epochs = [e for e, t in inputs.items() if a <= t <= b]
         group = [float(frames[e]["seconds"]) for e in epochs if e in frames]
-        if not group or group[-1] >= limit:
+        if not group or group[0] > b or group[-1] >= limit:
             raise ValueError(f"拖动期间没有及时呈现新机位，开始时间 {a}")
+        drags.append({
+            "pause_ms": round((a - stops[i - 1]) * 1000, 2) if i else None,
+            "first_ms": round((group[0] - inputs[epochs[0]]) * 1000, 2),
+            "frames": len(group),
+        })
         input_groups.append([inputs[e] for e in epochs])
         times.append(group)
     if sum(map(len, times)) != len(frames):
         raise ValueError("存在无法归入拖动区间的画面")
     result["drag_count"] = len(times)
+    result["drags"] = drags
+    result["scene_snapshots"] = sum(r["event"] == "navigation_snapshot" and float(r["seconds"]) >= starts[0] for r in rows)
+    result["crowd_updates"] = sum(r["event"] == "navigation_crowd" and float(r["seconds"]) >= starts[0] for r in rows)
     result["drag_resets"] = sum(
         any(a <= float(r["seconds"]) <= b for a, b in zip(starts, stops))
         for r in rows if r["event"] == "edit_reset"

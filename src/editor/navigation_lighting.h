@@ -12,7 +12,6 @@ struct Lighting {
   std::vector<Vec3> sky,background;
   std::array<Vec3,9> sh{};
   std::array<Vec3,3> rotation{};
-  ir::Bounds bounds;
   Vec3 backdrop{};
   bool dome=false;
 

@@ -10,8 +10,8 @@ struct NavigationSwitch {
   bool active=false;
   // 短暂停顿后续拖沿用上一次的选择。长时间停稳后重试光追，
   // 以便从复杂的视角转向开阔地时恢复快速光追。
-  bool coalesce(const CameraState &camera,double time) const {
-    return (active||time<retry_after)&&(camera.navigating||time-camera.input_seconds<release);
+  bool coalesce(const CameraState &camera,double time,bool urgent=false) const {
+    return (active||urgent||time<retry_after)&&(camera.navigating||time-camera.input_seconds<release);
   }
   bool settled(const CameraState &camera,double time) const {
     return active&&!camera.navigating&&time-camera.input_seconds>=release;

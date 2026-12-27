@@ -27,7 +27,9 @@ int main() {
         require(!mode.update(v,3.71,true)&&!mode.update(v,3.8,true),"静止期间反复接管");
         v.input_seconds=4.8;
         require(!mode.coalesce(v,4.801)&&!mode.update(v,4.801,false),"停稳后没有重新尝试快速光追");
-        require(mode.update(v,4.802,false,true),"已知场景同步阻塞时仍在等待");
+        require(mode.coalesce(v,4.801,true)&&mode.update(v,4.802,false,true),"已知场景同步阻塞时仍在等待");
+        require(!mode.coalesce(v,4.96,true)&&mode.settled(v,4.96),"实时接管阻止了停稳后的光追提交");
+        require(!mode.update(v,4.96,true),"人群停稳后没有交回光追");
       dfv::NavigationRim rim;
       v.navigating=true;
       require(!rim.advance(v,4.1),"连续移动时不应累积轮廓光");

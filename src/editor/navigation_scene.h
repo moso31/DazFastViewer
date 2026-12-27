@@ -28,14 +28,30 @@ struct Paint {
   ir::Vec2 scale,offset;
 };
 struct Input {
-  std::vector<Part> parts;
+  std::vector<Part> parts,crowds;
   std::vector<Paint> materials;
+  std::vector<uint32_t> palette;
   std::vector<std::filesystem::path> files;
   ir::RenderOptions options;
   ir::Vec3 ambient;
   Lighting lighting;
-  size_t faces=0;
+  size_t faces=0,crowd_faces=0;
 };
+
+// 人群在相机停稳后重新选人，普通模型、材质槽和贴图没有变化。
+// 独立收集可见批次，空批次也可替换上一次的几何。
+inline void snapshot_crowds(Input &in,const ir::Scene &scene){
+  for(const auto &o:scene.instances){
+    const auto &m=scene.meshes[o.mesh];
+    if(!o.visible||!m.dynamic_palette||m.triangles.empty())continue;
+    auto &part=in.crowds.emplace_back();
+    part.worlds.push_back(o.transform);
+    for(auto id:o.materials)part.materials.push_back(in.palette.at(id));
+    part.points=m.positions;part.cage=m.triangles;
+    part.smooth=m.smooth;part.hidden=m.hidden_polygons;
+    in.crowd_faces+=m.triangles.size();
+  }
+}
 
 inline Input snapshot(const ir::Scene &scene,const CyclesAdapter &adapter) {
   constexpr size_t refined_limit=1'500'000;
@@ -43,7 +59,6 @@ inline Input snapshot(const ir::Scene &scene,const CyclesAdapter &adapter) {
   Input in;
   // DUF 散布可给相同的绘制参数分配独立材质编号。只用预览真正读取的参数区分批次。
   std::map<std::array<uint32_t,16>,uint32_t> paints;
-  std::vector<uint32_t> palette;
   for(const auto &m:scene.materials){
     const float alpha=m.cloud||(!m.water&&m.transmission>.8f)?0.f:std::clamp(m.opacity,0.f,1.f);
     const auto c=m.water?ir::Vec3{.028f,.12f,.15f}:m.base_color;
@@ -55,15 +70,17 @@ inline Input snapshot(const ir::Scene &scene,const CyclesAdapter &adapter) {
       m.uv_scale,m.uv_offset};
     const auto [it,fresh]=paints.try_emplace(std::bit_cast<std::array<uint32_t,16>>(paint),uint32_t(in.materials.size()));
     if(fresh)in.materials.push_back(paint);
-    palette.push_back(it->second);
+    in.palette.push_back(it->second);
   }
+  snapshot_crowds(in,scene);
+  joined=regular=in.crowd_faces;
   std::map<std::pair<size_t,std::vector<uint32_t>>,std::vector<size_t>> prototypes;
   std::vector<size_t> sources;
   for(size_t i=0;i<scene.instances.size();++i){
     const auto &o=scene.instances[i];const auto &m=scene.meshes[o.mesh];
-    if(!o.visible||m.triangles.empty())continue;
+    if(!o.visible||m.dynamic_palette||m.triangles.empty())continue;
     auto materials=o.materials;
-    for(auto &id:materials)id=palette.at(id);
+    for(auto &id:materials)id=in.palette.at(id);
     size_t member=0;
     const auto *g=adapter.graft_surface(i,member);
     if(!g){
@@ -115,24 +132,30 @@ inline Input snapshot(const ir::Scene &scene,const CyclesAdapter &adapter) {
 struct Vertex {Vec3 position;std::array<int8_t,4> normal;ir::Vec2 uv;uint32_t material;};
 struct Batch {int first,count,transform,instances;};
 struct Sphere {Vec3 center;float radius;};
-struct Prepared {
-  static constexpr int side=512,max_images=80;
+struct Geometry {
   std::vector<Vertex> vertices;
   std::vector<uint32_t> indices;
   std::vector<Sphere> spheres;
   std::vector<ir::Transform> transforms;
   std::vector<Batch> batches;
+  ir::Bounds bounds;
+  size_t triangles=0;
+};
+struct Prepared {
+  static constexpr int side=512,max_images=80;
+  Geometry scene,crowds;
   std::vector<QImage> textures;
   std::vector<Paint> materials;
   Lighting lighting;
-  size_t triangles=0;
 };
-inline Prepared prepare(Input in,std::stop_token stop) {
-  Prepared out;
-  out.vertices.reserve(std::min<size_t>(in.faces,2'500'000));
-  out.indices.reserve(3*std::min<size_t>(in.faces,2'500'000));
-  std::vector<size_t> uses(in.materials.size());
-  for(auto &part:in.parts){
+inline Geometry prepare_geometry(std::vector<Part> &parts,size_t faces,const std::vector<Paint> &materials,
+                                 std::stop_token stop,std::vector<size_t> *uses=nullptr) {
+  Geometry out;
+  // 平面着色的人群每个三角形独占三个顶点，避免后台准备时反复扩容和复制。
+  const bool flat=std::all_of(parts.begin(),parts.end(),[](const auto &p){return !p.smooth;});
+  out.vertices.reserve(std::min<size_t>(flat?3*faces:faces,2'500'000));
+  out.indices.reserve(3*std::min<size_t>(faces,2'500'000));
+  for(auto &part:parts){
     if(stop.stop_requested())return {};
     if(part.subdivision.active())part.points=part.subdivision.evaluate(part.points);
     const auto &points=part.graft?part.graft->positions():part.points;
@@ -161,10 +184,10 @@ inline Prepared prepare(Input in,std::stop_token stop) {
       if(std::binary_search(part.hidden.begin(),part.hidden.end(),face.source_polygon)||
          face.material_slot>=part.materials.size())continue;
       const auto id=part.materials[face.material_slot];
-      if(id>=in.materials.size())continue;
-      const auto &m=in.materials[id];
+      if(id>=materials.size())continue;
+      const auto &m=materials[id];
       if(m.color[3]<.1f)continue;
-      uses[id]+=part.worlds.size();
+      if(uses)(*uses)[id]+=part.worlds.size();
       const auto f=indices(face);
       const auto flat=part.smooth?Vec3{}:normalized(normal(f));
       for(int j=0;j<3;++j){
@@ -185,7 +208,7 @@ inline Prepared prepare(Input in,std::stop_token stop) {
       ir::Bounds box;
       for(int i=0;i<8;++i)
         box.add(world.point({i&1?b.maximum.x:b.minimum.x,i&2?b.maximum.y:b.minimum.y,i&4?b.maximum.z:b.minimum.z}));
-      if(!part.floor){in.lighting.bounds.add(box.minimum);in.lighting.bounds.add(box.maximum);}
+      if(!part.floor){out.bounds.add(box.minimum);out.bounds.add(box.maximum);}
       const auto c=box.center();
       out.spheres.push_back({{c.x,c.y,c.z},.867f*box.extent()});
     }
@@ -194,6 +217,13 @@ inline Prepared prepare(Input in,std::stop_token stop) {
     out.transforms.insert(out.transforms.end(),part.worlds.begin(),part.worlds.end());
     part={};
   }
+  return out;
+}
+inline Prepared prepare(Input in,std::stop_token stop) {
+  Prepared out;
+  std::vector<size_t> uses(in.materials.size());
+  out.scene=prepare_geometry(in.parts,in.faces,in.materials,stop,&uses);
+  out.crowds=prepare_geometry(in.crowds,in.crowd_faces,in.materials,stop,&uses);
   if(stop.stop_requested())return {};
   out.lighting=std::move(in.lighting);out.lighting.prepare(in.options,in.ambient,stop);
   // 按实际引用次数分配纹理层。片元采样 UV 与透明遮罩，保留树叶和发片的镂空。

@@ -1777,12 +1777,14 @@ class Editor final:public EditorWindow {
     auto *timer=new QTimer(this);timer->setTimerType(Qt::PreciseTimer);
     const auto start=now();
     connect(timer,&QTimer::timeout,this,[this,timer,hwnd,start,step=0,run=0,resume=start]()mutable{
-      static constexpr int waits[]={60,135,180,250,400,700,100,210,300,900,1200,3000,70,180,450,0};
+      // 前 16 轮沿用连续拖动基线，末尾在典型的人群更新窗口内短促续拖。
+      static constexpr int waits[]={60,135,180,250,400,700,100,210,300,900,1200,3000,70,180,450,
+                                    300,500,1000,500,0};
       if(now()<resume)return;
       const int sign=run%2?-1:1;
       const bool look=run%4<2;
       const int dx=sign*(look?-1:2),dy=sign*(look?-4:1);
-      constexpr int steps=42;
+      const int steps=run<16?42:12;
       if(!step){
         renderer_->trace("navigation_drag_begin",run);
         SendMessageW(hwnd,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(240,240));
