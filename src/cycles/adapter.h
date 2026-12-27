@@ -13,6 +13,7 @@
 
 namespace ccl {class Scene;class Shader;class Mesh;class Hair;class Object;class Light;class BackgroundLight;}
 namespace dfv {
+namespace editor::navigation {class RayViewport;}
 struct AdapterStats {size_t meshes=0,instances=0,materials=0,textures=0,unique_triangles=0,triangles=0,camera_updates=0,material_updates=0,geometry_updates=0,instance_updates=0,curves=0,topology_updates=0,scene_updates=0,origin_updates=0;
   size_t micro_triangles=0,micro_hairs=0,micro_cuticles=0,micro_ridge_bytes=0;
   size_t micro_current_triangles=0,micro_progress_points=0;
@@ -25,6 +26,7 @@ struct AdapterStats {size_t meshes=0,instances=0,materials=0,textures=0,unique_t
   size_t micro_reused=0,micro_history_vertices=0,micro_history_bytes=0;
 };
 class CyclesAdapter {
+  friend class editor::navigation::RayViewport;
   ccl::Scene &scene_;
   std::vector<ccl::Shader *> shaders_;
   std::vector<bool> ridge_materials_;
@@ -55,12 +57,13 @@ class CyclesAdapter {
   struct SkinView {
     ccl::Object *object,*holder;
     ccl::Mesh *base,*detail;
-    ir::Transform placement;
+    ir::Transform placement,generated_placement;
     ir::Vec3 anchor;
     float reuse_mm,preview_mm;
     size_t history_vertices=0,history_faces=0,history_ridge_vertices=0;
   };
   std::vector<SkinView> skin_views_;
+  bool all_skin_views_=false;
   std::optional<ir::Camera> skin_camera_;
   struct SkinBatch;
   runtime::ViewCache<SkinBatch> skin_cache_;
@@ -73,7 +76,8 @@ class CyclesAdapter {
   ccl::Shader *vellus_shader_=nullptr;
   bool clear_skin(bool invalidate=true);
   void invalidate_skin_cache(const char *reason="几何、材质或可见性变化");
-  void update_skin(bool camera_only=false);
+  bool within_skin_view(const ir::Camera &camera,bool preview)const;
+  void update_skin(bool camera_only=false,bool moved=false);
   bool final_render_=false;
   bool prune_hidden_=false;
   RenderQuality render_quality_;

@@ -70,6 +70,8 @@ struct Settings {
   PreparedSurface *prepared=nullptr;
   bool keep_first=false;
 };
+// 当前机位下，角色的世界变换在画面平面上的最大伸缩率。
+double projected_scale(const ir::Transform &placement,const ir::Camera &camera);
 bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera,
                   const Profile &profile=defaults,const LodSettings &lod=default_lod);
 // 多角色时先处理投影步长较小的可见皮肤。

@@ -13,7 +13,7 @@ static uint64_t overlay_key(const ir::Scene &scene,const std::vector<runtime::Jo
   if(i<regions.size())for(const auto *values:{&regions[i].detail,&regions[i].body,&regions[i].parents}){key.add(uint64_t(values->size()));for(auto v:*values)key.add(uint64_t(v));}
   return key.value;
 }
-// 白模使用固定的三角形采样。选取遮罩始终使用完整的面、骨骼分区和发丝索引。
+// 交互预览使用固定的三角形采样。选取遮罩始终使用完整的面、骨骼分区和发丝索引。
 struct HoverOverlay::Geometry {
   struct Part {
     std::vector<uint32_t> indices;
@@ -30,8 +30,8 @@ struct HoverOverlay::Geometry {
       if(include_lines&&lines)glDrawElements(GL_LINES,GLsizei(lines*2),GL_UNSIGNED_INT,reinterpret_cast<const void *>(triangles*3*sizeof(uint32_t)));
     }
   };
-  struct ClayVertex {ir::Vec3 position,normal;};
-  std::vector<std::array<uint32_t,3>> clay_faces;
+  struct ClayVertex {ir::Vec3 position;std::array<int8_t,4> normal;ir::Vec2 uv;float slot;};
+  std::vector<uint32_t> clay_faces;
   std::map<int,Part> parts;
   size_t triangle_count=0,source_faces=0,source_curves=0;
   bool volume=false,clay_dirty=true,exact_dirty=true,bounds_dirty=true;
@@ -49,10 +49,12 @@ struct HoverOverlay::Geometry {
     glBindBuffer(GL_ARRAY_BUFFER,clay_buffer);
     if(clay_dirty){
       std::vector<ClayVertex> vertices;vertices.reserve(clay_faces.size()*3);
-      for(const auto &face:clay_faces){
+      for(auto index:clay_faces){
+        const auto &t=mesh.triangles[index];const auto &face=t.vertices;
         const auto a=mesh.positions[face[0]],b=mesh.positions[face[1]],c=mesh.positions[face[2]];
         const auto normal=normalized(cross({b.x-a.x,b.y-a.y,b.z-a.z},{c.x-a.x,c.y-a.y,c.z-a.z}));
-        for(auto p:{a,b,c})vertices.push_back({p,{normal.x,normal.y,normal.z}});
+        const std::array<int8_t,4> n{int8_t(127*normal.x),int8_t(127*normal.y),int8_t(127*normal.z),0};
+        for(int j=0;j<3;++j)vertices.push_back({mesh.positions[face[j]],n,t.uv[j],float(t.material_slot)});
       }
       glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(ClayVertex),vertices.data(),GL_STREAM_DRAW);clay_dirty=false;
     }
@@ -65,7 +67,9 @@ struct HoverOverlay::Geometry {
     if(clay_faces.empty())return;
     prepare_clay(mesh);
     glVertexPointer(3,GL_FLOAT,sizeof(ClayVertex),nullptr);
-    glNormalPointer(GL_FLOAT,sizeof(ClayVertex),reinterpret_cast<const void *>(offsetof(ClayVertex,normal)));
+    glNormalPointer(GL_BYTE,sizeof(ClayVertex),reinterpret_cast<const void *>(offsetof(ClayVertex,normal)));
+    glClientActiveTexture(GL_TEXTURE0);glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glTexCoordPointer(3,GL_FLOAT,sizeof(ClayVertex),reinterpret_cast<const void *>(offsetof(ClayVertex,uv)));
     glEnableClientState(GL_NORMAL_ARRAY);glDrawArrays(GL_TRIANGLES,0,GLsizei(clay_faces.size()*3));
   }
   void draw_exact(const ir::Mesh &mesh,int part){
@@ -111,30 +115,76 @@ void HoverOverlay::draw_gizmo(const editor::GizmoShape &shape,int width,int heig
   }
   glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);glPopAttrib();
 }
-void HoverOverlay::draw_pose(const CameraState &camera,int width,int height,const ir::Mesh &proxy,const ir::Transform &world,
-  const std::vector<std::pair<ir::Vec3,ir::Vec3>> &bones,ir::Vec3 goal,const std::vector<uint32_t> &excluded) {
-  glPushAttrib(GL_ALL_ATTRIB_BITS);glUseProgram(0);glDisable(GL_TEXTURE_2D);glDisable(GL_LIGHTING);glDisable(GL_CULL_FACE);glDisable(GL_BLEND);
-  glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glDepthMask(GL_TRUE);glClearColor(.055f,.065f,.08f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);
-  glMatrixMode(GL_PROJECTION);glPushMatrix();projection(camera,width,height,&proxy,&world);
+static void pose_view(const CameraState &camera){
   const auto m=camera.matrix();const float view[]={m[0],m[1],-m[2],0,m[4],m[5],-m[6],0,m[8],m[9],-m[10],0,
     -(m[0]*m[3]+m[4]*m[7]+m[8]*m[11]),-(m[1]*m[3]+m[5]*m[7]+m[9]*m[11]),m[2]*m[3]+m[6]*m[7]+m[10]*m[11],1};
   glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadMatrixf(view);
-  // 背景使用已缓存的基础网格，包含其他角色和场景，GPU 负责视锥裁切。
-  // 活动角色及其穿戴物由新代理替代，防止把编辑前姿势叠在新姿势上。
-  glEnable(GL_LIGHTING);glEnable(GL_LIGHT0);glEnable(GL_NORMALIZE);glDisable(GL_COLOR_MATERIAL);glLightModeli(GL_LIGHT_MODEL_TWO_SIDE,GL_TRUE);
-  const GLfloat ambient[]={.35f,.35f,.35f,1},diffuse[]={.7f,.7f,.7f,1},direction[]={.3f,-.5f,.8f,0},material[]={.72f,.77f,.82f,1};
-  glLightModelfv(GL_LIGHT_MODEL_AMBIENT,ambient);glLightfv(GL_LIGHT0,GL_DIFFUSE,diffuse);glLightfv(GL_LIGHT0,GL_POSITION,direction);glMaterialfv(GL_FRONT_AND_BACK,GL_AMBIENT_AND_DIFFUSE,material);
-  for(size_t i=0;i<geometry_.size();++i)if(visible_[i]&&std::find(excluded.begin(),excluded.end(),uint32_t(i))==excluded.end())draw_instance(i,true);
-  glDisable(GL_LIGHTING);glBegin(GL_TRIANGLES);
-  for(const auto &t:proxy.triangles) {
-    const auto a=world.point(proxy.positions[t.vertices[0]]),b=world.point(proxy.positions[t.vertices[1]]),c=world.point(proxy.positions[t.vertices[2]]);
-    const auto n=normalized(cross({b.x-a.x,b.y-a.y,b.z-a.z},{c.x-a.x,c.y-a.y,c.z-a.z}));const float shade=.35f+.55f*std::abs(n.x*.3f+n.y*-.5f+n.z*.8f);glColor3f(shade*.72f,shade*.82f,shade);
-    for(auto p:{a,b,c}) glVertex3f(p.x,p.y,p.z);
+}
+void HoverOverlay::draw_handles(const CameraState &camera,int width,int height,
+  const std::vector<std::pair<ir::Vec3,ir::Vec3>> &bones,ir::Vec3 goal){
+  glPushAttrib(GL_ALL_ATTRIB_BITS);glUseProgram(0);glDisable(GL_TEXTURE_2D);glDisable(GL_LIGHTING);glDisable(GL_DEPTH_TEST);
+  glMatrixMode(GL_PROJECTION);glPushMatrix();projection(camera,width,height);pose_view(camera);
+  glLineWidth(3);glColor3f(1,.75f,.18f);glBegin(GL_LINES);
+  for(const auto &[a,b]:bones){glVertex3f(a.x,a.y,a.z);glVertex3f(b.x,b.y,b.z);}glEnd();
+  glPointSize(9);glColor3f(.25f,1,.45f);glBegin(GL_POINTS);glVertex3f(goal.x,goal.y,goal.z);glEnd();
+  glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);glPopAttrib();
+}
+void HoverOverlay::draw_pose(const CameraState &camera,int width,int height,PreviewPaint paint,
+  const ir::Mesh &proxy,const ir::Transform &world,const std::vector<uint32_t> &excluded,int actor) {
+  glPushAttrib(GL_ALL_ATTRIB_BITS);glUseProgram(paint.program);glDisable(GL_TEXTURE_2D);glDisable(GL_LIGHTING);glDisable(GL_CULL_FACE);glDisable(GL_BLEND);
+  glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glDepthMask(GL_TRUE);glClearColor(.055f,.065f,.08f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);
+  glMatrixMode(GL_PROJECTION);glPushMatrix();projection(camera,width,height,&proxy,&world);pose_view(camera);
+  GLint slots_location=-1,count_location=-1;
+  if(paint.program){
+    glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_BUFFER,paint.paints);
+    glUniform1i(glGetUniformLocation(paint.program,"paints"),1);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D_ARRAY,paint.maps);
+    glUniform1i(glGetUniformLocation(paint.program,"maps"),0);
+    slots_location=glGetUniformLocation(paint.program,"slots[0]");
+    count_location=glGetUniformLocation(paint.program,"count");
+  }else{
+    glEnable(GL_LIGHTING);glEnable(GL_LIGHT0);glEnable(GL_NORMALIZE);glEnable(GL_COLOR_MATERIAL);
+    glColorMaterial(GL_FRONT_AND_BACK,GL_AMBIENT_AND_DIFFUSE);glLightModeli(GL_LIGHT_MODEL_TWO_SIDE,GL_TRUE);
+    const GLfloat ambient[]={.46f,.46f,.46f,1},diffuse[]={.52f,.52f,.52f,1},direction[]={.3f,-.5f,.8f,0};
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT,ambient);glLightfv(GL_LIGHT0,GL_DIFFUSE,diffuse);glLightfv(GL_LIGHT0,GL_POSITION,direction);
   }
-  glEnd();glColor3f(.72f,.77f,.82f);glLineWidth(1);
-  for(const auto &curve:proxy.curves){glBegin(GL_LINE_STRIP);for(auto vertex:curve.vertices){const auto p=world.point(proxy.positions[vertex]);glVertex3f(p.x,p.y,p.z);}glEnd();}
-  glDisable(GL_DEPTH_TEST);glLineWidth(3);glColor3f(1,.75f,.18f);glBegin(GL_LINES);for(const auto &[a,b]:bones) {glVertex3f(a.x,a.y,a.z);glVertex3f(b.x,b.y,b.z);}glEnd();
-  if(!proxy.positions.empty()||!bones.empty()){glPointSize(9);glColor3f(.25f,1,.45f);glBegin(GL_POINTS);glVertex3f(goal.x,goal.y,goal.z);glEnd();}
+  auto tint=[&](uint32_t id){
+    const auto c=scene_&&id<scene_->materials.size()?scene_->materials[id].base_color:ir::Vec3{.5f,.5f,.5f};
+    glColor3f(c.x,c.y,c.z);
+  };
+  auto paint_id=[&](uint32_t id){return id<paint.palette.size()?int(paint.palette[id]):-1;};
+  for(size_t i=0;i<geometry_.size();++i){
+    if(!visible_[i]||std::find(excluded.begin(),excluded.end(),uint32_t(i))!=excluded.end())continue;
+    const auto &materials=scene_->instances[i].materials;
+    tint(materials.empty()?UINT32_MAX:materials.front());
+    if(paint.program){
+      std::array<GLint,256> ids;
+      const auto count=std::min(ids.size(),materials.size());
+      for(size_t j=0;j<count;++j)ids[j]=paint_id(materials[j]);
+      glUniform1i(count_location,GLint(count));glUniform1iv(slots_location,GLsizei(count),ids.data());
+    }
+    draw_instance(i,true);
+  }
+  // 合并的群组已将材质号展平。单一骨骼代理仍保留实例的局部材质槽。
+  if(paint.program)glUniform1i(count_location,-1);
+  glBegin(GL_TRIANGLES);
+  for(const auto &t:proxy.triangles) {
+    auto material=t.material_slot;
+    if(actor>=0&&size_t(actor)<scene_->instances.size()){
+      const auto &ids=scene_->instances[actor].materials;
+      material=material<ids.size()?ids[material]:UINT32_MAX;
+    }
+    tint(material);const float paint_index=float(paint_id(material));
+    const ir::Vec3 p[]={world.point(proxy.positions[t.vertices[0]]),world.point(proxy.positions[t.vertices[1]]),world.point(proxy.positions[t.vertices[2]])};
+    const auto a=p[0],b=p[1],c=p[2];
+    const auto n=normalized(cross({b.x-a.x,b.y-a.y,b.z-a.z},{c.x-a.x,c.y-a.y,c.z-a.z}));
+    glNormal3f(n.x,n.y,n.z);
+    for(int j=0;j<3;++j){
+      glTexCoord3f(t.uv[j].x,t.uv[j].y,paint_index);glVertex3f(p[j].x,p[j].y,p[j].z);
+    }
+  }
+  glEnd();glUseProgram(0);glDisable(GL_LIGHTING);glLineWidth(1);
+  for(const auto &curve:proxy.curves){tint(curve.material_slot);glBegin(GL_LINE_STRIP);for(auto vertex:curve.vertices){const auto p=world.point(proxy.positions[vertex]);glVertex3f(p.x,p.y,p.z);}glEnd();}
   glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);glPopAttrib();
 }
 void HoverOverlay::release() {
@@ -171,7 +221,7 @@ void HoverOverlay::rebuild(const ir::Scene &scene,const std::vector<runtime::Joi
   const size_t stride=sampled_instances_.contains(uint32_t(i))?std::max<size_t>(1,(mesh.triangles.size()+max_clay_faces-1)/max_clay_faces):1;
   for(size_t t=0;t<mesh.triangles.size();++t){
     const auto &face=mesh.triangles[t];if(!mesh.draws(face))continue;
-    if(!g->volume&&g->triangle_count++%stride==0)g->clay_faces.push_back(face.vertices);
+    if(!g->volume&&g->triangle_count++%stride==0)g->clay_faces.push_back(uint32_t(t));
     auto append=[&](int id){auto &part=g->parts[id];part.indices.insert(part.indices.end(),face.vertices.begin(),face.vertices.end());++part.triangles;};
     append(-int(face.material_slot)-2);
     if(i>=regions.size()||t>=regions[i].detail.size())continue;

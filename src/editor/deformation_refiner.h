@@ -84,7 +84,13 @@ private:
           result->geometry.instances.push_back({target.instance,instance.transform});
         }
         for(const auto &instance:scene->instances)if(instance.shell_source>=0&&(request.all_meshes||changed.contains(instance.mesh)))meshes.insert(instance.mesh);
-        for(auto mesh:meshes)result->geometry.meshes.push_back({mesh,scene->meshes[mesh].positions});
+        for(auto mesh:meshes){
+          const auto &source=scene->meshes[mesh];
+          // 人群的几何由当前机位的 LOD 批次管理。精修副本里可能只有包围盒的
+          // 两个占位顶点，不能覆盖视口中整批网格。节点的变换仍按上方逻辑返回。
+          if(source.dynamic_palette)continue;
+          result->geometry.meshes.push_back({mesh,source.positions});
+        }
         result->collision=runtime->collision_stats();
       }catch(const runtime::EvaluationCancelled &){diagnostics::active=nullptr;continue;}
       catch(const std::exception &e){result->error=e.what();runtime.reset();document.reset();}

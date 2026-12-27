@@ -1,12 +1,13 @@
 // 在 adapter.cpp 的 dfv 命名空间内包含。工作线程只持有几何快照，绝不访问
 // Cycles 场景、编辑器或会被下一次增量更新覆盖的 source_。
 namespace {
-double skin_view_distance(const ir::Camera &a,const ir::Camera &b,double limit_sq,bool within){
+double skin_view_distance(const ir::Camera &a,const ir::Camera &b,double limit_sq,bool within,
+                          const std::array<double,3> &movement={}){
   const auto reject=std::numeric_limits<double>::infinity();
   if(a.width!=b.width||a.height!=b.height||a.fov!=b.fov)return reject;
   double translation=0,rotation=0;
   for(int i=0;i<12;++i){
-    const double d=double(a.transform.value[i])-b.transform.value[i];
+    const double d=double(a.transform.value[i])-b.transform.value[i]+(i%4==3?movement[i/4]:0.);
     (i%4==3?translation:rotation)+=d*d;
   }
   // 用视锥角和已有的完整细分余量约束误差。基准始终是首次生成的相机，
@@ -17,8 +18,8 @@ double skin_view_distance(const ir::Camera &a,const ir::Camera &b,double limit_s
   if(within&&(rotation>2*angle*angle||translation>limit_sq))return reject;
   return rotation/(2*angle*angle)+translation/std::max(1.e-30,limit_sq);
 }
-double skin_limit_sq(const ir::Transform &placement,float mm){
-  const double scale=std::cbrt(std::abs(ir::linear_determinant(placement)));
+double skin_limit_sq(const ir::Transform &placement,const ir::Camera &camera,float mm){
+  const double scale=skin::projected_scale(placement,camera);
   const double limit=scale*mm*.001;
   return limit*limit;
 }
@@ -215,15 +216,25 @@ void CyclesAdapter::skin_cache_limit(size_t value){
 bool CyclesAdapter::skin_preview_ready()const{
   return skin_work_&&skin_work_->preview&&!skin_work_->stop.stop_requested();
 }
-bool CyclesAdapter::nearby_skin(const ir::Camera *pending)const{
-  if(!priority_skin_||!skin_lod_.priority||!skin_camera_||skin_views_.empty())return false;
-  // 始终相对生成网格的原机位，不能逐次漂移。
-  double limit_sq=std::numeric_limits<double>::max();
+bool CyclesAdapter::within_skin_view(const ir::Camera &camera,bool preview)const{
+  if(!skin_camera_||skin_views_.empty())return false;
+  // 逐个角色对照生成网格时的姿态和机位。相机与人物同向平移可以抵消，
+  // 连续小步移动则累计计算。旋转及缩放会改变投影，必须重新评估。
   for(const auto &v:skin_views_){
-    if(v.preview_mm<=0)return false;
-    limit_sq=std::min(limit_sq,skin_limit_sq(v.placement,v.preview_mm));
+    const auto &from=v.generated_placement.value,&to=v.placement.value;
+    std::array<double,3> movement{};
+    for(int i=0;i<12;++i){
+      if(i%4==3)movement[i/4]=double(to[i])-from[i];
+      else if(from[i]!=to[i])return false;
+    }
+    const float mm=preview?v.preview_mm:v.reuse_mm;
+    if(mm<=0||!std::isfinite(skin_view_distance(*skin_camera_,camera,
+        skin_limit_sq(v.placement,*skin_camera_,mm),true,movement)))return false;
   }
-  return std::isfinite(skin_view_distance(*skin_camera_,pending?*pending:source_.camera,limit_sq,true));
+  return true;
+}
+bool CyclesAdapter::nearby_skin(const ir::Camera *pending)const{
+  return priority_skin_&&skin_lod_.priority&&within_skin_view(pending?*pending:source_.camera,true);
 }
 bool CyclesAdapter::cached_skin_ready()const{
   return skin_work_&&skin_work_->cached&&!skin_work_->stop.stop_requested();
@@ -253,7 +264,7 @@ void CyclesAdapter::cancel_skin(){
 bool CyclesAdapter::clear_skin(bool invalidate){
   cancel_skin();
   if(invalidate)invalidate_skin_cache();
-  skin_camera_.reset();
+  skin_camera_.reset();all_skin_views_=false;
   stats_.micro_history_vertices=stats_.micro_history_bytes=0;
   stats_.micro_current_triangles=0;stats_.micro_budget_limited=false;stats_.micro_pass=0;
   stats_.micro_setup_ms=stats_.micro_split_ms=stats_.micro_sample_ms=stats_.micro_finish_ms=stats_.micro_mesh_ms=0;
@@ -288,15 +299,15 @@ bool CyclesAdapter::clear_skin(bool invalidate){
   skin_views_.clear();stats_.micro_triangles=stats_.micro_hairs=stats_.micro_cuticles=stats_.micro_ridge_bytes=0;
   return true;
 }
-void CyclesAdapter::update_skin(bool camera_only){
-  if(!camera_only){skin_camera_.reset();invalidate_skin_cache();}
-  if(deferred_skin_&&!stats_.micro_pass&&skin_camera_&&!skin_views_.empty()){
-    double limit_sq=std::numeric_limits<double>::max();
-    for(const auto &v:skin_views_)limit_sq=std::min(limit_sq,skin_limit_sq(v.placement,v.reuse_mm));
-    if(std::isfinite(skin_view_distance(*skin_camera_,source_.camera,limit_sq,true))){
-      cancel_skin();skin_dirty_=false;return;
-    }
+void CyclesAdapter::update_skin(bool camera_only,bool moved){
+  // 历史缓存按原世界变换建立，不能用于新位置。已有完整网格可在原容差内随角色移动。
+  // 上次没有进入视野的角色可能刚移进镜头，缺少任一表面时仍重新求值。
+  if(!camera_only)invalidate_skin_cache();
+  if(deferred_skin_&&!stats_.micro_pass&&(camera_only||(moved&&all_skin_views_))&&within_skin_view(source_.camera,false)){
+    cancel_skin();skin_dirty_=false;return;
   }
+  // 纯实例移动尚未换掉曲面。保留它的生成机位，快速撤销时仍可验证并复用。
+  if(!camera_only&&!moved)skin_camera_.reset();
   if(camera_only&&skin_work_&&!skin_work_->stop.stop_requested()&&
      runtime::same_view(skin_work_->requested,source_.camera))return;
   cancel_skin();
@@ -449,7 +460,7 @@ bool CyclesAdapter::prepare_skin(const ir::Camera *pending){
           };
           auto &d=fresh->details[i];d=skin::refine(s,input.xf,camera,settings,stop);
           if(!d.samples&&!d.faces.empty())fresh->complete=false;
-          if(!d.faces.empty())fresh->limit_sq=std::min(fresh->limit_sq,skin_limit_sq(input.xf,d.reuse_mm));
+          if(!d.faces.empty())fresh->limit_sq=std::min(fresh->limit_sq,skin_limit_sq(input.xf,camera,d.reuse_mm));
           if(d.samples){
             std::vector<ir::Vec3>().swap(d.positions);std::vector<ir::Vec3>().swap(d.normals);
             std::vector<skin::Face>().swap(d.faces);
@@ -518,6 +529,7 @@ bool CyclesAdapter::commit_skin(){
   if(batch&&batch->details.size()!=work->targets.size())throw std::runtime_error("微观网格与角色数量不匹配");
   if(batch&&!built.pass&&!batch->bytes&&!stats_.micro_pass&&!skin_views_.empty()&&skin_camera_&&skin_cache_.enabled()&&
      stats_.micro_history_bytes<=skin_cache_.limit()&&
+     std::all_of(skin_views_.begin(),skin_views_.end(),[](const auto &v){return v.placement==v.generated_placement;})&&
      std::isfinite(skin_view_distance(*skin_camera_,batch->camera,1,false))){
     // 原地转向空白处，原网格可一直留在场景中。远离角色则正常回收。
     double shift=0;
@@ -548,7 +560,27 @@ bool CyclesAdapter::commit_skin(){
     auto mesh=built.meshes.empty()?skin_mesh(current,{}):std::move(built.meshes[i]);
     auto *detail=mesh.get();
     // 与 Scene::create_node<Mesh>() 一致，将已装配的离线节点挂入场景。
-    detail->set_owner(&scene_);scene_.geometry.push_back(std::move(mesh));
+    detail->set_owner(&scene_);
+    // OptiX 将全局起始面号写入 GAS。保持人群在皮肤之后，避免每次换人都重建几百万面皮肤。
+    // 只移动拥有节点的指针，不移动节点本身。多个人群仍保留相对次序。
+    auto &geometry=scene_.geometry;
+    const size_t last=geometry.size();
+    geometry.push_back(std::move(mesh));
+    if(deferred_skin_){
+      std::set<ccl::Geometry *> crowds;
+      for(size_t m=0;m<source_.meshes.size();++m)if(source_.meshes[m].dynamic_palette)
+        for(auto *part:meshes_[m])crowds.insert(part);
+      if(!crowds.empty()){
+        size_t dst=0;
+        std::vector<std::unique_ptr<ccl::Geometry>> tail;
+        tail.reserve(crowds.size());
+        for(size_t j=0;j<=last;++j){
+          if(crowds.contains(geometry[j]))tail.push_back(geometry.steal(j));
+          else {if(dst<j)geometry.replace(dst,geometry.steal(j));++dst;}
+        }
+        for(auto &part:tail)geometry.replace(dst++,std::move(part));
+      }
+    }
     scene_.geometry_manager->tag_update(&scene_,GeometryManager::MESH_ADDED);
     if(result.ridge)stats_.micro_ridge_bytes+=vertex_count*sizeof(float2);
     bind_geometry_shaders(scene_,*detail,shaders);
@@ -559,7 +591,7 @@ bool CyclesAdapter::commit_skin(){
     auto *base=static_cast<Mesh *>(object->get_geometry());
     auto *holder=scene_.create_node<Object>();
     holder->set_geometry(base);holder->set_tfm(object->get_tfm());holder->set_visibility(0);holder->tag_update(&scene_);
-    skin_views_.push_back({object,holder,base,detail,placement,result.origin,result.reuse_mm,current.preview_mm});
+    skin_views_.push_back({object,holder,base,detail,placement,placement,result.origin,result.reuse_mm,current.preview_mm});
     stats_.micro_setup_ms+=current.setup_ms;stats_.micro_split_ms+=current.split_ms;
     stats_.micro_sample_ms+=current.sample_ms;stats_.micro_finish_ms+=current.finish_ms;
     stats_.micro_retries+=current.retries;stats_.micro_progress_points+=current.progress_points;
@@ -584,6 +616,7 @@ bool CyclesAdapter::commit_skin(){
     skin_dirty_=true;skin_work_=std::move(work);
     return changed;
   }
+  all_skin_views_=skin_views_.size()==work->targets.size();
   skin_cache_.commit(batch->camera,batch->complete?batch:nullptr,batch->bytes,bool(work->cached));
   stats_.skin_cache=skin_cache_.usage();
   stats_.micro_history_vertices=built.extra_vertices;stats_.micro_history_bytes=built.extra_bytes;

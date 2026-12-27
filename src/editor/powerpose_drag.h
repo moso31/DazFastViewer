@@ -22,7 +22,9 @@ public:
   int width=0,height=0;
   bool active=false,moved=false;
   ir::Mesh proxy;
+  std::vector<uint32_t> controls;
   ir::Transform world;
+  ir::Transform motion()const{return world*ir::inverse(base_world_);}
   runtime::TransformValues transform;
   runtime::IkResult result;
   std::vector<std::pair<ir::Vec3,ir::Vec3>> bones;

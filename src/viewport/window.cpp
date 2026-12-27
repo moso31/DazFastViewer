@@ -135,7 +135,7 @@ void Window::publish() {
   if(!camera.navigating||micro_skin.load()) camera.preview_until=camera.input_seconds+.15;
   if(telemetry_) {Frame frame;frame.epoch=camera.epoch;telemetry_->event("camera_input",frame);}
   mailbox.publish(camera);
-  if(camera_changed)camera_changed();
+  if(input_changed)input_changed();
 }
 void Window::recreate_contexts() {
   const bool prepare_destroyed=prepare_context.destroy(),render_destroyed=render_context.destroy(),present_destroyed=present_context.destroy();
@@ -167,7 +167,7 @@ void Window::update_navigation() {
   const bool previous=camera.navigating;
   camera.navigating=dragging_||middle_dragging_||back_dragging_||std::any_of(std::begin(keys_),std::end(keys_),[](bool k){return k;});
   mailbox.publish(camera);
-  if(previous!=camera.navigating&&camera_changed)camera_changed();
+  if(previous!=camera.navigating&&input_changed)input_changed();
 }
 bool Window::inside(int x,int y) const {
   RECT rect{};GetClientRect(hwnd,&rect);return PtInRect(&rect,POINT{x,y})!=0;
@@ -184,7 +184,14 @@ void Window::release_navigation_capture() {
   update_navigation();
   if(!dragging_&&!middle_dragging_&&!back_pressed_&&GetCapture()==hwnd) ReleaseCapture();
 }
-void Window::cancel_pose() {std::lock_guard lock(pose_mutex_);if(pose_pointer_.held) {pose_pointer_.held=false;pose_pointer_.cancelled=true;++pose_pointer_.revision;}}
+void Window::cancel_pose() {
+  {
+    std::lock_guard lock(pose_mutex_);
+    if(!pose_pointer_.held)return;
+    pose_pointer_.held=false;pose_pointer_.cancelled=true;++pose_pointer_.revision;
+  }
+  if(input_changed)input_changed();
+}
 void Window::poll() {
   MSG msg{};
   while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {TranslateMessage(&msg);DispatchMessageW(&msg);}
@@ -207,15 +214,20 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
   switch(msg) {
     case WM_LBUTTONDOWN: {
       self->back_click_=false;self->capture_pointer(hwnd);
-      std::lock_guard lock(self->pose_mutex_);auto &p=self->pose_pointer_;++p.serial;++p.revision;p.selection=self->pose_selection;
-      p.start_x=p.x=GET_X_LPARAM(l);p.start_y=p.y=GET_Y_LPARAM(l);p.held=true;p.moved=p.cancelled=false;
-      p.depth_steps=0;
-      p.input_seconds=now();
-      p.modified=(w&(MK_CONTROL|MK_SHIFT|MK_RBUTTON|MK_MBUTTON))||(GetKeyState(VK_MENU)&0x8000);return 0;
+      {
+        std::lock_guard lock(self->pose_mutex_);auto &p=self->pose_pointer_;++p.serial;++p.revision;p.selection=self->pose_selection;
+        p.start_x=p.x=GET_X_LPARAM(l);p.start_y=p.y=GET_Y_LPARAM(l);p.held=true;p.moved=p.cancelled=false;
+        p.depth_steps=0;
+        p.input_seconds=now();
+        p.modified=(w&(MK_CONTROL|MK_SHIFT|MK_RBUTTON|MK_MBUTTON))||(GetKeyState(VK_MENU)&0x8000);
+      }
+      if(self->input_changed)self->input_changed();
+      return 0;
     }
     case WM_LBUTTONUP: {
       bool cancelled;{std::lock_guard lock(self->pose_mutex_);auto &p=self->pose_pointer_;p.x=GET_X_LPARAM(l);p.y=GET_Y_LPARAM(l);p.held=false;cancelled=p.cancelled;++p.revision;}
       self->click_x=GET_X_LPARAM(l);self->click_y=GET_Y_LPARAM(l);self->pointer_toggle=self->click_toggle=(w&MK_CONTROL)!=0;if(!cancelled) ++self->clicks;
+      if(self->input_changed)self->input_changed();
       if(GetCapture()==hwnd) ReleaseCapture();return 0;
     }
     case WM_MOUSELEAVE:if(!self->automated_pointer) {self->back_click_=false;self->pointer_x=-1;self->pointer_y=-1;}return 0;
@@ -296,11 +308,17 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
       self->back_pressed_=self->back_dragging_=self->back_click_=false;self->release_navigation_capture();
       if(click) ++self->focus_requests;return TRUE;
     }
-    case WM_MOUSEMOVE:
-      {std::lock_guard lock(self->pose_mutex_);auto &p=self->pose_pointer_;if(p.held) {
-        p.x=GET_X_LPARAM(l);p.y=GET_Y_LPARAM(l);p.input_seconds=now();++p.revision;
-        p.moved|=std::abs(p.x-p.start_x)>=GetSystemMetrics(SM_CXDRAG)||std::abs(p.y-p.start_y)>=GetSystemMetrics(SM_CYDRAG);
-      }}
+    case WM_MOUSEMOVE: {
+      bool dragging_pose=false;
+      {
+        std::lock_guard lock(self->pose_mutex_);auto &p=self->pose_pointer_;
+        if(p.held){
+          p.x=GET_X_LPARAM(l);p.y=GET_Y_LPARAM(l);p.input_seconds=now();++p.revision;
+          dragging_pose=true;
+          p.moved|=std::abs(p.x-p.start_x)>=GetSystemMetrics(SM_CXDRAG)||std::abs(p.y-p.start_y)>=GetSystemMetrics(SM_CYDRAG);
+        }
+      }
+      if(dragging_pose&&self->input_changed)self->input_changed();
       self->pointer_x=GET_X_LPARAM(l);self->pointer_y=GET_Y_LPARAM(l);
       self->pointer_toggle=(w&MK_CONTROL)!=0;
       {TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT),TME_LEAVE,hwnd,0};TrackMouseEvent(&track);}
@@ -321,18 +339,21 @@ LRESULT CALLBACK Window::procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         self->last_x_=x;self->last_y_=y;if(dx||dy) self->publish();
       }
       return 0;
+    }
     case WM_MOUSEWHEEL: {
       self->back_click_=false;
       POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(hwnd,&p);
       if(self->inside(p.x,p.y)) {
         {
-          std::lock_guard lock(self->pose_mutex_);auto &pointer=self->pose_pointer_;
+          std::unique_lock lock(self->pose_mutex_);auto &pointer=self->pose_pointer_;
           // 和平面移动一样先记录输入，由渲染线程按按下时的选择身份决定是否启动 IK。
           // 不等待求解器确认，避免快速的按下+滚轮先移动相机并使这次拖动失效。
           if(pointer.held&&!pointer.cancelled&&!pointer.modified&&(w&MK_LBUTTON)&&
              !(w&(MK_CONTROL|MK_SHIFT|MK_RBUTTON|MK_MBUTTON))&&!(GetKeyState(VK_MENU)&0x8000)) {
             const auto delta=GET_WHEEL_DELTA_WPARAM(w);
             if(delta) {pointer.depth_steps+=double(delta)/WHEEL_DELTA;pointer.x=p.x;pointer.y=p.y;pointer.input_seconds=now();++pointer.revision;}
+            lock.unlock();
+            if(delta&&self->input_changed)self->input_changed();
             return 0;
           }
         }

@@ -1,4 +1,4 @@
-  bool pose_edit_test_=false;
+  bool pose_edit_test_=false,pose_material_test_=false;
   int pose_test_level_=-1;
   int pose_test_target_=-1,pose_test_skin_=-1,pose_test_hand_=-1,pose_test_finger_=-1,pose_probe_=0,pose_drag_steps_=0;
   Snapshot pose_test_initial_;
@@ -8,10 +8,11 @@
   double pose_test_at_=0,pose_release_at_=0;
   nlohmann::json pose_checks_=nlohmann::json::array();
   void pose_edit_tick(const RenderStatus &state) {
-    if(QDateTime::currentMSecsSinceEpoch()-test_started_>900000) {finish_test(false,"FK / IK 副屏验证超时");return;}
+    if(QDateTime::currentMSecsSinceEpoch()-test_started_>(pose_material_test_?240000:900000)) {finish_test(false,"FK / IK 副屏验证超时 "+std::to_string(test_stage_));return;}
     if(!state.error.empty()||!state.edit_error.empty()||!state.resource_error.empty()) {finish_test(false,state.error+state.edit_error+state.resource_error);return;}
     if(loading_||!document_||state.generation!=document_->generation) return;
-    const bool ready=state.presented_revision==snapshot_.revision&&state.presented_epoch==state.requested_epoch&&!state.preview&&state.samples>=4&&state.selections==tree_selection(hierarchy_);
+    const bool ready=state.presented_revision==snapshot_.revision&&state.presented_epoch==state.requested_epoch&&!state.preview&&state.samples>=4&&state.selections==tree_selection(hierarchy_)&&
+      (!pose_material_test_||(!state.skin_pending&&!state.crowds_pending&&!state.pose_restoring&&state.navigation_anchored));
     auto hwnd=FindWindowExW(HWND(host_->winId()),nullptr,L"DfvCyclesBench",nullptr);if(!hwnd) {finish_test(false,"IK 测试缺少原生视口");return;}
     auto mouse=[&](UINT message,int dx=0,int dy=0) {const int x=pose_test_point_.x()+dx,y=pose_test_point_.y()+dy;SendMessageW(hwnd,message,message==WM_LBUTTONUP?0:MK_LBUTTON,MAKELPARAM(x,y));};
     auto unchanged=[&] {return snapshot_.poses==pose_test_initial_.poses;};
@@ -20,9 +21,16 @@
     if(test_stage_==0&&ready) {
       for(size_t s=0;s<document_->skeletons.skins.size()&&pose_test_skin_<0;++s) {
         const auto &skin=document_->skeletons.skins[s];int hand=-1,finger=-1;for(size_t j=0;j<skin.joints.size();++j) {if(skin.joints[j].name=="lHand") hand=int(j);if(skin.joints[j].name=="lMid3") finger=int(j);}
-        for(size_t t=0;t<document_->catalog.targets.size();++t) if(hand>=0&&finger>=0&&document_->catalog.targets[t].instance==skin.instance&&document_->catalog.targets[t].conform_target.empty()) {pose_test_skin_=int(s);pose_test_target_=int(t);pose_test_hand_=hand;pose_test_finger_=finger;break;}
+        for(size_t t=0;t<document_->catalog.targets.size();++t) if(hand>=0&&finger>=0&&document_->catalog.targets[t].instance==skin.instance&&document_->catalog.targets[t].conform_target.empty()&&
+            (!pose_material_test_||(snapshot_.values[t].micro_skin.enabled&&snapshot_.values[t].visible))) {pose_test_skin_=int(s);pose_test_target_=int(t);pose_test_hand_=hand;pose_test_finger_=finger;break;}
       }
       if(pose_test_skin_<0) {finish_test(false,"IK 测试未找到带左手和中指的角色");return;}
+      if(pose_material_test_){
+        if(!state.adapter.micro_current_triangles){finish_test(false,"保存的机位没有微观细分");return;}
+        pose_test_initial_=snapshot_;choose(pose_test_target_);
+        if(auto *tool=chrome->findChild<QAction *>("GizmoTool0"))tool->trigger();
+        test_stage_=4;return;
+      }
       if(pose_test_level_>=0) {const int level=pose_test_level_;pose_test_level_=-1;set_subdivision(size_t(pose_test_target_),level);return;}
       pose_test_initial_=snapshot_;pose_test_before_=state;choose(pose_test_target_,pose_test_finger_);
       const auto &s=document_->skeletons.skins[pose_test_skin_];int channel=-1;for(int c=3;c<6;++c) if(runtime::editable_channel(s,pose_test_finger_,c)) channel=c;
@@ -38,10 +46,23 @@
       if(state.selection_bounds.empty) {finish_test(false,"手部没有聚焦范围");return;}auto b=state.selection_bounds;const auto c=b.center();const float e=std::max(.15f,b.extent());b.add({c.x-e,c.y-e,c.z-e});b.add({c.x+e,c.y+e,c.z+e});renderer_->frame(b);choose(pose_test_target_);++test_stage_;return;
     }
     if(test_stage_==4&&ready) {
-      if(pose_probe_&&state.pointer_x==pose_test_point_.x()&&state.pointer_y==pose_test_point_.y()&&state.hovered_joint==pose_test_hand_) {record("hand_hit");choose(-1);++test_stage_;return;}
+      if(pose_material_test_&&pose_probe_&&state.pointer_x==pose_test_point_.x()&&state.pointer_y==pose_test_point_.y()&&
+          state.hovered==int(document_->catalog.targets[pose_test_target_].instance)&&state.hovered_joint>=0&&
+          (!state.gizmo_available||state.gizmo_shape.hit(float(pose_test_point_.x()),float(pose_test_point_.y()))<0)){
+        const auto &skin=document_->skeletons.skins[pose_test_skin_];
+        if(!runtime::ik_chain(skin,state.hovered_joint).empty()){
+          record("saved_view_hit");pose_checks_.back()["joint"]=skin.joints[state.hovered_joint].name;
+          pose_checks_.back()["micro"]=state.adapter.micro_current_triangles;test_stage_=11;return;
+        }
+      }
+      if(pose_material_test_&&pose_probe_>100){finish_test(false,"保存的机位没有可拖动的微观角色");return;}
+      if(!pose_material_test_&&pose_probe_&&state.pointer_x==pose_test_point_.x()&&state.pointer_y==pose_test_point_.y()&&state.hovered_joint==pose_test_hand_) {record("hand_hit");choose(-1);++test_stage_;return;}
       if(pose_probe_&&!(state.pointer_x==pose_test_point_.x()&&state.pointer_y==pose_test_point_.y())) {renderer_->pointer(pose_test_point_.x(),pose_test_point_.y());return;}
       if(pose_probe_>441) {finish_test(false,"射线未命中手部");return;}
-      const int n=pose_probe_++;pose_test_point_={state.width/2+(n?((n-1)%21-10)*state.width/30:0),state.height/2+(n?((n-1)/21-10)*state.height/30:0)};renderer_->pointer(pose_test_point_.x(),pose_test_point_.y());return;
+      const int n=pose_probe_++;
+      if(pose_material_test_)pose_test_point_={state.width/2+((n*3+5)%11-5)*state.width/12,state.height/2+((n*4+n/11+5)%11-5)*state.height/12};
+      else pose_test_point_={state.width/2+(n?((n-1)%21-10)*state.width/30:0),state.height/2+(n?((n-1)/21-10)*state.height/30:0)};
+      renderer_->pointer(pose_test_point_.x(),pose_test_point_.y());return;
     }
     if((test_stage_==5||test_stage_==8||test_stage_==11||test_stage_==17||test_stage_==23)&&ready) {
       if(state.gizmo_available&&state.gizmo_shape.hit(float(pose_test_point_.x()),float(pose_test_point_.y()))>=0) {finish_test(false,"IK 回退验证点错误地命中了 Gizmo");return;}
@@ -56,17 +77,39 @@
     }
     if(test_stage_==12||test_stage_==18||test_stage_==24) {
       if(now()-pose_test_at_<.08) return;
-      if(pose_drag_steps_<20) {++pose_drag_steps_;mouse(WM_MOUSEMOVE,-pose_drag_steps_*2,-pose_drag_steps_);pose_test_at_=now();return;}
+      if(pose_material_test_&&pose_drag_steps_==4&&state.pose_previews>=pose_test_before_.pose_previews+3&&!state.pose_changed_pixels){
+        mouse(WM_LBUTTONUP,-16,-8);finish_test(false,"极近景前三次 IK 移动未改变实际画面");return;
+      }
+      if(pose_drag_steps_<20) {++pose_drag_steps_;const int step=pose_drag_steps_*(pose_material_test_?2:1);mouse(WM_MOUSEMOVE,-step*2,-step);pose_test_at_=now();return;}
       if(!state.pose_dragging||state.pose_gizmo||state.pose_previews<=pose_test_before_.pose_previews) {finish_test(false,"单选角色的左键拖动没有回退到 IK 预览");return;}
       if(state.skinning.evaluations!=pose_test_before_.skinning.evaluations||state.collision.evaluations!=pose_test_before_.collision.evaluations||state.adapter.geometry_updates!=pose_test_before_.adapter.geometry_updates) {finish_test(false,"IK 代理拖动仍在求值完整蒙皮、碰撞或 Cycles 几何");return;}
-      record(test_stage_==12?"bounded_proxy_drag":test_stage_==24?"angle_proxy_drag":"cancel_preview");screen()->grabWindow(winId()).save(QString::fromStdWString((output_/"ik-proxy.png").wstring()));
-      if(test_stage_==18) SendMessageW(hwnd,WM_KEYDOWN,VK_ESCAPE,0);mouse(WM_LBUTTONUP,-40,-20);pose_release_at_=now();++test_stage_;return;
+      if(pose_material_test_){
+        record("material_drag");auto &entry=pose_checks_.back();
+        entry["frames"]=state.pose_material_presentations-pose_test_before_.pose_material_presentations;
+        entry["fallback"]=state.pose_fallback_presentations-pose_test_before_.pose_fallback_presentations;
+        entry["micro"]=state.pose_micro;entry["colored_pixels"]=state.pose_color_pixels;entry["changed_pixels"]=state.pose_changed_pixels;
+        if(entry["frames"]<6||entry["fallback"]!=0||!state.pose_micro||!state.pose_color_pixels||!state.pose_changed_pixels){
+          mouse(WM_LBUTTONUP,-80,-40);finish_test(false,"IK 预览缺少实时形变、材质或微观细分");return;
+        }
+      }else{record(test_stage_==12?"bounded_proxy_drag":test_stage_==24?"angle_proxy_drag":"cancel_preview");screen()->grabWindow(winId()).save(QString::fromStdWString((output_/"ik-proxy.png").wstring()));}
+      if(test_stage_==18) SendMessageW(hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+      const int delta=pose_material_test_?40:20;mouse(WM_LBUTTONUP,-2*delta,-delta);pose_release_at_=now();++test_stage_;return;
     }
     if(test_stage_==13&&ready&&snapshot_.poses!=pose_test_initial_.poses) {
       if(state.adapter.geometry_updates<=pose_test_before_.adapter.geometry_updates||state.skinning.evaluations<=pose_test_before_.skinning.evaluations) {finish_test(false,"松手未恢复完整形变");return;}
       bool properties_same=snapshot_.values.size()==pose_test_initial_.values.size();for(size_t t=0;properties_same&&t<snapshot_.values.size();++t) {const auto &a=snapshot_.values[t],&b=pose_test_initial_.values[t];properties_same=a.morphs==b.morphs&&a.visible==b.visible&&runtime::make_transform(a.transform)==runtime::make_transform(b.transform);}
       if(snapshot_.subdivision_levels!=pose_test_initial_.subdivision_levels||!properties_same) {finish_test(false,"IK 改变了细分或角色属性");return;}
-      record("full_quality_commit");pose_checks_.back()["restore_ms"]=(now()-pose_release_at_)*1000;screen()->grabWindow(winId()).save(QString::fromStdWString((output_/"ik-final.png").wstring()));
+      record("full_quality_commit");pose_checks_.back()["restore_ms"]=(now()-pose_release_at_)*1000;
+      if(pose_material_test_){
+        pose_checks_.back()["detail_waits"]=state.pose_detail_waits-pose_test_before_.pose_detail_waits;
+        pose_checks_.back()["micro"]=state.adapter.micro_current_triangles;
+        if(!state.adapter.micro_current_triangles||state.clay_presentations!=pose_test_before_.clay_presentations||
+            state.pose_fallback_presentations!=pose_test_before_.pose_fallback_presentations||state.sessions!=pose_test_before_.sessions){
+          finish_test(false,"松手切换了基础代理、丢失细分或重建会话");return;
+        }
+        finish_test(true);return;
+      }
+      screen()->grabWindow(winId()).save(QString::fromStdWString((output_/"ik-final.png").wstring()));
       snapshot_.poses=pose_test_initial_.poses;send();test_stage_=16;return;
     }
     if(test_stage_==16&&ready) {record("pose_restore");chrome->findChild<QAction *>("GizmoTool2")->trigger();choose(pose_test_target_);test_stage_=17;return;}

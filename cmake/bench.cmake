@@ -83,6 +83,19 @@ install(TARGETS CyclesViewportBench RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}
 install(FILES "${DFV_LIB_DIR}/epoxy/bin/epoxy-0.dll" DESTINATION "${CMAKE_INSTALL_PREFIX}")
 
 find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Test HINTS "${DFV_QT_ROOT}/lib/cmake/Qt6")
+# 预览内核与主程序一起部署，不依赖运行时的 CUDA 编译器或工作目录。
+set(dfv_ray_ptx "${CMAKE_CURRENT_BINARY_DIR}/dfv_preview.ptx")
+add_custom_command(OUTPUT "${dfv_ray_ptx}.h"
+  COMMAND "${CUDA_TOOLKIT_ROOT_DIR}/bin/nvcc.exe" --ptx -std=c++17 -arch=compute_75 --use_fast_math -ccbin "${CMAKE_CXX_COMPILER}"
+          "-I${OPTIX_ROOT_DIR}/include" "${DFV_ROOT}/src/editor/navigation_ray.cu" -o "${dfv_ray_ptx}"
+  COMMAND "${CMAKE_COMMAND}" "-DPTX=${dfv_ray_ptx}" -P "${DFV_ROOT}/cmake/embed_preview.cmake"
+  DEPENDS "${DFV_ROOT}/src/editor/navigation_ray.cu" "${DFV_ROOT}/src/editor/navigation_ray_types.h"
+          "${DFV_ROOT}/cmake/embed_preview.cmake" VERBATIM)
+add_library(dfv_ray_preview STATIC "${DFV_ROOT}/src/editor/navigation_ray.cpp" "${dfv_ray_ptx}.h")
+target_include_directories(dfv_ray_preview PRIVATE "${DFV_ROOT}/src" "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(dfv_ray_preview PRIVATE ${LIB} dfv_scene Qt6::Widgets bf::dependencies::epoxy)
+target_compile_definitions(dfv_ray_preview PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN QT_NO_KEYWORDS)
+target_compile_options(dfv_ray_preview PRIVATE /utf-8)
 add_executable(WindowPlacementTest "${DFV_ROOT}/tests/window_placement.cpp" "${DFV_ROOT}/src/viewport/window.cpp")
 target_include_directories(WindowPlacementTest PRIVATE "${DFV_ROOT}/src" "${DFV_ROOT}/third_party")
 target_link_libraries(WindowPlacementTest PRIVATE Qt6::Widgets opengl32 gdi32 user32 dwmapi psapi winmm)
@@ -123,7 +136,7 @@ qt_add_executable(DazFastViewer WIN32 "${DFV_ROOT}/src/editor/main.cpp"
 target_include_directories(DazFastViewer PRIVATE "${DFV_ROOT}/src")
 find_path(DFV_NVML_INCLUDE nvml.h HINTS "${CUDA_TOOLKIT_ROOT_DIR}/include" "$ENV{CUDA_PATH}/include")
 if(DFV_NVML_INCLUDE)
-  target_include_directories(DazFastViewer PRIVATE "${DFV_NVML_INCLUDE}")
+  target_include_directories(dfv_ray_preview PUBLIC "${DFV_NVML_INCLUDE}")
 endif()
 target_sources(DazFastViewer PRIVATE "${DFV_ROOT}/src/editor/prop_split_dialog.cpp")
 add_executable(PropSplitDialogTest "${DFV_ROOT}/tests/prop_split_dialog.cpp" "${DFV_ROOT}/src/editor/prop_split_dialog.cpp")
@@ -217,6 +230,10 @@ target_include_directories(RendererPhysicsTest PRIVATE "${DFV_ROOT}/src")
 target_link_libraries(RendererPhysicsTest PRIVATE ${LIB} dfv_scene Qt6::Widgets bf::dependencies::epoxy opengl32 gdi32 user32 dwmapi psapi winmm)
 target_compile_definitions(RendererPhysicsTest PRIVATE DFV_PHYSICS_TEST QT_NO_KEYWORDS NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(RendererPhysicsTest PRIVATE /utf-8)
+foreach(app DazFastViewer RendererQualityTest RendererMaterialsTest RendererRecoveryTest
+            RendererInteractionTest WaterNavigationProbe GrowthCompositionPreview RendererPhysicsTest)
+  target_link_libraries(${app} PRIVATE dfv_ray_preview)
+endforeach()
 add_executable(ProjectSettingsTest "${DFV_ROOT}/tests/project_settings.cpp" "${DFV_ROOT}/src/editor/project.cpp" "${DFV_ROOT}/src/editor/application_settings.cpp" "${DFV_ROOT}/src/editor/cache_inspector.cpp")
 target_include_directories(ProjectSettingsTest PRIVATE "${DFV_ROOT}/src" "${DFV_ROOT}/third_party")
 target_link_libraries(ProjectSettingsTest PRIVATE Qt6::Widgets)

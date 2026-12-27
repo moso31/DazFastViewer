@@ -1,6 +1,43 @@
 #pragma once
 
 namespace dfv::editor::navigation {
+// 物理模拟、多物体编辑和快照尚未就绪时，基础网格也沿用同一套材质与贴图。
+inline constexpr auto preview_vertex=R"GLSL(#version 330 compatibility
+uniform int slots[256],count;
+out vec3 N;
+out vec2 st;
+flat out int id;
+out vec3 tint;
+void main(){
+  gl_Position=ftransform();
+  N=gl_NormalMatrix*gl_Normal;
+  st=gl_MultiTexCoord0.xy;
+  int slot=int(gl_MultiTexCoord0.z);
+  id=count<0?slot:(slot>=0&&slot<count?slots[slot]:-1);
+  tint=gl_Color.rgb;
+})GLSL";
+inline constexpr auto preview_fragment=R"GLSL(#version 330 compatibility
+uniform samplerBuffer paints;
+uniform sampler2DArray maps;
+in vec3 N;
+in vec2 st;
+flat in int id;
+in vec3 tint;
+void main(){
+  vec3 c=tint;
+  if(id>=0){
+    vec4 color=texelFetch(paints,4*id),params=texelFetch(paints,4*id+1);
+    vec4 transform=texelFetch(paints,4*id+3);
+    vec2 uv=st*transform.xy+transform.zw;
+    uv.y=1-uv.y;
+    if(params.w>=0)color.a*=texture(maps,vec3(uv,params.w)).r;
+    if(color.a<.28)discard;
+    c=color.rgb;
+    if(params.z>=0)c*=pow(texture(maps,vec3(uv,params.z)).rgb,vec3(2.2));
+  }
+  float light=.36+.55*abs(dot(normalize(N),normalize(vec3(.3,.5,.8))));
+  gl_FragColor=vec4(pow(max(vec3(0),c*light),vec3(1./2.2)),1);
+})GLSL";
 // 使用与 Cycles 相同的短边视场角和相机局部坐标。先减眼点，避免近景矩阵平移消去有效位。
 inline constexpr auto geometry_vertex=R"GLSL(#version 330 compatibility
 layout(location=0) in vec3 position;
@@ -51,6 +88,28 @@ void main(){
   albedo=luminous?vec4(emit.rgb,-1):vec4(c,1);
   surface=vec4(encode_normal(N),0,1);
 })GLSL";
+// 射线返回每个物理像素的深度、法线、材质与 UV。贴图、色彩转换与曝光沿用显示端。
+inline constexpr auto hit_fragment=R"GLSL(#version 430 compatibility
+uniform usamplerBuffer hits;
+uniform samplerBuffer paints;
+uniform sampler2DArray maps;
+uniform int width;
+uniform float near_z;
+layout(location=0) out vec4 albedo;
+layout(location=1) out vec4 surface;
+void main(){
+  uvec4 hit=texelFetch(hits,int(gl_FragCoord.y)*width+int(gl_FragCoord.x));
+  vec2 uv=unpackHalf2x16(hit.w);
+  vec2 dx=dFdx(uv),dy=dFdy(uv);
+  if(hit.x==0u)discard;
+  gl_FragDepth=near_z/uintBitsToFloat(hit.x);
+  int id=int(hit.z&0x7fffffffu)*4;
+  vec3 c=texelFetch(paints,id).rgb;
+  vec4 params=texelFetch(paints,id+1),emit=texelFetch(paints,id+2);
+  if(params.z>=0.0)c*=pow(textureGrad(maps,vec3(uv,params.z),dx,dy).rgb,vec3(2.2));
+  albedo=any(greaterThan(emit.rgb,vec3(0)))?vec4(emit.rgb,-1):vec4(c,1);
+  surface=vec4(unpackUnorm2x16(hit.y),float(hit.z>>31),params.x);
+})GLSL";
 inline constexpr auto screen_vertex=R"GLSL(#version 330 compatibility
 out vec2 uv;
 uniform int rim_pass;
@@ -64,7 +123,7 @@ inline constexpr auto lighting_fragment=R"GLSL(#version 330 compatibility
 in vec2 uv;
 out vec4 result;
 uniform sampler2D base_map,normal_map,depth_map,sky,anchor,balance;
-uniform bool measuring,calibrated;
+uniform bool measuring,calibrated,ray_surface;
 uniform sampler2DArrayShadow shadow_map;
 uniform int shadow_count;
 uniform mat3 shadow_axes[3];
@@ -136,7 +195,8 @@ void main(){
   vec4 b=texture(base_map,uv);
   if(b.a<0){result=measuring?vec4(0):vec4(b.rgb,1);return;}
   vec3 v=ray*(near_z/depth),p=axes*v;
-  vec3 N=decode_normal(texture(normal_map,uv).rg);
+  vec4 surface=texture(normal_map,uv);
+  vec3 N=decode_normal(surface.rg);
   if(dot(N,p)>0)N=-N;
   // 所有材质按底色漫反射，天空贴图只在背景直接显示。
   vec3 light=irradiance(N);
@@ -152,7 +212,8 @@ void main(){
     if(kind==0)factor=max(0,cos_light)/(pi*d2+area);
     if(kind==1||kind==2)factor=1/(4*pi*d2);
     if(kind==2)factor*=smoothstep(directions[i].w,min(1.0,directions[i].w+.08),cos_light);
-    light+=powers[i].rgb*(factor*nl*visibility(i,p,nl)/pi);
+    float vis=ray_surface&&i==0?mix(1.0,.08,surface.b):visibility(i,p,nl);
+    light+=powers[i].rgb*(factor*nl*vis/pi);
   }
   light*=b.rgb*occlusion(v,N*axes);
   // 同一机位比较两种线性光照，背景、发光材质和极端亮点不参与校准。

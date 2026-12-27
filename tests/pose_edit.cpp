@@ -1,6 +1,7 @@
 #include "runtime/pose_edit.h"
 #include "runtime/morph.h"
 #include "editor/pose_drag.h"
+#include "editor/pose_field.h"
 #include "daz/skeleton.h"
 #include <chrono>
 #include <fstream>
@@ -17,8 +18,40 @@ static runtime::Skin fixture() {
   }
   s.initial.resize(s.joints.size());return s;
 }
+static void pose_field(){
+  editor::navigation::PoseField field;
+  const std::vector<ir::Vec3> before{{0,0,0},{1,0,0},{0,0,1},{1,0,1}};
+  const std::vector<uint32_t> indices{3,1,0,2};
+  const std::vector<ir::Vec3> after{{1,.25f,1},{1,.25f,0},{0,.25f,0},{0,.25f,1}};
+  for(float scale:{.01f,1.f,10000.f}){
+    auto world=ir::Transform::translate({17000,11000,-30000});
+    world.value[0]=world.value[5]=world.value[10]=scale;
+    check(field.build(world,before,after,indices),"pose field rejected a remapped cage");
+    for(const auto &v:field.cells)
+      check(std::abs(v.y/scale+.25f)<.0001f&&v.x==0&&v.z==0,"pose field scale or inverse direction");
+    check(field.build(world,before,before),"pose field rejected undo");
+    for(const auto &v:field.cells)check(!v.x&&!v.y&&!v.z,"pose field kept old displacement on undo");
+  }
+  auto invalid=indices;invalid[2]=4;
+  check(!field.build({},before,after,invalid),"pose field read outside its reference cage");
+  check(!field.build({},before,{}),"pose field accepted empty cage");
+}
 static void depth_drag() {
   auto s=fixture();ir::Mesh mesh;mesh.positions={{.8f,0,-.05f},{1.2f,0,-.05f},{1.2f,0,.05f}};mesh.triangles.push_back({{0,1,2}});s.weights={{{3,1}},{{3,1}},{{3,1}}};
+  {
+    CameraState camera;camera.yaw=camera.pitch=0;camera.distance=.1f;camera.target={1.2f,.11f,0};
+    runtime::PosePointer press;press.held=true;press.serial=press.revision=1;
+    const ir::Vec3 surface{1.2f,.03f,0};
+    editor::PoseDrag drag;drag.begin(s,mesh,mesh.positions,s.initial,s.initial,{},3,press,camera,800,600,{},&surface);
+    check(drag.active&&drag.surface_anchor,"visible surface with joint behind camera");
+    press.moved=true;press.y=20;++press.revision;
+    check(drag.update(press)&&drag.goal.position.y==0&&drag.goal.position.z<0,"surface drag snapped the joint");
+    ir::Transform giant;giant.value[0]=giant.value[5]=giant.value[10]=10000;
+    camera.target={12000,0,0};camera.distance=4;
+    press.moved=false;press.y=0;drag.begin(s,mesh,mesh.positions,s.initial,s.initial,giant,3,press,camera,800,600);
+    press.moved=true;press.y=4;++press.revision;
+    check(drag.update(press)&&drag.result.changed&&drag.input()!=s.initial,"small screen motion lost at extreme scale");
+  }
   for(float scale:{.01f,1.f,100.f})for(float range:{1.f,3.f,30.f}) {
     const auto world=runtime::make_transform({{20*scale,30*scale,40*scale},{10,25,15},{scale,scale*.7f,scale*1.3f}});
     const auto start=world.point(runtime::joint_point(s,s.initial,3,true));
@@ -55,7 +88,7 @@ static void depth_drag() {
   }
 }
 static void unit() {
-  depth_drag();
+  pose_field();depth_drag();
   auto s=fixture();auto p=s.initial;s.joints[2].channels[5].maximum=90;s.joints[2].channels[4].locked=true;
   runtime::set_joint_value(s,p,2,5,140);check(p[2].rotation_degrees.z==90,"FK 未执行通道限位");
   bool rejected=false;try {runtime::set_joint_value(s,p,2,4,20);}catch(...) {rejected=true;}check(rejected,"FK 修改了锁定通道");

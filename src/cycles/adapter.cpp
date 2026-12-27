@@ -440,11 +440,18 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
     for(const auto &e:delta.masks) next.meshes[e.index].hidden_polygons=e.hidden_polygons;
     synchronize(next);return;
   }
-  const bool skin_geometry=!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.materials.empty();
+  // 连续编辑会合并成最终矩阵。已经回到起点时，保留完整细分和历史视图。
+  const bool moved=std::any_of(delta.instances.begin(),delta.instances.end(),[&](const auto &e){
+    return source_.instances[e.index].transform!=e.transform;
+  });
+  const bool skin_geometry=!delta.meshes.empty()||moved||!delta.visibility.empty()||!delta.materials.empty();
   // 停止导航后的短暂低采样阶段可以同时计算微观网格。只变采样率时保留该任务。
   const bool early=priority_skin_&&skin_lod_.priority;
   const bool skin_changed=skin_enabled()&&(skin_geometry||delta.camera||(!early&&!navigating&&camera_navigation_));
-  if(skin_geometry&&(!skin_views_.empty()||skin_work_||skin_base_||skin_cache_.usage().entries))clear_skin();
+  // 只移动实例时，局部细分仍然是同一个曲面。先让它随实例走，等新视角的细分完成再替换。
+  const bool move_skin=deferred_skin_&&!skin_views_.empty()&&!delta.instances.empty()&&
+                       delta.meshes.empty()&&delta.visibility.empty()&&delta.materials.empty();
+  if(skin_geometry&&!move_skin&&(!skin_views_.empty()||skin_work_||skin_base_||skin_cache_.usage().entries))clear_skin();
   else if(skin_changed&&navigating&&!early)cancel_skin();
   if(delta.options) {environment(*delta.options);source_.options=*delta.options;}
   if(delta.camera||(camera_navigation_&&!navigating)) {
@@ -535,6 +542,20 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
     }
     if(!delta.instances.empty()) {const auto matrix=transform(graft_transform(grafts_[render.group],source_,render.parts),render_origin_);if(render.object->get_tfm()!=matrix) {render.object->set_tfm(matrix);render.object->tag_update(&scene_);}}
   }
-  if(skin_changed&&(!navigating||early))update_skin(!skin_geometry);
+  if(move_skin){
+    for(auto &v:skin_views_){
+      for(const auto &e:delta.instances){
+        const auto &list=objects_[e.index];
+        if(std::find(list.begin(),list.end(),v.object)!=list.end())v.placement=e.transform;
+      }
+      for(const auto &render:graft_renders_)if(render.object==v.object)
+        v.placement=graft_transform(grafts_[render.group],source_,render.parts);
+      v.holder->set_tfm(transform(v.placement,render_origin_));v.holder->tag_update(&scene_);
+      v.object->set_tfm(skin_transform(v.placement,render_origin_,v.anchor));v.object->tag_update(&scene_);
+    }
+    // 接缝两侧有相对运动时顶点也发生变化，不能沿用旧位移表面。
+    if(std::any_of(changed.begin(),changed.end(),[](bool value){return value;}))clear_skin();
+  }
+  if(skin_changed&&(move_skin||!navigating||early))update_skin(!skin_geometry,move_skin);
 }
 }

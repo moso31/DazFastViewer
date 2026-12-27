@@ -48,7 +48,7 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
     if(field.value==&skin::Profile::foot_ridge_seed)c.detail="按整数取样。单独变化趾腹、前脚掌、足弓与足跟的纹流和强弱，保留主褶位置。";
     if(field.value==&skin::Profile::detail_range){
       c.slider_minimum=.5;
-      c.detail="1 沿用项目设置 → 渲染 → 微观皮肤 LOD 的全局距离。此值与全局倍率相乘，可手动输入超过 16 的值，计算下限为 0.25。视口性能统计显示合并倍率与网格预算状态。";
+      c.detail="角色和父级的缩放已自动计入。设为 1 即沿用项目设置 → 渲染 → 微观皮肤 LOD 的全局距离。此值与全局倍率相乘，可手动输入超过 16 的值，计算下限为 0.25。视口性能统计显示合并倍率与网格预算状态。";
     }
     if(field.value==&skin::Profile::lod)c.detail="镜头停稳后按画幅和距离细分。越高越能保留沟壁、汗孔和高光细节，也需要更多内存与加载时间。";
     if(field.value==&skin::Profile::secondary)c.detail="控制主褶旁较短的支线和横向细褶。主褶经过时，中纹会逐渐让开。";

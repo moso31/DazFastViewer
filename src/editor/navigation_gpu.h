@@ -1,13 +1,15 @@
 #pragma once
 #include "editor/navigation_scene.h"
 #include "editor/navigation_shaders.h"
+#include "editor/navigation_ray.h"
 #include "viewport/display.h"
+#include "viewport/preview_paint.h"
 #include "viewport/navigation.h"
 
 namespace dfv::editor::navigation {
 class Gpu {
-  enum {base,normal,depth,lit,sky,maps,paints,anchor,anchor_depth,shadows,balance,brdf,texture_count};
-  GLuint textures_[texture_count]{},material_=0,fbo_[3]{},geometry_=0,lighting_=0;
+  enum {base,normal,depth,lit,sky,maps,paints,anchor,shadows,balance,brdf,texture_count};
+  GLuint textures_[texture_count]{},material_=0,fbo_[3]{},geometry_=0,lighting_=0,preview_=0;
   int width_=0,height_=0,anchor_width_=0,anchor_height_=0;
   Lighting light_;
   struct View {
@@ -23,12 +25,13 @@ class Gpu {
       x=e*w;y=e*h;z=std::clamp(c.distance*.003f,.000001f,.05f);
     }
   };
-  View previous_;
   std::array<View,3> shadows_;
   int shadow_count_=0;
   uint64_t rendered_=0,reference_epoch_=0;
   bool calibrated_=false;
-  int samples_=0;
+  RayViewport *rays_=nullptr;
+  std::shared_ptr<RayMaterials> ray_materials_;
+  bool moved_=false;
   NavigationRim rim_;
 
   struct State {
@@ -137,7 +140,7 @@ private:
   }
   void resize(int w,int h){
     if(width_==w&&height_==h)return;
-    width_=w;height_=h;rendered_=reference_epoch_=0;samples_=0;calibrated_=false;previous_={};
+    width_=w;height_=h;rendered_=reference_epoch_=0;calibrated_=false;
     image(base,GL_RGBA16F,w,h);image(normal,GL_RGBA8,w,h);image(depth,GL_DEPTH_COMPONENT32F,w,h);
     image(lit,GL_RGBA16F,w,h);
     image(balance,GL_RGBA16F,128,128);
@@ -165,7 +168,7 @@ private:
     static_assert(sizeof(Vec3)==3*sizeof(float));
     glUniformMatrix3fv(loc,1,GL_FALSE,&m[0].x);
   }
-  void raster(const View &v,int layer=-1){
+  void raster(const View &v,int layer=-1,const CameraState *camera=nullptr){
     if(layer<0){
       glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo_[0]);glViewport(0,0,width_,height_);
     }else{
@@ -176,6 +179,15 @@ private:
     glClear(GL_DEPTH_BUFFER_BIT);
     glUseProgram(geometry_);
     sampler(geometry_,"maps",maps,GL_TEXTURE_2D_ARRAY);sampler(geometry_,"paints",paints,GL_TEXTURE_BUFFER);
+    if(rays_){
+      glActiveTexture(GL_TEXTURE0+base);
+      glBindTexture(GL_TEXTURE_BUFFER,rays_->trace(*camera,width_,height_,light_,*ray_materials_));
+      glUniform1i(glGetUniformLocation(geometry_,"hits"),base);
+      glUniform1i(glGetUniformLocation(geometry_,"width"),width_);
+      glUniform1f(glGetUniformLocation(geometry_,"near_z"),v.z);
+      glDrawArrays(GL_TRIANGLES,0,3);
+      return;
+    }
     matrix(glGetUniformLocation(geometry_,"axes"),v.axes);
     vector(glGetUniformLocation(geometry_,"eye"),v.eye);
     glUniform2f(glGetUniformLocation(geometry_,"extent"),v.x,v.y);
@@ -238,11 +250,12 @@ private:
   void shade(const View &v,bool measuring=false){
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo_[1]);glDisable(GL_DEPTH_TEST);glUseProgram(lighting_);
     sampler(lighting_,"base_map",base);sampler(lighting_,"normal_map",normal);sampler(lighting_,"depth_map",depth);
-    sampler(lighting_,"sky",sky);sampler(lighting_,"anchor",anchor);sampler(lighting_,"anchor_depth",anchor_depth);
+    sampler(lighting_,"sky",sky);sampler(lighting_,"anchor",anchor);
     sampler(lighting_,"shadow_map",shadows,GL_TEXTURE_2D_ARRAY);
     sampler(lighting_,"brdf",brdf);
     auto loc=[&](const char *key){return glGetUniformLocation(lighting_,key);};
     glUniform1i(loc("measuring"),measuring);
+    glUniform1i(loc("ray_surface"),rays_!=nullptr);
     glUniform1i(loc("rim_pass"),measuring?0:rim_.count);
     if(!measuring&&rim_.count){
       // 目标是同机位的线性颜色。仅轮廓像素需要补光，不重复光栅化或读回。
@@ -255,9 +268,6 @@ private:
       glUniform1i(loc("balance"),sky);
     }else sampler(lighting_,"balance",balance);
     matrix(loc("axes"),v.axes);glUniform2f(loc("extent"),v.x,v.y);glUniform1f(loc("near_z"),v.z);
-    matrix(loc("old_axes"),previous_.axes);glUniform2f(loc("old_extent"),previous_.x,previous_.y);
-    glUniform1f(loc("old_near"),previous_.z);vector(loc("eye_delta"),v.eye-previous_.eye);
-    glUniform1f(loc("confidence"),samples_>=2?std::min(.92f,.55f+.025f*samples_):0.f);
     glUniform1i(loc("calibrated"),calibrated_);
     matrix(loc("rotation"),light_.rotation);vector(loc("backdrop"),light_.backdrop);
     glUniform1i(loc("dome"),light_.dome);glUniform3fv(loc("sky_sh"),9,&light_.sh[0].x);
@@ -296,8 +306,12 @@ public:
       glDeleteTextures(texture_count,textures_);glDeleteBuffers(1,&material_);
       if(geometry_)glDeleteProgram(geometry_);
       if(lighting_)glDeleteProgram(lighting_);
+      if(preview_)glDeleteProgram(preview_);
     }
     *this=Gpu{};
+  }
+  PreviewPaint paint(std::span<const uint32_t> palette)const{
+    return {preview_,textures_[maps],textures_[paints],palette};
   }
   void attach(){
     State state;
@@ -307,13 +321,16 @@ public:
     State state;
     crowds_.release();crowds_=std::move(next);crowds_.attach();
     // 镜头未动也要重画深度。仅保留全局亮度校准，避免等待光追时闪回未校准的照明。
-    rendered_=reference_epoch_=0;samples_=0;rim_={};
+    scene_updated();
     build_shadows();
   }
-  void upload(Prepared data){
+  void upload(Prepared data,RayViewport *rays=nullptr){
     State state;
-    geometry_=program(geometry_vertex,geometry_fragment);
+    rays_=rays;
+    if(rays_)ray_materials_=rays_->materials(data);
+    geometry_=rays_?program(screen_vertex,hit_fragment):program(geometry_vertex,geometry_fragment);
     lighting_=program(screen_vertex,lighting_fragment);
+    preview_=program(preview_vertex,preview_fragment);
     glGenBuffers(1,&material_);glGenTextures(texture_count,textures_);
     static_assert(sizeof(Paint)==16*sizeof(float));
     scene_.upload(std::move(data.scene));crowds_.upload(std::move(data.crowds));attach();
@@ -340,43 +357,46 @@ public:
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    build_shadows();
+    if(rays_){
+      glBindTexture(GL_TEXTURE_2D_ARRAY,textures_[shadows]);
+      glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_DEPTH_COMPONENT24,1,1,1,0,GL_DEPTH_COMPONENT,GL_FLOAT,nullptr);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_COMPARE_MODE,GL_COMPARE_REF_TO_TEXTURE);
+    }else build_shadows();
     detach();
     glFinish();
     if(const auto code=glGetError();code!=GL_NO_ERROR)
       throw std::runtime_error("导航资源准备失败，OpenGL "+std::to_string(code));
   }
-  // 亮度只在这一轮首次可用的光追帧上校准。单样本只参与区域平均，
-  // 后续较干净的样本可用来复用内部表面，不能重新标定轮廓。
+  // 只用同机位首次可用的光追帧校准全局亮度。无需缓存旧深度或重复复制后续采样。
   void reference(const CameraState &camera,int w,int h,const Display &display){
     const auto frame=display.drawn_frame();
     if(!triangles()||!display.linear_texture()||frame.samples<1||w<=0||h<=0)return;
     const bool same=reference_epoch_==frame.epoch&&width_==w&&height_==h&&
                     anchor_width_==frame.width&&anchor_height_==frame.height;
-    if(same&&(samples_>=32||frame.samples<samples_*2))return;
+    if(same)return;
     State state;
     resize(w,h);
-    if(!same){
-      rendered_=0;rim_={};
-      previous_=View(camera,w,h);raster(previous_);
-      image(anchor_depth,GL_DEPTH_COMPONENT32F,w,h);
-      glCopyImageSubData(textures_[depth],GL_TEXTURE_2D,0,0,0,0,textures_[anchor_depth],GL_TEXTURE_2D,0,0,0,0,w,h,1);
+    rendered_=0;rim_={};
+    const View view(camera,w,h);moved_=false;raster(view,-1,&camera);
+    if(anchor_width_!=frame.width||anchor_height_!=frame.height){
       image(anchor,GL_RGBA16F,frame.width,frame.height);
       anchor_width_=frame.width;anchor_height_=frame.height;
     }
     glCopyImageSubData(display.linear_texture(),GL_TEXTURE_2D,0,0,0,0,textures_[anchor],GL_TEXTURE_2D,0,0,0,0,frame.width,frame.height,1);
     glBindTexture(GL_TEXTURE_2D,textures_[anchor]);glGenerateMipmap(GL_TEXTURE_2D);
-    if(!same)shade(previous_,true);
-    reference_epoch_=frame.epoch;samples_=frame.samples;calibrated_=true;
+    shade(view,true);
+    reference_epoch_=frame.epoch;calibrated_=true;
   }
-  bool draw(const CameraState &camera,int w,int h,Display &display){
+  bool draw(const CameraState &camera,int w,int h,Display &display,bool moving=false){
     if(!triangles()||w<=0||h<=0)return false;
-    if(rendered_!=camera.epoch||w!=width_||h!=height_){
+    // 整体平移、旋转和缩放不改变相机序号。每个变换都重新求交，
+    // 取消后也重绘原位置。材质、灯光和色彩转换与相机导航完全共用。
+    if(moving||moved_||rendered_!=camera.epoch||w!=width_||h!=height_){
       State state;
       resize(w,h);
       rim_={};
       const View v(camera,w,h);
-      raster(v);shade(v);rendered_=camera.epoch;
+      moved_=moving;raster(v,-1,&camera);shade(v);rendered_=camera.epoch;
     }else if(rim_.advance(camera,now())){
       State state;
       shade(View(camera,w,h));
@@ -384,9 +404,15 @@ public:
     display.draw_linear(textures_[lit],w,h);
     return true;
   }
-  size_t triangles() const {return scene_.triangles+crowds_.triangles;}
-  bool has_crowds() const {return crowds_.triangles!=0;}
+  void scene_updated(){rendered_=reference_epoch_=0;rim_={};}
+  bool hold_move(const CameraState &camera,int w,int h,Display &display)const{
+    if(!moved_||rendered_!=camera.epoch||w!=width_||h!=height_)return false;
+    display.draw_linear(textures_[lit],w,h);return true;
+  }
+  bool ray_traced()const{return rays_!=nullptr;}
+  size_t triangles() const {return rays_?rays_->triangles():scene_.triangles+crowds_.triangles;}
+  bool has_crowds() const {return rays_?rays_->crowds():crowds_.triangles!=0;}
   int rim_samples() const {return rim_.count;}
-  bool anchored() const {return samples_!=0;}
+  bool anchored() const {return reference_epoch_!=0;}
 };
 }

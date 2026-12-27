@@ -32,6 +32,19 @@ int main(int argc,char **argv) {try {
   changed=scene;for(auto &i:changed.instances) i.transform=ir::Transform::translate({2,0,0})*i.transform;
   moved.evaluate(changed);for(size_t i=0;i<points.size();++i) require(close(moved.positions()[i],surface.positions()[i]),"共同移动改变了局部形状");
   require(moved.transform(changed,0)==moved.transform(changed,1),"部件没有共享宿主渲染坐标系");
+  // 远离原点的万倍角色与附件一起平移。即使有旋转，局部控制点也必须逐位不变。
+  changed=scene;
+  for(auto &p:changed.meshes[1].positions)p=ir::Transform::translate({.25f,-.125f,.5f}).point(p);
+  changed.meshes[1].positions[4]={.001f,.001f,.1f};
+  for(auto &i:changed.instances)i.transform.value={6560.59f,-7547.096f,0,13116.385f,
+    7547.096f,6560.59f,0,-1215.038f,0,0,10000,-2011.305f};
+  runtime::GraftSurface large(changed,groups[0],false);
+  for(int step=0;step<32;++step){
+    for(auto &i:changed.instances)i.transform.value[7]+=.03125f;
+    require(!large.evaluate(changed),"整体平移误判为接缝变形，卸载了完整细分");
+  }
+  changed.instances[1].transform.value[3]+=.03125f;
+  require(large.evaluate(changed),"独立移动附件必须更新接缝");
   auto copy=scene.instances[1];copy.id="graft-copy";copy.prototype=1;copy.graft_source=-1;copy.transform=ir::Transform::translate({10,0,0})*copy.transform;changed=scene;changed.instances.push_back(copy);
   require(runtime::graft_groups(changed)==groups,"DAZ Instance 重复参与控制网格");
   const auto a=surface.transform(changed,2).point(points[0]),b=surface.transform(changed,0).point(points[0]);require(close(a,{b.x+10,b.y,b.z}),"附件原型实例变换错误");

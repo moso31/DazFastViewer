@@ -86,7 +86,7 @@ def movement_groups(rows, result, inputs, frames):
     return input_groups, times
 
 
-def analyze(folder):
+def analyze(folder, require_optix=False):
     result = json.loads((folder / "navigation.json").read_text(encoding="utf-8"))
     with (folder / "events.csv").open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
@@ -119,6 +119,20 @@ def analyze(folder):
     input_groups, times = movement_groups(rows, result, inputs, frames)
     result["realtime"] = sum(r["event"] == "navigation_present" for r in frames.values())
     result["cycles"] = len(frames) - result["realtime"]
+    # 按相机序号核对实际显示的快照。静止时 Cycles 网格数不能证明移动帧使用了微观几何。
+    rays = {int(r["camera_epoch"]): int(r["frame_id"]) for r in rows if r["event"] == "optix_present"}
+    detail = [rays[e] for e, r in frames.items() if e in rays and r["event"] == "navigation_present"]
+    result["optix_frames"] = len(detail)
+    if detail:
+        result["optix_micro_min"] = min(detail)
+        result["optix_micro_max"] = max(detail)
+        for key in ("optix_shared_gas_bytes", "optix_preview_bytes"):
+            result[key] = max((int(r["frame_id"]) for r in rows if r["event"] == key), default=0)
+    if require_optix:
+        if not detail or len(detail) != result["realtime"] or not result["optix_shared_gas_bytes"]:
+            raise ValueError("移动帧未全部使用共享 OptiX 加速结构")
+        if result.get("micro_triangles") and not max(detail):
+            raise ValueError("移动帧没有使用微观网格")
     duration = result.get("duration", 2.5)
     if result.get("bursts"):
         # 排除刻意停顿，按各轮从首次输入到最后一张移动画面的时间合计。
@@ -138,7 +152,8 @@ def analyze(folder):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-optix", action="store_true", help="校验预览确实使用共享加速结构")
     parser.add_argument("folders", nargs="+", type=Path)
     args = parser.parse_args()
     for directory in args.folders:
-        print(directory.name, json.dumps(analyze(directory), ensure_ascii=False))
+        print(directory.name, json.dumps(analyze(directory, args.require_optix), ensure_ascii=False))

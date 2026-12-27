@@ -28,7 +28,8 @@
       {GizmoTool::translate,GizmoSpace::world,false,0,true},{GizmoTool::rotate,GizmoSpace::local,false,0,true},{GizmoTool::scale,GizmoSpace::local,false,0,true},
       {GizmoTool::translate,GizmoSpace::local,false,0,false,true},{GizmoTool::translate,GizmoSpace::world,false,0,false,true}};
     if(gizmo_scale_test_)cases={{GizmoTool::translate,GizmoSpace::world,false,0,false,false,0},{GizmoTool::translate,GizmoSpace::world,false,0,false,false,1},{GizmoTool::translate,GizmoSpace::world,false,0,false,false,2},{GizmoTool::translate,GizmoSpace::local,false,0,false,false,0},{GizmoTool::translate,GizmoSpace::local,false,0,false,false,1},{GizmoTool::translate,GizmoSpace::local,false,0,false,false,2}};
-    std::ofstream(output_/"gizmo-progress.json")<<nlohmann::json({{"case",gz_case_},{"phase",gz_phase_},{"ground",gz_ground_},{"ready",ready},{"dragging",state.pose_dragging},{"restoring",state.pose_restoring},{"available",state.gizmo_available},{"lines",state.gizmo_shape.lines.size()},{"revision",snapshot_.revision},{"applied",state.applied_revision},{"selection",state.selections}}).dump();
+    std::ofstream(output_/"gizmo-progress.json")<<nlohmann::json({{"case",gz_case_},{"phase",gz_phase_},{"ground",gz_ground_},{"ready",ready},{"dragging",state.pose_dragging},{"restoring",state.pose_restoring},{"available",state.gizmo_available},{"lines",state.gizmo_shape.lines.size()},{"revision",snapshot_.revision},{"applied",state.applied_revision},{"selection",state.selections},
+      {"skin_pending",state.skin_pending},{"micro_triangles",state.adapter.micro_current_triangles}}).dump();
     if(gz_target_<0&&ready) {
       for(size_t s=0;s<document_->skeletons.skins.size()&&gz_target_<0;++s) for(size_t t=0;t<document_->catalog.targets.size();++t) if(document_->catalog.targets[t].instance==document_->skeletons.skins[s].instance&&document_->catalog.targets[t].conform_target.empty()) {
         if(gizmo_scale_test_&&!text(document_->catalog.targets[t].label).contains(QStringLiteral("Seo Hyun"),Qt::CaseInsensitive))continue;
@@ -104,11 +105,15 @@
       renderer_->gizmo(chrome->settings());gz_at_=now();gz_phase_=1;return;
     }
     if(gz_phase_==1&&ready&&now()-gz_at_>.2) {
-      if(!state.gizmo_available||state.gizmo_shape.lines.empty()) {finish_test(false,"已选中节点却没有 Gizmo");return;}
+      if(!state.gizmo_available) {finish_test(false,"已选中节点却没有 Gizmo");return;}
       if(c.bone||c.light) {const auto p=state.gizmo_shape.pivot;ir::Bounds bounds;bounds.add({p.x-.3f,p.y-.3f,p.z-.3f});bounds.add({p.x+.3f,p.y+.3f,p.z+.3f});renderer_->frame(bounds);}else renderer_->frame(state.bounds.at(gz_target_));
       gz_at_=now();gz_phase_=2;return;
     }
     if(gz_phase_==2&&ready&&now()-gz_at_>.2) {
+      // 交替覆盖取景后立即起拖和等细分完成再起拖，分别记录起拖时的几何。
+      if(!c.bone&&!c.light&&gz_case_%2==1&&state.skin_pending)return;
+      // 从灯光切回人物时，人物可能位于旧机位的背后。重新取景后再检查手柄可见性。
+      if(!state.gizmo_available||state.gizmo_shape.lines.empty()) {finish_test(false,"重新取景后没有可见的 Gizmo");return;}
       gz_lines_.clear();const int handle=c.plane?(state.gizmo_shape.planes.empty()?-1:state.gizmo_shape.planes.front().handle):c.tool==GizmoTool::scale?3:c.axis;for(const auto &line:state.gizmo_shape.lines) if(line.handle==handle) gz_lines_.push_back(line);
       gz_index_=-1;for(size_t k=0;k<gz_lines_.size();++k) {const auto &l=gz_lines_[k];QPoint p(qRound((l.a.x+l.b.x)*.5),qRound((l.a.y+l.b.y)*.5));if(state.gizmo_shape.hit(float(p.x()),float(p.y()))==handle&&p.x()>15&&p.y()>15&&p.x()<state.width-15&&p.y()<state.height-15) {gz_index_=int(k);gz_point_=p;break;}}
       if(c.plane&&!state.gizmo_shape.planes.empty()) {ir::Vec2 center{};for(auto p:state.gizmo_shape.planes.front().corners) {center.x+=p.x/4;center.y+=p.y/4;}gz_point_={qRound(center.x),qRound(center.y)};gz_index_=state.gizmo_shape.hit(float(gz_point_.x()),float(gz_point_.y()))==handle?0:-1;}
@@ -143,7 +148,10 @@
       }
       if(history_->stack().index()!=gz_history_index_+(c.cancel?0:1)){finish_test(false,"Gizmo 拖动未对应一条历史或取消仍入栈");return;}
       if(!c.cancel){const auto after=capture_edit();const auto camera=renderer_->input_camera();history_move(false);if(!same_edit(capture_edit(),*gz_history_before_)){finish_test(false,"真实 Gizmo 拖动无法撤销");return;}history_move(true);if(!same_edit(capture_edit(),after)||renderer_->input_camera().epoch!=camera.epoch){finish_test(false,"真实 Gizmo 拖动重做错误或改变相机");return;}}
-      gz_checks_.push_back({{"tool",int(c.tool)},{"space",int(c.space)},{"bone",c.bone},{"light",c.light},{"plane",c.plane},{"arc",c.axis>=first_rotation_arc},{"cancel",c.cancel},{"solve_ms",state.pose_solve_ms},{"input_to_present_ms",state.pose_latency_ms}});
+      gz_checks_.push_back({{"tool",int(c.tool)},{"space",int(c.space)},{"bone",c.bone},{"light",c.light},{"plane",c.plane},{"arc",c.axis>=first_rotation_arc},{"cancel",c.cancel},{"solve_ms",state.pose_solve_ms},{"input_to_present_ms",state.pose_latency_ms},
+                            {"skin_pending_before_drag",gz_drag_before_.skin_pending},
+                            {"camera_epoch",gz_drag_before_.camera.epoch},
+                            {"micro_triangles_before_drag",gz_drag_before_.adapter.micro_current_triangles}});
       snapshot_.values=gz_initial_.values;snapshot_.values[gz_target_].transform.rotation_degrees={15,25,35};if(gizmo_scale_test_)snapshot_.values[gz_target_].transform=gz_scaled_;snapshot_.poses=gz_initial_.poses;snapshot_.lights=gz_initial_.lights;send();++gz_case_;gz_phase_=0;return;
     }
   }

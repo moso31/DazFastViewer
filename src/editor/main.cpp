@@ -141,6 +141,7 @@ class Editor final:public EditorWindow {
   #include "editor/pose_test.inl"
   #include "editor/fit_pose_test.inl"
   #include "editor/gizmo_test.inl"
+  #include "editor/translate_test.inl"
   #include "editor/group_test.inl"
   #include "editor/node_properties_test.inl"
   #include "editor/ground_test.inl"
@@ -1307,11 +1308,12 @@ class Editor final:public EditorWindow {
       report["local_geometry_restored"]=status.mesh_hashes==interaction_initial_.mesh_hashes;report["instance_transforms_restored"]=status.instance_transforms==interaction_initial_.instance_transforms;report["boundaries"]=interaction_boundaries_;}
     if(!rebuild_test_file_.empty()) {report["scope"]="scene-rebuild-latency";report["checks"]=rebuild_checks_;report["sessions"]=status.sessions;report["initial_subdivision_level"]=rebuild_level_;report["initial_render_subdivision_level"]=rebuild_render_level_;}
     if(subdivision_stress_test_) {report["scope"]="subdivision-repeat-coalesce-budget-and-restore";report["checks"]=subdivision_checks_;report["sessions"]=status.sessions;}
-    if(pose_edit_test_) {report["scope"]="native-FK-left-button-IK-selection-proxy-full-quality-cancel";report["checks"]=pose_checks_;}
+    if(pose_edit_test_) {report["scope"]=pose_material_test_?"IK-subdivision-drag-commit":"native-FK-left-button-IK-selection-proxy-full-quality-cancel";report["checks"]=pose_checks_;}
     if(!fit_pose_label_.isEmpty()){report["scope"]="fitted-clothing-pose-first-frame";report["checks"]=fit_pose_checks_;}
     if(edit_resume_test_) {report["scope"]="powerpose-morph-reedit-before-beauty";report["checks"]=er_checks_;}
     if(powerpose_test_&&!edit_resume_test_) {report["scope"]="powerpose-qt-proxy-commit-cancel-native-limits-pins";report["checks"]=pp_checks_;}
     if(gizmo_test_) {report["scope"]="gizmo-local-world-proxy-commit-cancel-restore";report["checks"]=gz_checks_;}
+    if(translate_gizmo_) {report["scope"]="figure-gizmo-translate-undo";report["checks"]=translate_checks_;}
     if(group_test_) {report["scope"]="group-transform-properties-gizmo-save-undo";report["checks"]=gt_checks_;}
     if(extension_test_){report["scope"]=global_age_test_?"global-age":extension_module_target_.empty()?"native-growth-weight-and-dufex":"weight-module-assignment";report["checks"]=extension_checks_;}
     if(dufex_test_)report["scope"]="dufex-v2-save-thumbnail-camera-reopen-native-independence";
@@ -1837,6 +1839,8 @@ class Editor final:public EditorWindow {
     if(cloud_test_){cloud_test_tick(state);return;}
     if(!render_plan_.empty()) {render_profile_tick(state);return;}
     if(gizmo_test_) {gizmo_tick(state);return;}
+    if(translate_gizmo_) {translate_gizmo_tick(state);return;}
+    if(translate_test_) {translate_tick(state);return;}
     if(group_test_) {group_test_tick(state);return;}
     if(node_properties_test_) {node_properties_tick(state);return;}
     if(ground_test_) {ground_test_tick(state);return;}
@@ -2161,13 +2165,20 @@ class Editor final:public EditorWindow {
         if(!test_stage_){
           if(state.skin_pending||state.preview||state.presented_epoch!=state.requested_epoch||state.samples<4)return;
           if(!state.adapter.micro_current_triangles){finish_test(false,"微观导航需要已细分的皮肤");return;}
-          micro_session_=state.sessions;
+          micro_session_=state.sessions;micro_preview_=state.requested_epoch;
           v.dolly(-3,true);test_stage_=1;
           renderer_->camera_view({v.target.x,v.target.y,v.target.z,v.distance,v.yaw,v.pitch},v.roll);
         }else if(test_stage_==1){
           // 刻意在几何已提交、Cycles 尚未呈现时再次移动，随后短间隔连续输入。
-          if(!state.skin_pending){finish_test(false,"没有命中预览网格同步窗口");return;}
+          // 新机位先由共享几何呈现，随后才提交光追或人群。此时上一轮细分的
+          // pending 仍为假。等新机位开始处理，再判断是否错过了网格同步。
+          if(!state.skin_pending){
+            if(state.requested_epoch==micro_preview_||state.preview||state.crowds_pending||
+               state.presented_epoch<state.requested_epoch)return;
+            finish_test(false,"没有命中预览网格同步窗口");return;
+          }
           if(!state.adapter.micro_pass||state.presented_epoch>=state.requested_epoch)return;
+          renderer_->trace("micro_motion_interrupt");
           test_stage_=-1;
           auto move=[this,v](int i)mutable{
             v.pan(float(i*11),float(i*14));
@@ -2528,11 +2539,12 @@ public:
   void edit_regression_test() {edit_regression_test_=self_test_=true;}
   void history_test() {history_test_=self_test_=true;renderer_->automated_pointer();}
   void preset_test() {preset_test_=self_test_=true;QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);renderer_->automated_pointer();}
-  void pose_edit_test(int level=-1) {pose_edit_test_=self_test_=true;pose_test_level_=level;renderer_->automated_pointer();}
+  void pose_edit_test(int level=-1,bool material=false) {pose_edit_test_=self_test_=true;pose_material_test_=material;pose_test_level_=level;renderer_->automated_pointer();}
   void fit_pose_test(const QString &label){fit_pose_label_=label;self_test_=true;}
   void edit_resume_test() {powerpose_test();edit_resume_test_=true;}
   void powerpose_test() {powerpose_test_=self_test_=true;renderer_->automated_pointer();powerpose_->automated_input();}
   void gizmo_test(bool extreme=false) {gizmo_scale_test_=extreme;gizmo_test_=self_test_=true;renderer_->automated_pointer();}
+  void translate_test(bool gizmo=false) {translate_gizmo_=gizmo;translate_test_=self_test_=true;renderer_->automated_pointer();}
   void group_transform_test() {group_test_=self_test_=true;renderer_->automated_pointer();}
   void node_properties_test() {node_properties_test_=self_test_=true;renderer_->automated_pointer();}
   void group_motion_test(const std::string &label) {group_transform_test();gt_motion_label_=label;}
@@ -2857,7 +2869,21 @@ public:
     QMainWindow::closeEvent(event);
   }
 
-  ~Editor() override {closing_=true;crowd_runs_.clear();clear_ragdolls();retired_ragdolls_.clear();liquid_sessions_.clear();loader_.request_stop();if(loader_.joinable()) loader_.join();if(history_input_){delete history_input_;history_input_=nullptr;}if(history_)history_->finish_gesture();auto final_state=recovery_?std::optional<EditState>(capture_edit()):std::nullopt;renderer_.reset();if(recovery_&&final_state){recovery_->checkpoint(std::move(*final_state),roots_,true);recovery_->flush();}}
+  ~Editor() override {
+    closing_=true;crowd_runs_.clear();clear_ragdolls();retired_ragdolls_.clear();liquid_sessions_.clear();
+    loader_.request_stop();if(loader_.joinable())loader_.join();
+    if(history_input_){delete history_input_;history_input_=nullptr;}
+    if(history_)history_->finish_gesture();
+    auto final_state=recovery_?std::optional<EditState>(capture_edit()):std::nullopt;
+    // 材质面板借用 snapshot_，收到 Hide 时仍会读取材质覆盖。若等到 QMainWindow
+    // 析构才隐藏子控件，Editor 的成员已经销毁。先停止全局事件过滤并释放面板。
+    if(materials_){
+      qApp->removeEventFilter(materials_);
+      delete materials_;materials_=nullptr;
+    }
+    renderer_.reset();
+    if(recovery_&&final_state){recovery_->checkpoint(std::move(*final_state),roots_,true);recovery_->flush();}
+  }
   void options_test() {options_test_=self_test_=true;}
   void navigation_test() {navigation_test_=self_test_=true;}
   void navigation_benchmark(int samples,bool bursts) {
@@ -3090,12 +3116,15 @@ int main(int argc,char **argv) {
   parser.addOption({"pose",QStringLiteral("加载角色后应用的单帧姿势 DUF"),"file"});
   parser.addOption({"pose-test",QStringLiteral("验证姿势、恢复与相机后自动退出"),"file"});
   parser.addOption({"pose-edit-test",QStringLiteral("副屏验证原生 FK 参数、左键 IK、选择门槛、预览和取消")});
+  parser.addOption({"micro-ik-test",QStringLiteral("验证微观角色左键 IK 的材质、细分和松手交接")});
   parser.addOption({"fit-pose-test",QStringLiteral("验证指定服装宿主 FK / IK 提交至完整首帧的耗时"),"clothing-label"});
   parser.addOption({"edit-resume-test",QStringLiteral("Verify consecutive PowerPose and Morph edits before beauty")});
   parser.addOption({"powerpose-test",QStringLiteral("副屏验证 PowerPose 三页、灰模、提交、取消和固定约束")});
   parser.addOption({"powerpose-test-count",QStringLiteral("仅运行前 N 个 PowerPose 验证场景"),"count","0"});
   parser.addOption({"gizmo-scale-test",QStringLiteral("验证 Seo Hyun 角色 Scale=100000 后的 XYZ 平移和撤销重做")});
   parser.addOption({"gizmo-test",QStringLiteral("副屏验证三轴工具、Local / World、提交与取消")});
+  parser.addOption({"micro-translate-test",QStringLiteral("在保存的机位通过角色 XYZ Translate 参数验证细分材质预览和松手交接")});
+  parser.addOption({"micro-gizmo-test",QStringLiteral("从场景树选中角色，拖动平移手柄后撤销，检查材质预览与渲染恢复")});
   parser.addOption({"group-transform-test",QStringLiteral("副屏验证 Group 参数、鼠标变换、保存与撤销")});
   parser.addOption({"node-properties-test",QStringLiteral("验证节点显隐、可选中、组及多选删除")});
   parser.addOption({"group-motion-test",QStringLiteral("逐个核对指定 Group 平移预览和提交后的世界矩阵"),"label"});
@@ -3126,6 +3155,7 @@ int main(int argc,char **argv) {
     sampling.navigation_probe=parser.isSet("micro-motion-test");
     sampling.navigation_benchmark=parser.isSet("navigation-benchmark")||parser.isSet("navigation-bursts");
     sampling.interaction_probe=parser.isSet("interaction-test")||parser.isSet("ragdoll-ui-test")||parser.isSet("hd-nipple-physics-test")||sampling.rebuild_probe||parser.isSet("subdivision-stress-test")||(parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))||(parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))||parser.isSet("group-transform-test")||parser.isSet("node-properties-test")||parser.isSet("group-motion-test")||parser.isSet("collective-ground-test")||parser.isSet("ground-test");
+    if(parser.isSet("micro-gizmo-test")||parser.isSet("micro-ik-test"))sampling.interaction_probe=true;
     if(parser.isSet("sampling-settings")) {sampling.quality_override=true;nlohmann::json j;std::ifstream(file_path(parser.value("sampling-settings")))>>j;
       sampling.samples=j.value("samples",sampling.samples);sampling.adaptive_threshold=j.value("adaptive_threshold",sampling.adaptive_threshold);sampling.blue_noise=j.value("blue_noise",sampling.blue_noise);
       sampling.min_bounces=j.value("min_bounces",sampling.min_bounces);sampling.transparent_min_bounces=j.value("transparent_min_bounces",sampling.transparent_min_bounces);
@@ -3172,11 +3202,13 @@ int main(int argc,char **argv) {
     if(parser.isSet("water-scene-test"))editor.water_scene_test();
     if(parser.isSet("edit-regression-test")) editor.edit_regression_test();
     if(parser.isSet("pose-edit-test")) editor.pose_edit_test(parser.value("pose-test-level").toInt());
+    if(parser.isSet("micro-ik-test"))editor.pose_edit_test(-1,true);
     if(parser.isSet("fit-pose-test"))editor.fit_pose_test(parser.value("fit-pose-test"));
     if((parser.isSet("powerpose-test")||parser.isSet("edit-resume-test"))) editor.powerpose_test();
     editor.powerpose_case_limit(parser.value("powerpose-test-count").toInt());
     if(parser.isSet("edit-resume-test")) editor.edit_resume_test();
     if((parser.isSet("gizmo-test")||parser.isSet("gizmo-scale-test"))) editor.gizmo_test(parser.isSet("gizmo-scale-test"));
+    if(parser.isSet("micro-translate-test")||parser.isSet("micro-gizmo-test"))editor.translate_test(parser.isSet("micro-gizmo-test"));
     if(parser.isSet("group-transform-test")) editor.group_transform_test();
     if(parser.isSet("node-properties-test")) editor.node_properties_test();
     if(parser.isSet("group-motion-test")) editor.group_motion_test(parser.value("group-motion-test").toStdString());

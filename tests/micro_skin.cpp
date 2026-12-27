@@ -340,11 +340,23 @@ void tessellation(){
     const auto u=a.positions[key.first],v=a.positions[key.second];
     require(n==1&&((u.x==v.x&&std::abs(u.x)==.008f)||(u.y==v.y&&std::abs(u.y)==.008f)),"材质边界或局部细分有裂缝");
   }
-  for(float scale:{1000.f,10000.f,100000.f}){
+  for(float scale:{1.f/1024,.125f,.5f,1000.f,10000.f,100000.f}){
     ir::Transform xf;xf.value[0]=xf.value[5]=xf.value[10]=scale;
     const auto b=refine(s,xf,camera(.005f*scale),{});
-    require(a.positions==b.positions,"等比例放大后的细节改变");
+    require(a.positions==b.positions,"等比例缩放后的细节改变");
   }
+  ir::Transform stretch;stretch.value[10]=1000;
+  const auto front=camera(2);
+  require(projected_scale(stretch,front)==1&&!near_surface(s.positions,stretch,front),
+          "仅沿视线拉伸使相同构图的平面过早开启细分");
+  stretch.value[0]=-8;
+  require(projected_scale(stretch,front)==8&&near_surface(s.positions,stretch,front),
+          "没有按镜像角色在画面上的伸缩率开启细分");
+  auto side=front;side.transform.value={0,0,1,-2, 0,1,0,0, -1,0,0,0};
+  require(projected_scale(stretch,side)==1000,"变更机位没有更新细分所用的投影尺度");
+  ir::Transform parent;parent.value[0]=parent.value[5]=.5f;parent.value[1]=-.5f;parent.value[4]=.5f;
+  require(std::abs(projected_scale(parent*stretch,front)-std::sqrt(32.))<1.e-6,
+          "旋转父级下没有按画面内的最大拉伸折算细分");
   Profile p;p.strength=2;const auto deep=refine(s,{},camera(.005f),{p,2});
   float height=0;
   for(size_t i=0;i<a.positions.size();++i){

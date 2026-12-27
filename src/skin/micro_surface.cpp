@@ -97,9 +97,36 @@ size_t Detail::bytes()const{
   return n;
 }
 namespace {
+double view_scale(const ir::Transform &placement,const ir::Camera &camera,ir::Transform *normal){
+  const auto &a=placement.value,&c=camera.transform.value;
+  const double scale=std::cbrt(std::abs(ir::linear_determinant(placement)));
+  if(!(scale>0))return 0;
+  // 等比缩放（含镜像）时三个奇异值相等。沿用原值，避免相机矩阵的舍入误差改变分档。
+  double squares=0;
+  for(int i:{0,4,8})for(int j=0;j<3;++j)squares+=double(a[i+j])*a[i+j];
+  if(squares<=3*scale*scale*(1+1.e-12)){
+    if(normal)*normal=placement;
+    return scale;
+  }
+  if(normal){
+    *normal=ir::inverse(placement);
+    auto &n=normal->value;
+    std::swap(n[1],n[4]);std::swap(n[2],n[8]);std::swap(n[6],n[9]);
+  }
+  // 把世界变换投影到相机的右轴和上轴，求 2×3 矩阵的最大奇异值。
+  // 只沿视线拉伸时，距离仍由各点的实际深度决定。
+  double xx=0,xy=0,yy=0;
+  for(int j=0;j<3;++j){
+    const double x=double(c[0])*a[j]+double(c[4])*a[j+4]+double(c[8])*a[j+8];
+    const double y=double(c[1])*a[j]+double(c[5])*a[j+4]+double(c[9])*a[j+8];
+    xx+=x*x;xy+=x*y;yy+=y*y;
+  }
+  return std::sqrt(.5*(xx+yy+std::hypot(xx-yy,2*xy)));
+}
 // 以画面短边覆盖的基型毫米数分档，长焦和放大实例在相同构图下采用同一档。
 struct View {
   const ir::Transform &placement;
+  ir::Transform normal_matrix;
   const ir::Camera &camera;
   const LodLevel &quality;
   float blend_start,blend_end,fade_start,fade_end,min_step;
@@ -109,7 +136,7 @@ struct View {
     quality(lod.level(profile.lod)),blend_start(float(quality.blend_start)),blend_end(float(quality.blend_end)),
     fade_start(float(quality.fade_start)),fade_end(float(quality.fade_end)),min_step(float(quality.min_step_um/1000.)),
     range(detail_range(profile)*lod.multiplier){
-    scale=float(std::cbrt(std::abs(ir::linear_determinant(xf))));
+    scale=float(view_scale(xf,c,&normal_matrix));
     const int short_side=std::min(c.width,c.height);
     const float pixel=std::tan(.5f*c.fov)/short_side;
     hx=pixel*c.width;hy=pixel*c.height;
@@ -127,13 +154,15 @@ struct View {
     auto axis=[&](int i){return float((x*c[i]+y*c[i+4]+z*c[i+8])*1000/scale);};
     return {axis(0),axis(1),axis(2)};
   }
-  Vec3 direction(Vec3 p)const{
-    const auto &a=placement.value,&c=camera.transform.value;
+  Vec3 direction(Vec3 p,const ir::Transform &matrix)const{
+    const auto &a=matrix.value,&c=camera.transform.value;
     auto component=[&](int i){return a[i]*p.x+a[i+1]*p.y+a[i+2]*p.z;};
     const float x=component(0),y=component(4),z=component(8);
     auto axis=[&](int i){return (x*c[i]+y*c[i+4]+z*c[i+8])*1000/scale;};
     return {axis(0),axis(1),axis(2)};
   }
+  Vec3 direction(Vec3 p)const{return direction(p,placement);}
+  Vec3 normal_direction(Vec3 p)const{return direction(p,normal_matrix);}
   float span(float z)const{return z*span_per_mm;}
   // 只调节网格、频段和淡出的尺度。视锥与像素过滤仍使用真实投影。
   // 拉远时先保留近景末端的步长，不再加密已足够细的极近景。
@@ -161,7 +190,7 @@ struct View {
   float back_scale(Vec3 p,Vec3 normal)const{
     const float mix=middle(p.z);
     if(mix==0)return 1;
-    const float facing=dot(unit(direction(normal)),unit(p));
+    const float facing=dot(unit(normal_direction(normal)),unit(p));
     return 1+2.5f*mix*smooth(.04f,.46f,facing);
   }
   float fade(Vec3 p)const{
@@ -1146,7 +1175,7 @@ struct Builder {
       const auto pad=out.ridge.empty()||(v.chart>centres.size()&&!shared_pad)?Zone::none:candidate;
       RidgeBump bump{};
       if(pad!=Zone::none){
-        const float facing=std::abs(dot(unit(view.direction(v.deformed)),unit(v.view)));
+        const float facing=std::abs(dot(unit(view.normal_direction(v.deformed)),unit(v.view)));
         bump.pixel_mm=view.span(v.view.z)/(pixels*std::max(.001f,facing));bump.middle=mix;
         if(reuse||mix==1){
           ridge_bump(pad,local_sample(pad,shared_pad?0:v.chart),bump);
@@ -1245,6 +1274,9 @@ struct Builder {
     return std::move(out);
   }
 };
+}
+double projected_scale(const ir::Transform &placement,const ir::Camera &camera){
+  return view_scale(placement,camera,nullptr);
 }
 bool near_surface(std::span<const Vec3> positions,const ir::Transform &placement,const ir::Camera &camera,const Profile &profile,const LodSettings &lod){
   const View view(placement,camera,profile,lod);

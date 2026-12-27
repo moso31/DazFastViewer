@@ -1,6 +1,7 @@
 #pragma once
 #include "render_ir/scene.h"
 #include "bench/camera.h"
+#include "viewport/preview_paint.h"
 #include "runtime/picking.h"
 #include "editor/gizmo.h"
 #include <epoxy/gl.h>
@@ -49,7 +50,9 @@ public:
   size_t surface_count(size_t instance,size_t slot) const;
   size_t triangle_count(int hovered,int joint=-1) const;
   void release();
-  void draw_pose(const CameraState &camera,int width,int height,const ir::Mesh &proxy,const ir::Transform &world,
-    const std::vector<std::pair<ir::Vec3,ir::Vec3>> &bones,ir::Vec3 goal,const std::vector<uint32_t> &excluded={});
+  void draw_handles(const CameraState &camera,int width,int height,
+    const std::vector<std::pair<ir::Vec3,ir::Vec3>> &bones,ir::Vec3 goal);
+  void draw_pose(const CameraState &camera,int width,int height,PreviewPaint paint,
+    const ir::Mesh &proxy={},const ir::Transform &world={},const std::vector<uint32_t> &excluded={},int actor=-1);
 };
 }

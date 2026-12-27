@@ -18,7 +18,8 @@ ir::Transform joint_orientation(const Skin &skin,const std::vector<JointPose> &p
 double orientation_error_degrees(const ir::Transform &a,const ir::Transform &b);
 std::vector<IkGoal> pin_goals(std::span<const PosePin> pins,int skin,const ir::Transform &world);
 std::vector<int> ik_chain(const Skin &skin,int joint);
-IkResult solve_ik(const Skin &skin,std::vector<JointPose> &poses,std::span<const int> chain,std::span<const IkGoal> goals,int iterations=24);
+IkResult solve_ik(const Skin &skin,std::vector<JointPose> &poses,std::span<const int> chain,
+                  std::span<const IkGoal> goals,int iterations=24,double tolerance_m=1.e-5);
 IkResult refine_ik_input(const Skin &skin,std::vector<JointPose> &input,std::span<const int> chain,std::span<const IkGoal> goals,
   const std::function<std::vector<JointPose>(const std::vector<JointPose>&)> &resolve);
 // 初始 ERC 差值保留在预览中，提交时只写回用户输入的改变量。

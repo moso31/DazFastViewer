@@ -5,9 +5,7 @@
 #include <QLocale>
 #include <QPainter>
 #include <condition_variable>
-#if __has_include(<nvml.h>)
-#include <nvml.h>
-#endif
+#include "editor/gpu_monitor.h"
 
 namespace dfv::editor {
 // 只在用户打开面板时采样。NVML 可能等待驱动，不能阻塞呈现或 UI 线程。
@@ -29,19 +27,7 @@ class ViewportStats {
   uint64_t epoch_=0;
 
   void sample(std::stop_token stop,std::string bus){
-#if __has_include(<nvml.h>)
-    // 序号在 CUDA 和 NVML 中可能不同。按视口选中的 OptiX 卡的 PCI 地址匹配。
-    HMODULE lib=LoadLibraryExW(L"nvml.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    auto symbol=[lib](const char *name){return lib?GetProcAddress(lib,name):nullptr;};
-    auto init=reinterpret_cast<decltype(&nvmlInit_v2)>(symbol("nvmlInit_v2"));
-    auto shutdown=reinterpret_cast<decltype(&nvmlShutdown)>(symbol("nvmlShutdown"));
-    auto find=reinterpret_cast<decltype(&nvmlDeviceGetHandleByPciBusId_v2)>(symbol("nvmlDeviceGetHandleByPciBusId_v2"));
-    auto usage=reinterpret_cast<decltype(&nvmlDeviceGetMemoryInfo)>(symbol("nvmlDeviceGetMemoryInfo"));
-    auto load=reinterpret_cast<decltype(&nvmlDeviceGetUtilizationRates)>(symbol("nvmlDeviceGetUtilizationRates"));
-    nvmlDevice_t card=nullptr;
-    const bool initialized=!bus.empty()&&init&&shutdown&&find&&init()==NVML_SUCCESS;
-    if(initialized&&find(bus.c_str(),&card)!=NVML_SUCCESS)card=nullptr;
-#endif
+    GpuMonitor card(bus.c_str());
     while(!stop.stop_requested()){
       std::unique_lock lock(mutex_);
       if(!wake_.wait(lock,stop,[&]{return enabled_;}))break;
@@ -49,18 +35,11 @@ class ViewportStats {
       Reading r;
       MEMORYSTATUSEX mem{};mem.dwLength=sizeof(mem);
       if(GlobalMemoryStatusEx(&mem)){r.ram_total=mem.ullTotalPhys;r.ram=r.ram_total-mem.ullAvailPhys;}
-#if __has_include(<nvml.h>)
-      nvmlMemory_t m{};nvmlUtilization_t u{};
-      if(card&&usage&&usage(card,&m)==NVML_SUCCESS){r.used=m.used;r.total=m.total;}
-      if(card&&load&&load(card,&u)==NVML_SUCCESS)r.load=int(u.gpu);
-#endif
+      const auto m=card.memory();
+      r.used=m.used;r.total=m.total;r.load=card.utilization();
       lock.lock();latest_=r;
       wake_.wait_for(lock,stop,std::chrono::milliseconds(500),[&]{return !enabled_;});
     }
-#if __has_include(<nvml.h>)
-    if(initialized)shutdown();
-    if(lib)FreeLibrary(lib);
-#endif
   }
   static QString mib(size_t value){return QString::number(value/1048576.,'f',1)+" MiB";}
   static QString percent(size_t value,size_t total){return QString::number(100.*value/total,'f',1)+"%";}

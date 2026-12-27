@@ -73,7 +73,8 @@ std::vector<int> ik_chain(const Skin &skin,int joint) {
   }
   return result;
 }
-IkResult solve_ik(const Skin &skin,std::vector<JointPose> &poses,std::span<const int> chain,std::span<const IkGoal> goals,int iterations) {
+IkResult solve_ik(const Skin &skin,std::vector<JointPose> &poses,std::span<const int> chain,
+                  std::span<const IkGoal> goals,int iterations,double tolerance_m) {
   validate_pose(skin,poses);const auto initial=poses;IkResult result;
   if(goals.empty()) return result;
   for(const auto &goal:goals) if(goal.joint<0||size_t(goal.joint)>=poses.size()||!std::isfinite(goal.position.x)||!std::isfinite(goal.position.y)||!std::isfinite(goal.position.z)||!std::isfinite(goal.weight)||goal.weight<=0) throw std::runtime_error("无效 IK 目标");
@@ -97,7 +98,8 @@ IkResult solve_ik(const Skin &skin,std::vector<JointPose> &poses,std::span<const
   };
   auto squared=[](const auto &r) {double s=0;for(auto v:r) s+=v*v;return s;};
   auto r=residual(poses);double error=squared(r);const size_t n=dofs.size(),m=r.size();
-  for(int iteration=0;iteration<std::clamp(iterations,1,64)&&error>1e-10;++iteration) {
+  const double threshold=tolerance_m*tolerance_m;
+  for(int iteration=0;iteration<std::clamp(iterations,1,64)&&error>threshold;++iteration) {
     ++result.iterations;std::vector<std::vector<double>> jac(n,std::vector<double>(m));
     for(size_t d=0;d<n;++d) {
       const auto [j,c]=dofs[d];const float saved=joint_value(poses[j],c);const auto &limit=skin.joints[j].channels[c];
@@ -123,7 +125,7 @@ IkResult solve_ik(const Skin &skin,std::vector<JointPose> &poses,std::span<const
         axis(poses[j].rotation_degrees,c-3)=value;
       }
       auto candidate=residual(poses);const double next=squared(candidate);
-      if(next<error-1e-14) {r=std::move(candidate);error=next;improved=true;break;}
+      if(next<error-std::min(1e-14,threshold*1e-4)) {r=std::move(candidate);error=next;improved=true;break;}
     }
     if(!improved) {
       poses=before;

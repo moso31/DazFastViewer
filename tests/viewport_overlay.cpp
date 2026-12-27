@@ -2,6 +2,7 @@
 #include "viewport/overlay.h"
 #include "viewport/display.h"
 #include "editor/group_transforms.h"
+#include "editor/navigation_shaders.h"
 #include "runtime/conform.h"
 #include "util/half.h"
 #include <QImage>
@@ -14,13 +15,15 @@ int main(){
   try{
     std::filesystem::create_directories("artifacts/experience-feedback/overlay");Window window(400,240,false,nullptr,GetSystemMetrics(SM_CMONITORS)>1?2:0);window.automated_pointer=true;window.present_context.activate();
     glViewport(0,0,400,240);glDrawBuffer(GL_BACK);GLint bits=0;glGetIntegerv(GL_STENCIL_BITS,&bits);check(bits>=8,"选择遮罩缺少 stencil 缓冲");
-    auto picture=[&](const char *name){QImage image(400,240,QImage::Format_RGBA8888);glReadPixels(0,0,400,240,GL_RGBA,GL_UNSIGNED_BYTE,image.bits());image=image.flipped(Qt::Vertical);image.save(QString("artifacts/experience-feedback/overlay/")+name+".png");return image;};
+    auto picture=[&](const char *name){
+      if(auto error=glGetError())throw std::runtime_error(std::string(name)+" OpenGL "+std::to_string(error));
+      QImage image(400,240,QImage::Format_RGBA8888);glReadPixels(0,0,400,240,GL_RGBA,GL_UNSIGNED_BYTE,image.bits());image=image.flipped(Qt::Vertical);image.save(QString("artifacts/experience-feedback/overlay/")+name+".png");return image;};
     CameraState camera;camera.target={0,0,0};camera.yaw=camera.pitch=0;camera.distance=3;
     {ir::Scene dense;auto mesh=plane(-1,-.1f);auto right=plane(.1f,1);
       mesh.positions.insert(mesh.positions.end(),right.positions.begin(),right.positions.end());mesh.triangles.resize(40002,mesh.triangles.front());
       mesh.triangles.back().vertices={4,5,6};mesh.triangles.back().material_slot=1;dense.meshes.push_back(std::move(mesh));dense.instances.resize(1);
       const std::vector<runtime::AttachmentPreview> attachments{{0,0,{}}};HoverOverlay cached;cached.update(dense,{},&attachments);
-      cached.draw_pose(camera,400,240,{},{},{},{});const auto sampled=picture("sampled-attachment");
+      cached.draw_pose(camera,400,240,{});const auto sampled=picture("sampled-attachment");
       check(sampled.pixelColor(250,130).red()<40&&cached.triangle_count(0)==40002&&cached.surface_count(0,1)==1,"代理采样或精确面计数有误");
       const std::vector<std::pair<size_t,size_t>> selection{{0,1}};cached.draw(camera,400,240,-1,-1,nullptr,&selection);
       check(picture("exact-attachment-surface").pixelColor(250,130).red()>45,"采样以外的材质三角面未高亮");cached.release();}
@@ -28,14 +31,44 @@ int main(){
       auto added=cache_scene.instances[0];added.id="added";cache_scene.instances.push_back(added);cache.update(cache_scene,{});check(cache.geometry_builds()==2,"append recompiled existing overlay");cache_scene.instances.erase(cache_scene.instances.begin());cache.update(cache_scene,{});check(cache.geometry_builds()==2,"delete recompiled surviving overlay");
       cache_scene.meshes[0].positions[0].z+=.1f;cache.update(cache_scene,{});check(cache.geometry_builds()==3,"changed geometry reused stale overlay");cache_scene.meshes[0].hidden_polygons={0};cache.update(cache_scene,{});check(cache.geometry_builds()==4&&cache.triangle_count(0)==0,"mask edit reused stale overlay");cache.release();cache.update(cache_scene,{});check(cache.geometry_builds()==5,"released overlay reused deleted GL handles");cache.release();}
     ir::Scene scene;scene.meshes={plane(-1,-.1f),plane(.1f,1)};scene.instances.resize(2);scene.instances[1].mesh=1;
-    HoverOverlay overlay;overlay.update(scene,{});overlay.draw_pose(camera,400,240,scene.meshes[0],{}, {},{100,100,100},{0});
-    auto white=picture("all-proxies");check(white.pixelColor(150,120).red()>40&&white.pixelColor(250,120).red()>40,"拖动代理没有同时显示活动模型及另一模型");
+    scene.materials.resize(2);scene.materials[0].base_color={.8f,.05f,.04f};scene.materials[1].base_color={.1f,.7f,.05f};
+    scene.instances[0].materials={0};scene.instances[1].materials={1};
+    HoverOverlay overlay;overlay.update(scene,{});overlay.draw_pose(camera,400,240,{},scene.meshes[0],{},{0},0);
+    auto colors=picture("all-proxies");check(colors.pixelColor(150,120).red()>colors.pixelColor(150,120).green()+40&&
+      colors.pixelColor(250,120).green()>colors.pixelColor(250,120).red()+40,"活动模型和背景的材质颜色丢失");
+    {
+      // 用相反的贴图颜色验证两种绘制方式确实都读取了导航材质。
+      const GLuint program=glCreateProgram();
+      auto add_shader=[&](GLenum type,const char *source){
+        auto shader=glCreateShader(type);glShaderSource(shader,1,&source,nullptr);glCompileShader(shader);
+        GLint ok=0;glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);
+        if(!ok){char log[1024]{};glGetShaderInfoLog(shader,sizeof(log),nullptr,log);throw std::runtime_error(log);}
+        glAttachShader(program,shader);glDeleteShader(shader);
+      };
+      add_shader(GL_VERTEX_SHADER,editor::navigation::preview_vertex);
+      add_shader(GL_FRAGMENT_SHADER,editor::navigation::preview_fragment);
+      glLinkProgram(program);GLint linked=0;glGetProgramiv(program,GL_LINK_STATUS,&linked);check(linked,"预览材质着色器链接失败");
+      GLuint textures[2]{},buffer=0;glGenTextures(2,textures);glGenBuffers(1,&buffer);
+      const float paints[]={1,1,1,1, 0,0,0,-1, 0,0,0,0, 1,1,0,0,
+                            1,1,1,1, 0,0,1,-1, 0,0,0,0, 1,1,0,0};
+      glBindBuffer(GL_TEXTURE_BUFFER,buffer);glBufferData(GL_TEXTURE_BUFFER,sizeof(paints),paints,GL_STATIC_DRAW);
+      glBindTexture(GL_TEXTURE_BUFFER,textures[0]);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,buffer);
+      const uint8_t rgb[]={255,0,0,255, 0,255,0,255};
+      glBindTexture(GL_TEXTURE_2D_ARRAY,textures[1]);
+      glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA8,1,1,2,0,GL_RGBA,GL_UNSIGNED_BYTE,rgb);
+      glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+      const uint32_t palette[]={1,0};
+      overlay.draw_pose(camera,400,240,{program,textures[1],textures[0],palette},scene.meshes[0],{},{0},0);
+      const auto painted=picture("painted-proxies");
+      check(painted.pixelColor(150,120).green()>100&&painted.pixelColor(250,120).red()>100,"预览未复用活动模型或背景贴图");
+      glDeleteProgram(program);glDeleteTextures(2,textures);glDeleteBuffers(1,&buffer);
+    }
     const auto family=editor::group_proxy(scene,{0,1},{});
-    overlay.draw_pose(camera,400,240,family,ir::Transform::translate({.4f,0,0}),{},{100,100,100},{0,1});
+    overlay.draw_pose(camera,400,240,{},family,ir::Transform::translate({.4f,0,0}),{0,1});
     const auto moved=picture("moving-character-and-clothing");
-    check(moved.pixelColor(180,120).red()>40&&moved.pixelColor(280,120).red()>40,"角色整体拖动没有同时绘制衣物白模");
+    check(moved.pixelColor(180,120).red()>40&&moved.pixelColor(280,120).green()>40,"角色整体拖动没有同时绘制衣物材质");
     check(moved.pixelColor(120,120).red()<40&&moved.pixelColor(235,120).red()<40,"整体拖动仍残留原位置的角色或衣物");
-    scene.materials.resize(1);scene.materials[0].cloud.emplace();scene.instances[1].materials={0};overlay.update(scene,{});overlay.draw_pose(camera,400,240,{},{},{},{100,100,100},{});
+    scene.instances[0].materials.clear();scene.materials.resize(1);scene.materials[0].cloud.emplace();scene.instances[1].materials={0};overlay.update(scene,{});overlay.draw_pose(camera,400,240,{});
     auto volume=picture("cloud-no-solid-proxy");check(volume.pixelColor(150,120).red()>40&&volume.pixelColor(250,120).red()<40,"云层边界盒作为实心白模遮挡了视口");scene.instances[1].materials.clear();scene.materials.clear();
     scene.meshes={plane(-1,1)};scene.instances[1].mesh=0;overlay.update(scene,{});glClearColor(.2f,.2f,.2f,1);glClear(GL_COLOR_BUFFER_BIT);
     const std::vector<uint32_t> members{0,1};overlay.draw(camera,400,240,0,-1,&members);auto highlighted=picture("single-highlight");const auto yellow=highlighted.pixelColor(200,120);

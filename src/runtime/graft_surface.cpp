@@ -98,8 +98,19 @@ bool GraftSurface::compatible(const ir::Scene &next,const ir::Scene &old,const s
   return true;
 }
 bool GraftSurface::evaluate(const ir::Scene &scene) {
-  std::vector<ir::Transform> relative(members_.size());const auto inverse=ir::inverse(scene.instances[members_[0]].transform);
-  for(size_t p=1;p<members_.size();++p) relative[p]=inverse*scene.instances[members_[p]].transform;
+  // 先消去共同的世界平移，再转换到宿主坐标系。大比例角色先求完整逆矩阵
+  // 再相乘会留下舍入误差，导致整体移动也被判为接缝形变。
+  const auto &root=scene.instances[members_[0]].transform;
+  auto basis=root;
+  for(int i:{3,7,11})basis.value[i]=0;
+  const auto inverse=ir::inverse(basis);
+  std::vector<ir::Transform> relative(members_.size());
+  for(size_t p=1;p<members_.size();++p){
+    auto part=scene.instances[members_[p]].transform;
+    if(part==root)continue;
+    for(int i:{3,7,11})part.value[i]-=root.value[i];
+    relative[p]=inverse*part;
+  }
   auto output=std::make_shared<Evaluated>();output->cage.reserve(topology_->cage.size());
   for(auto v:topology_->cage) output->cage.push_back(relative[v.part].point(scene.meshes[scene.instances[members_[v.part]].mesh].positions[v.index]));
   if(evaluated_&&output->cage==evaluated_->cage) return false;

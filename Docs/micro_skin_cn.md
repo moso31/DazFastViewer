@@ -110,6 +110,10 @@
 
 系统按画面短边在皮肤所在深度覆盖的基型尺寸切换细节。默认短边覆盖 76–156 mm 时从近景过渡到中景，覆盖 285–448 mm 时逐渐淡出。以默认视场角为例，相机距皮肤约 290 mm 时，短边覆盖约 245 mm，适合观察整只手。放大角色或变更焦距后按实际取景计算。
 
+每个角色自动计入实例和父级的世界缩放。角色放大 100 倍、相机距离也增加 100 倍，在相同取景下仍使用相同的细分尺度。多个大小不同的角色可以共用一套全局距离，无须逐个补偿。分轴缩放时，按当前画面上拉伸最多的方向折算细节距离和视图缓存的平移容差。只沿镜头深度拉伸时，仍按各点实际深度计算。局部骨骼和形态变形不会另外改变整个人物的距离倍率。
+
+调整 Translate 时，预览沿用已生成的细分和材质。停下后会逐个比较角色与相机相对上次完整细分时的位移。所有表面都在复用容差内时直接保留原网格，连续的小步平移从生成网格时的位置累计计算。超出容差、改变朝向或缩放、存在尚未生成细分的角色时，会重新评估当前机位要显示的细节。
+
 中景优先细分朝向镜头的部分和轮廓，在同一预算内给指节和主要掌褶附近更多采样，跳过单个毛囊、毛干和鳞片。**粗纹**和**细纹**影响手背明暗，**大褶深度**影响指节短褶。其他部位也使用相应的分区设置。若同一角色还有更靠近镜头的皮肤，按较近的区域分配预算。
 
 ### 让远处保留更多细节
@@ -224,7 +228,7 @@ python tools/test_desktop.py out/vs2022/Release/DazFastViewer.exe --file <局部
 
 在高预算指纹特写下给 `--capture-test` 添加 `--micro-priority-test`，会在预览出现后移动相机并返回原位，检查旧任务取消、会话复用及最终网格。默认横移相机距离的 4%，追加 `--micro-priority-shift 0.18` 可测量移出已有预览范围后的重建。各阶段的预览保存在 `priority-视角序号-轮次.png`。在 `events.csv` 查看第二、三个视角的 `micro_input_to_preview` 可测量从相机输入到新网格上屏的时间。`micro_input_to_retained_preview` 单独记录已有网格在新视角下首次以正常分辨率显示的时间。`editor-render.json` 的 `micro_progress_points` 记录中途画面沿用的最终新增中点数。四肢特写中，带细毛的预览上屏时还会记录 `micro_input_to_hair_preview`。带有鳞片的预览还会记录 `micro_input_to_cuticle_preview`，其中 `frame_id` 为本轮鳞片层数。用 `micro_prepare` 到 `micro_commit` 后首个新画面测量完整细分耗时。`editor-render.json` 将准备过程分为基面、划分、采样、收尾和网格装配。
 
-改用 `--capture-test --micro-motion-test` 可在完整网格就绪后拉远，并在第一轮网格已提交、尚未显示时连续横移三次，间隔约 55 毫秒。按 `camera_epoch` 对照 `camera_input`、普通模型的 `micro_base_present` 和新视角的首张光追帧 `micro_camera_present`。两种呈现事件的 `value_ms` 都从相机输入计到交换缓冲区返回，单位为毫秒。同一视角取较早的数值衡量首次反馈。普通模型事件的 `frame_id` 记录三角面数，测试另存 `navigation-相机序号.png` 供检查。未显示就被新输入替换的视角没有呈现记录。网格准备与提交耗时不包含后续的场景同步、光追和显示等待。
+改用 `--capture-test --micro-motion-test` 可在完整网格就绪后拉远，并在第一轮网格已提交、尚未显示时连续横移三次，间隔约 55 毫秒。按 `camera_epoch` 对照 `camera_input`、实时画面 `navigation_present` 和新视角的首张光追帧 `micro_camera_present`。`value_ms` 从相机输入计到交换缓冲区返回，单位为毫秒。同一视角取较早的数值衡量首次反馈。`navigation_present` 的 `frame_id` 记录总三角面数，`optix_present` 的 `frame_id` 记录当前快照中新增的微观三角面数。只有尚未挂载微观细分时才记录 `micro_base_present`。测试另存 `navigation-相机序号.png` 供检查。未显示就被新输入替换的视角没有呈现记录。网格准备与提交耗时不包含后续的场景同步、光追和显示等待。
 
 给 `--capture-test` 添加 `--viewport-stats-test` 可以验证视口统计开关。它会保存带读数的 `statistics.png` 和居中的场景图 `viewport.png`，并检查关闭面板后渲染轮次保持不变。与 `--micro-cache-test` 合用时还会在固定相机下更改并恢复全局 LOD 倍率，检查渲染会话、旧网格失效和回看途中的显存拆分。`--sampling-settings` 的 JSON 可用 `"skin_lod": {"multiplier": 2, "levels": [{}, {}, {"mid_budget": 180000}]}` 复核全局 2 倍下的 LOD 2 中景预算。未提供的参数使用对应档位的默认值。
 

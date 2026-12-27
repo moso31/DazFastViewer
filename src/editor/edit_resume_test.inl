@@ -29,7 +29,9 @@
     if(er_phase_==2){
       if(now()-er_at_>1){finish_test(false,"PowerPose 连续拖动超过 1 秒没有预览");return;}
       if(!state.pose_dragging||state.pose_previews==er_before_.pose_previews)return;
-      er_checks_.push_back({{"kind","powerpose"},{"round",er_round_},{"input_ms",(now()-er_at_)*1000},{"before_beauty",er_before_.presented_revision<snapshot_.revision}});
+      er_checks_.push_back({{"kind","powerpose"},{"round",er_round_},{"input_ms",(now()-er_at_)*1000},{"before_beauty",er_before_.presented_revision<snapshot_.revision},
+        {"material_frames",state.pose_material_presentations-er_before_.pose_material_presentations},
+        {"fallback_frames",state.pose_fallback_presentations-er_before_.pose_fallback_presentations}});
       mouse(powerpose_->canvas(),QEvent::MouseButtonRelease,er_point_+QPointF(0,er_round_%2?-6:9));er_at_=now();er_phase_=3;return;
     }
     if(er_phase_==3){
@@ -54,8 +56,21 @@
     if(er_phase_==6){
       if(er_round_&&state.applied_revision>er_before_.applied_revision&&er_inputs_.contains(state.applied_revision)){er_checks_.push_back({{"kind","morph"},{"round",er_round_},{"input_ms",(now()-er_inputs_.at(state.applied_revision))*1000},{"before_beauty",state.presented_revision<state.applied_revision}});er_before_=state;}
       if(now()-er_last_<.1)return;
-      if(er_round_==16){mouse(er_slider_,QEvent::MouseButtonRelease,er_point_+QPointF(20,0));er_phase_=7;return;}
+      if(er_round_==16){
+        if(state.applied_revision!=snapshot_.revision)return;
+        // 强制覆盖一次来回调到同一个值，避免是否触发仅取决于两帧之间的调度。
+        er_before_=state;send();er_phase_=9;return;
+      }
       ++er_round_;er_at_=er_last_=now();mouse(er_slider_,QEvent::MouseMove,er_point_+QPointF(er_round_%2?20:10,0));er_inputs_[snapshot_.revision]=er_at_;return;
+    }
+    if(er_phase_==9){
+      if(state.applied_revision!=snapshot_.revision)return;
+      const bool shared=er_before_.transform_revision==er_before_.applied_revision;
+      const bool reused=state.transform_revision==state.applied_revision&&state.clay_presentations==er_before_.clay_presentations;
+      er_checks_.push_back({{"kind","unchanged_morph"},{"shared",shared},{"retained",reused}});
+      mouse(er_slider_,QEvent::MouseButtonRelease,er_point_+QPointF(20,0));
+      if(shared&&!reused){finish_test(false,"同值形态输入丢失了当前的细分预览");return;}
+      er_phase_=7;return;
     }
     if(er_phase_==7){
       if(!full)return;

@@ -26,6 +26,7 @@ struct Part {
 struct Paint {
   std::array<float,4> color,properties,emission;
   ir::Vec2 scale,offset;
+  bool operator==(const Paint &)const=default;
 };
 struct Input {
   std::vector<Part> parts,crowds;
@@ -53,9 +54,7 @@ inline void snapshot_crowds(Input &in,const ir::Scene &scene){
   }
 }
 
-inline Input snapshot(const ir::Scene &scene,const CyclesAdapter &adapter) {
-  constexpr size_t refined_limit=1'500'000;
-  size_t joined=0,regular=0;
+inline Input material_input(const ir::Scene &scene) {
   Input in;
   // DUF 散布可给相同的绘制参数分配独立材质编号。只用预览真正读取的参数区分批次。
   std::map<std::array<uint32_t,16>,uint32_t> paints;
@@ -72,8 +71,15 @@ inline Input snapshot(const ir::Scene &scene,const CyclesAdapter &adapter) {
     if(fresh)in.materials.push_back(paint);
     in.palette.push_back(it->second);
   }
+  for(const auto &t:scene.textures)in.files.push_back(t.file);
+  in.options=scene.options;in.ambient=scene.environment;in.lighting.lights=scene.lights;
+  return in;
+}
+inline Input snapshot(const ir::Scene &scene,const CyclesAdapter &adapter) {
+  constexpr size_t refined_limit=1'500'000;
+  Input in=material_input(scene);
   snapshot_crowds(in,scene);
-  joined=regular=in.crowd_faces;
+  size_t joined=in.crowd_faces,regular=in.crowd_faces;
   std::map<std::pair<size_t,std::vector<uint32_t>>,std::vector<size_t>> prototypes;
   std::vector<size_t> sources;
   for(size_t i=0;i<scene.instances.size();++i){
@@ -124,8 +130,6 @@ inline Input snapshot(const ir::Scene &scene,const CyclesAdapter &adapter) {
     }
     in.faces+=part.faces().size();
   }
-  for(const auto &t:scene.textures)in.files.push_back(t.file);
-  in.options=scene.options;in.ambient=scene.environment;in.lighting.lights=scene.lights;
   return in;
 }
 
@@ -219,9 +223,18 @@ inline Geometry prepare_geometry(std::vector<Part> &parts,size_t faces,const std
   }
   return out;
 }
-inline Prepared prepare(Input in,std::stop_token stop) {
+inline Prepared prepare_flat(Input in,std::stop_token stop){
+  // 先发布同一份几何上的基础色，不等待 HDRI 解码和贴图缩放。
   Prepared out;
-  std::vector<size_t> uses(in.materials.size());
+  out.materials=std::move(in.materials);
+  for(auto &m:out.materials)m.properties[2]=m.properties[3]=-1;
+  out.lighting=std::move(in.lighting);
+  out.lighting.prepare({},in.ambient,stop);
+  return out;
+}
+inline Prepared prepare(Input in,std::stop_token stop,std::vector<size_t> uses={}) {
+  Prepared out;
+  uses.resize(in.materials.size());
   out.scene=prepare_geometry(in.parts,in.faces,in.materials,stop,&uses);
   out.crowds=prepare_geometry(in.crowds,in.crowd_faces,in.materials,stop,&uses);
   if(stop.stop_requested())return {};

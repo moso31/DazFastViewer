@@ -76,7 +76,7 @@ public:
     resets_[4].push_back([priority]{priority->setChecked(skin::default_lod.priority);});
     auto *guide=new QLabel(QStringLiteral("仅在高预算视图首次细分时预览，移动镜头会取消旧任务。最终网格仍按下方 LOD 参数生成。"));
     guide->setWordWrap(true);body->addWidget(guide);
-    auto *note=new QLabel(QStringLiteral("按画面短边覆盖的皮肤基型尺寸切换，单位为毫米。数值越大，细节保留得越远。全局倍率与每个角色的细节距离倍率相乘。"));
+    auto *note=new QLabel(QStringLiteral("按画面短边覆盖的皮肤基型尺寸（毫米）切换。每个角色自动计入自身和父级缩放，分轴缩放按画面上拉伸最大的方向折算。全局倍率与角色的细节距离倍率相乘，数值越大，细节保留得越远。"));
     note->setWordWrap(true);body->addWidget(note);
     auto *global=new QFormLayout;body->addLayout(global);
     number(global,4,"SkinLodMultiplier",QStringLiteral("全局距离倍率"),draft_.multiplier,1,.1,

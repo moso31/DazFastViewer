@@ -54,6 +54,12 @@ struct RenderStatus {
   bool ragdoll_render_paused=false,ragdoll_clay=false;
   uint64_t ragdoll_holds=0,ragdoll_clay_revision=0,ragdoll_refined_revision=0;
   uint64_t clay_presentations=0;
+  uint64_t gizmo_clay_presentations=0,gizmo_material_presentations=0;
+  uint64_t pose_material_presentations=0,pose_fallback_presentations=0,pose_micro=0,pose_detail_waits=0;
+  uint64_t pose_color_pixels=0,pose_changed_pixels=0;
+  size_t gizmo_micro=0;
+  uint64_t transform_revision=0;
+  size_t transform_triangles=0,transform_micro=0;
   city::Stats city;
   crowd::Report crowds;
   runtime::CacheUsage crowd_cache;
@@ -230,7 +236,10 @@ public:
   void fly_speed(float value){window_->fly_speed=value;}
   void edit(const Snapshot &snapshot);
   void interaction(bool active);
-  void powerpose(runtime::PowerPoseInput input) {std::lock_guard lock(mutex_);powerpose_input_=std::move(input);}
+  void powerpose(runtime::PowerPoseInput input) {
+    {std::lock_guard lock(mutex_);powerpose_input_=std::move(input);}
+    edit_wake_.notify_one();
+  }
   void gizmo(GizmoSettings settings) {std::lock_guard lock(mutex_);gizmo_settings_=settings;++window_->pose_selection;}
   void pose_pins(std::vector<runtime::PosePin> pins) {std::lock_guard lock(mutex_);pose_pins_=std::move(pins);++window_->pose_selection;}
   void retry_resources();

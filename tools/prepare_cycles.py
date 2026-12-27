@@ -257,6 +257,8 @@ KERNEL_STRUCT_MEMBER(background, float4, dfv_fog_settings)""")
   kbackground->dfv_fog_settings.w = map_average_radiance;""")
     from cycles_local_shadow import apply as apply_local_shadow
     apply_local_shadow(ROOT, files, replace)
+    from cycles_navigation import apply as apply_navigation
+    apply_navigation(replace)
     for name, data in files.items():
         write_changed(destination / name, data)
     manifest = {"standalone_commit": STANDALONE, "blender_commit": BLENDER, "adopted_files": adopted,

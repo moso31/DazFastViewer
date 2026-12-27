@@ -14,7 +14,7 @@ void PowerPoseDrag::begin(const runtime::Skin &skin,const ir::Mesh &mesh,const s
   pins_=bound.hip_translation?std::move(pins):std::vector<runtime::IkGoal>{};limits_=runtime::ik_limits(skin,input,effective);
   for(size_t j=0;j<input.size();++j) for(int c=0;c<3;++c) {const float offset=runtime::joint_value(effective[j],c)-runtime::joint_value(input[j],c);limits_.joints[j].channels[c].minimum+=offset;limits_.joints[j].channels[c].maximum+=offset;}
   for(const auto &pin:pins_) for(int j:runtime::ik_chain(skin,pin.joint)) if(std::find(chain_.begin(),chain_.end(),j)==chain_.end()) chain_.push_back(j);
-  build_pose_proxy(skin,mesh,source,proxy_skin_,proxy,source_);proxy.positions=runtime::deform(proxy_skin_,effective,source_);
+  controls=build_pose_proxy(skin,mesh,source,proxy_skin_,proxy,source_);proxy.positions=runtime::deform(proxy_skin_,effective,source_);
   active=bound.editable;
 }
 bool PowerPoseDrag::update(const runtime::Skin &skin,const runtime::PowerPoseInput &pointer) {

@@ -45,7 +45,7 @@ endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${DFV_ROOT}/tools/prepare_cycles.py" "${DFV_ROOT}/src/cycles/matte_fog_kernel.h" "${DFV_ROOT}/src/render_ir/fog_column.h" "${DFV_ROOT}/tools/dependencies.lock.json"
   "${DFV_ROOT}/src/cycles/night_sky_kernel.h" "${DFV_ROOT}/src/cycles/night_sky_model.h" "${DFV_ROOT}/src/cycles/night_sky_node.inl"
-  "${DFV_ROOT}/tools/cycles_local_shadow.py" "${DFV_ROOT}/src/cycles/local_shadow_types.h"
+  "${DFV_ROOT}/tools/cycles_local_shadow.py" "${DFV_ROOT}/tools/cycles_navigation.py" "${DFV_ROOT}/src/cycles/local_shadow_types.h"
   "${DFV_ROOT}/src/cycles/local_shadow_kernel.h" "${DFV_ROOT}/src/cycles/local_shadow_host.inl"
   "${DFV_ROOT}/src/cycles/local_shadow_tree.h"
   "${DFV_ROOT}/specs/001-cycles-static-camera/evidence/source-differences.json")

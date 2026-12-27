@@ -59,7 +59,16 @@ public:
   runtime::TransformValues transform;
   std::vector<runtime::JointPose> poses;
   ir::Mesh proxy;
+  std::vector<uint32_t> controls;
   ir::Transform world;
+  ir::Transform motion()const{
+    if(settings.tool==GizmoTool::translate&&handle<first_rotation_arc){
+      ir::Transform delta;
+      for(int i:{3,7,11})delta.value[i]=world.value[i]-base_world_.value[i];
+      return delta;
+    }
+    return world*ir::inverse(base_world_);
+  }
   bool arcs_enabled=true;
   std::array<bool,3> enabled{true,true,true};
   void object(const runtime::Target &target,const runtime::TransformValues &value,const ir::Transform &loaded,const ir::Transform &current);
