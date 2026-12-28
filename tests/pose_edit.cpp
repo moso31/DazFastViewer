@@ -1,7 +1,7 @@
 #include "runtime/pose_edit.h"
 #include "runtime/morph.h"
 #include "editor/pose_drag.h"
-#include "editor/pose_field.h"
+#include "editor/pose_surface.h"
 #include "daz/skeleton.h"
 #include <chrono>
 #include <fstream>
@@ -18,23 +18,39 @@ static runtime::Skin fixture() {
   }
   s.initial.resize(s.joints.size());return s;
 }
-static void pose_field(){
-  editor::navigation::PoseField field;
-  const std::vector<ir::Vec3> before{{0,0,0},{1,0,0},{0,0,1},{1,0,1}};
-  const std::vector<uint32_t> indices{3,1,0,2};
-  const std::vector<ir::Vec3> after{{1,.25f,1},{1,.25f,0},{0,.25f,0},{0,.25f,1}};
+static void pose_surface(){
+  using namespace editor::navigation;
+  // 两块原本相隔很远的面在弯折后几乎重叠，第三块模拟独立衣物。
+  ir::Scene scene;scene.instances.resize(2);scene.meshes.resize(2);
+  scene.instances[0].materials={0};scene.instances[1].materials={1};scene.instances[1].mesh=1;
+  auto &m=scene.meshes[0];m.positions={{0,0,0},{1,0,0},{0,0,1},{4,0,0},{5,0,0},{4,0,1}};
+  m.triangles={{{0,1,2}},{{3,4,5}}};m.triangles[1].source_polygon=1;
+  auto &cloth=scene.meshes[1];cloth.positions={{0,.1f,0},{1,.1f,0},{0,.1f,1}};cloth.triangles={{{0,1,2}}};
+  const PoseSurface::Cages reference{{0,m.positions},{1,cloth.positions}};
+  const PoseSurface::Groups groups{{0,{0}},{1,{1}}};
+  const std::vector<uint32_t> members{0,1},palette{7,11};
+  PoseSurface surface;
+  Pose pose{0,members,scene,{}};
+  auto &p=pose.preview.points[0];p=m.positions;
+  for(int i=3;i<6;++i){p[i].x-=4;p[i].y=.001f;}
   for(float scale:{.01f,1.f,10000.f}){
-    auto world=ir::Transform::translate({17000,11000,-30000});
+    const ir::Vec3 origin{17000,11000,-30000};
+    auto &world=scene.instances[0].transform;world=ir::Transform::translate(origin);
     world.value[0]=world.value[5]=world.value[10]=scale;
-    check(field.build(world,before,after,indices),"pose field rejected a remapped cage");
-    for(const auto &v:field.cells)
-      check(std::abs(v.y/scale+.25f)<.0001f&&v.x==0&&v.z==0,"pose field scale or inverse direction");
-    check(field.build(world,before,before),"pose field rejected undo");
-    for(const auto &v:field.cells)check(!v.x&&!v.y&&!v.z,"pose field kept old displacement on undo");
+    check(surface.build(pose,reference,groups,palette,origin),"拒绝有效的折叠姿势");
+    check(surface.triangles.size()==2&&surface.vertices.size()==6&&!surface.replaced.contains(1),"静止衣物没有复用原曲面");
+    for(int i=0;i<6;++i){
+      const auto &v=surface.vertices[i];
+      check(std::abs(v.position[1]/scale-p[i].y)<1.e-6f&&v.reference[0]==m.positions[i].x*scale,"贴近的两个表面串位");
+      check(surface.triangles[i/3].vertices[i%3]==i,"出现跨越不相连表面的三角形");
+    }
   }
-  auto invalid=indices;invalid[2]=4;
-  check(!field.build({},before,after,invalid),"pose field read outside its reference cage");
-  check(!field.build({},before,{}),"pose field accepted empty cage");
+  m.hidden_polygons={1};cloth.positions[0].z+=.1f;
+  check(surface.build(pose,reference,groups,palette,{})&&surface.triangles.size()==2&&
+        surface.triangles.back().material==11&&surface.triangles.back().vertices[0]==6,"衣物、遮罩或材质索引错误");
+  p.pop_back();check(!surface.build(pose,reference,groups,palette,{}),"接受了不完整的控制网格");
+  pose.preview.points.clear();cloth.positions=reference.at(1);m.hidden_polygons.clear();
+  check(surface.build(pose,reference,groups,palette,{})&&surface.triangles.empty()&&surface.replaced.empty(),"撤销后仍在显示旧姿势");
 }
 static void depth_drag() {
   auto s=fixture();ir::Mesh mesh;mesh.positions={{.8f,0,-.05f},{1.2f,0,-.05f},{1.2f,0,.05f}};mesh.triangles.push_back({{0,1,2}});s.weights={{{3,1}},{{3,1}},{{3,1}}};
@@ -88,7 +104,7 @@ static void depth_drag() {
   }
 }
 static void unit() {
-  pose_field();depth_drag();
+  pose_surface();depth_drag();
   auto s=fixture();auto p=s.initial;s.joints[2].channels[5].maximum=90;s.joints[2].channels[4].locked=true;
   runtime::set_joint_value(s,p,2,5,140);check(p[2].rotation_degrees.z==90,"FK 未执行通道限位");
   bool rejected=false;try {runtime::set_joint_value(s,p,2,4,20);}catch(...) {rejected=true;}check(rejected,"FK 修改了锁定通道");

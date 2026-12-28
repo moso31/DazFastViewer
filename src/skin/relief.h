@@ -17,6 +17,18 @@ inline uint32_t mix_bits(uint32_t v){
   v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;return v^(v>>16);
 }
 inline float random01(uint32_t v){return float(mix_bits(v)>>8)*(1.f/16777216);}
+// 连续三维梯度噪声。适合在曲面两侧和跨 UV 接缝的短沟上采样。
+float surface_field(Vec3 p,uint32_t seed);
+float skin_furrows(Vec3 p,float step,float density,uint32_t seed);
+// 在静止面的局部坐标中连续取样，横跨材质缝时不依赖贴图。
+inline float detail_field(float x,float y,uint32_t seed){
+  const float u=std::floor(x),v=std::floor(y);
+  constexpr uint32_t dx=0x8da6b343u,dy=0xd8163841u;
+  const auto k=seed+uint32_t(int(u))*dx+uint32_t(int(v))*dy;
+  const float a=smooth(0,1,x-u),b=smooth(0,1,y-v);
+  return 2*std::lerp(std::lerp(random01(k),random01(k+dx),a),
+                     std::lerp(random01(k+dy),random01(k+dx+dy),a),b)-1;
+}
 
 // 掌跖面与各指趾独立的正交坐标。关节从根部到末节排列，拇指、拇趾只用后两项。
 struct PadChart {

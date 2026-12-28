@@ -275,6 +275,10 @@ static void bone_attachment() {
   runtime.evaluate(values,poses);
   auto close=[&](size_t i,ir::Vec3 expected) {return distance({scene.instances[i].transform.point({})},{expected})<1e-6;};
   require(close(1,{2,0,2})&&close(2,{2,0,3})&&close(3,{8,0,0}),"骨骼附件未跟随 ERC / 姿态，或污染无关对象");
+  {auto solved=runtime.effective_poses()[0];solved[1].rotation_degrees.z=0;
+    const auto preview=runtime.preview_pose(0,solved,{},{});
+    require(preview.motion.size()==2&&distance({preview.motion.at(1).point({2,0,2}),preview.motion.at(2).point({2,0,3})},
+      {{4,0,0},{5,0,0}})<1.e-5,"刚性附件和子节点的预览未跟随骨骼");}
   for(int i=0;i<3;++i) require(runtime.evaluate(values,poses).instances.empty(),"附件重复求值产生更新或累计漂移");
   values[0].transform.translation_cm.x=10;runtime.evaluate(values,poses);require(close(1,{2.1f,0,2})&&close(2,{2.1f,0,3}),"附件未继承角色的手动实例变换");
   values[0].morphs={0};values[0].transform={};poses[0]=skin.initial;runtime.evaluate(values,poses);require(close(1,{3,0,0})&&close(2,{3.5f,0,0}),"骨骼附件重置不能恢复绑定位置");
@@ -523,6 +527,17 @@ static void unit() {
   auto stats=runtime.conform_stats();require(runtime.evaluate(values,poses).meshes.empty()&&runtime.conform_stats().evaluations==stats.evaluations,"相同快照重复跟随求值");
   auto cloned_scene=scene;DeformationRuntime cloned(runtime,cloned_scene);
   auto clone_poses=poses;clone_poses[1][1].rotation_degrees.z=90;cloned.evaluate(values,clone_poses);
+  {
+    const std::vector<uint32_t> remap{2,0,1};
+    const auto &posed=cloned_scene.meshes[1].positions;
+    const std::vector<ir::Vec3> points{posed[2],posed[0],posed[1]};
+    const auto count=runtime.skin_stats().evaluations;
+    auto preview=runtime.preview_pose(1,clone_poses[1],remap,points);
+    require(preview.points.size()==2&&preview.points.at(1)==posed&&preview.points.at(0)==cloned_scene.meshes[0].positions,
+            "手柄预览未按真实衣物权重跟随，或代理顶点顺序错误");
+    require(runtime.preview_pose(1,clone_poses[1],{},{}).points==preview.points,"稀疏代理未补齐控制点");
+    require(runtime.skin_stats().evaluations==count&&runtime.input_poses()==poses,"预览修改了正式蒙皮缓存");
+  }
   require(scene.meshes[0].positions!=cloned_scene.meshes[0].positions,"克隆形变没有独立更新");
   poses[1][1].rotation_degrees.z=90;runtime.evaluate(values,poses);require(scene.meshes[0].positions==cloned_scene.meshes[0].positions,"克隆形变与原运行时结果不同");require(distance(scene.meshes[0].positions,deform(skins[0],poses[1],expected))<1e-6,"Morph 跟随后没有正确继承骨骼姿势");
   poses[1][1].scale.x=1.5f;poses[1][1].center_offset_cm.x=10;runtime.evaluate(values,poses);require(distance(scene.meshes[0].positions,deform(skins[0],poses[1],expected))<1e-6,"骨长 / 中心调整未传给服装");

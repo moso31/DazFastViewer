@@ -9,6 +9,81 @@
 #include <utility>
 
 namespace dfv::runtime {
+PosePreview DeformationRuntime::preview_pose(size_t host,
+    const std::vector<JointPose> &solved,std::span<const uint32_t> controls,std::span<const ir::Vec3> points) const {
+  PosePreview result;
+  const auto &actor=skins_.at(host);
+  auto &body=result.points[actor.instance];
+  // 手柄代理的顶点按三角面首次出现的顺序编号。大网格的稀疏代理不能直接用来绘制。
+  if(controls.size()==skin_.source(host).size()&&points.size()==controls.size()){
+    body.resize(points.size());
+    for(size_t v=0;v<points.size();++v)body.at(controls[v])=points[v];
+  }else body=deform(actor,solved,skin_.source(host));
+
+  // 沿 Fit To 顺序传递骨骼增量，保留衣物已有的局部调节和 ERC。即使手贴到
+  // 躯干上，泳装也只会受它自身绑定的骨骼影响。
+  std::map<size_t,std::vector<JointPose>> changed;
+  changed.emplace(host,solved);
+  for(auto t:conform_.order()){
+    const auto *link=conform_.link(t);
+    if(!link||link->follower_skin<0||link->source_skin<0)continue;
+    const size_t src=link->source_skin,dst=link->follower_skin;
+    const auto it=changed.find(src);
+    if(it==changed.end())continue;
+    const auto &skin=skins_[dst];
+    // 大型叶子附件已有稀疏绑定，等待后台求值期间只更新共享实例的矩阵。
+    if(std::any_of(preview_candidates_.begin(),preview_candidates_.end(),
+                   [&](const auto &a){return a.follower==skin.instance;}))continue;
+    auto pose=effective_poses_[dst];
+    for(size_t j=0;j<link->joints.size();++j){
+      const int k=link->joints[j];if(k<0)continue;
+      const auto &a=effective_poses_[src][k],&b=it->second[k];
+      if(a==b)continue;
+      auto &p=pose[j];
+      auto shift=[](ir::Vec3 &x,ir::Vec3 a,ir::Vec3 b){x.x+=b.x-a.x;x.y+=b.y-a.y;x.z+=b.z-a.z;};
+      shift(p.translation_cm,a.translation_cm,b.translation_cm);
+      shift(p.rotation_degrees,a.rotation_degrees,b.rotation_degrees);
+      p.scale.x*=b.scale.x/a.scale.x;p.scale.y*=b.scale.y/a.scale.y;p.scale.z*=b.scale.z/a.scale.z;
+      p.general_scale*=b.general_scale/a.general_scale;
+    }
+    if(pose==effective_poses_[dst]&&!link->retarget_skeleton)continue;
+    if(scene_.instances[skin.instance].visible){
+      result.points[skin.instance]=link->retarget_skeleton?
+        deform_retargeted(skin,skins_[src],link->joints,pose,it->second,skin_.source(dst)):
+        deform(skin,pose,skin_.source(dst));
+    }
+    changed.emplace(dst,std::move(pose));
+  }
+  // 直接挂到关节的道具沿关节坐标系移动。已保存的绑定姿势在求相对变换时抵消。
+  for(const auto &[s,pose]:changed){
+    if(std::none_of(attachments_.begin(),attachments_.end(),[&](const auto &a){return a.skin==s;}))continue;
+    const auto &skin=skins_[s];
+    const auto &world=scene_.instances[skin.instance].transform;
+    const auto before=joint_transforms(skin,effective_poses_[s]),after=joint_transforms(skin,pose);
+    for(const auto &a:attachments_)if(a.skin==s&&before[a.joint]!=after[a.joint])
+      result.motion[targets_[a.target].instance]=world*after[a.joint]*ir::inverse(world*before[a.joint]);
+  }
+  for(const auto &a:surface_attachments_){
+    const auto source=targets_[a.source].instance;
+    const auto it=result.points.find(source);if(it==result.points.end())continue;
+    const auto &o=scene_.instances[source];const auto &from=scene_.meshes[o.mesh].positions;
+    const auto &follow=targets_[a.target].rigid_follow;
+    std::vector<ir::Vec3> before,after;
+    for(auto v:follow.vertices){before.push_back(from.at(v));after.push_back(it->second.at(v));}
+    if(before!=after)result.motion[targets_[a.target].instance]=o.transform*fit_rigid(before,after,follow.rotate)*ir::inverse(o.transform);
+  }
+  // 道具下的子物体可能隔着空节点，取最近的已绑定祖先。
+  if(!result.motion.empty()){
+    std::map<std::string,ir::Transform> parents;
+    for(const auto &t:targets_)if(auto it=result.motion.find(t.instance);it!=result.motion.end())
+      parents.emplace("#"+t.id.substr(0,t.id.rfind('/')),it->second);
+    for(const auto &t:targets_)for(const auto &id:t.ancestors)if(auto it=parents.find(id);it!=parents.end()){
+      result.motion.try_emplace(t.instance,it->second);break;
+    }
+  }
+  return result;
+}
+
 DeformationRuntime::DeformationRuntime(const DeformationRuntime &s,ir::Scene &scene)
   :targets_(s.targets_),skins_(s.skins_),graphs_(s.graphs_),morph_(s.morph_,scene),skin_(s.skin_,scene),conform_(s.conform_),abdomens_(s.abdomens_),
    collision_(s.collision_,scene,[this](uint32_t a,uint32_t b){return morph_.relative_transform(a,b);},

@@ -1,4 +1,5 @@
 #include "cycles/adapter.h"
+#include "skin/graft_detail.h"
 #include "skin/micro_surface.h"
 #include "skin/vertex_pages.h"
 #include "render_ir/material_quality.h"

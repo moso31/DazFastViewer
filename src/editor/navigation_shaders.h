@@ -97,8 +97,44 @@ uniform int width;
 uniform float near_z;
 layout(location=0) out vec4 albedo;
 layout(location=1) out vec4 surface;
+bool sameSurface(uvec4 a,uvec4 b){
+  // 材质编号的最高位是阴影标志。排除背景、其他材质和深度突变。
+  float z=uintBitsToFloat(a.x);
+  return b.x!=0u&&((a.z^b.z)&0x7fffffffu)==0u&&abs(uintBitsToFloat(b.x)-z)<=.02*z;
+}
+bool consistent(vec2 a,vec2 b){
+  vec2 error=a-b;
+  return dot(error,error)<=.25*(dot(a,a)+dot(b,b));
+}
+// 全屏三角形的硬件导数可能跨过轮廓，甚至跨过同一材质内的 UV 接缝。
+// first、last 是当前行或列的有效端点，不能把下一行的开头当成右邻居。
+vec2 surfaceGradient(uvec4 hit,int i,int stepSize,int first,int last,vec2 uv,vec2 gradient,float texel2){
+  if(dot(gradient,gradient)<=texel2)return gradient;
+  uvec4 left=i>first?texelFetch(hits,i-stepSize):uvec4(0);
+  uvec4 right=i<last?texelFetch(hits,i+stepSize):uvec4(0);
+  bool l=sameSurface(hit,left),r=sameSurface(hit,right);
+  if(!l&&!r)return vec2(0);
+  vec2 a=uv-unpackHalf2x16(left.w),b=unpackHalf2x16(right.w)-uv;
+  if(l&&r&&consistent(a,b)){
+    // 粗导数也可能取自同一像素块的另一行或列。
+    vec2 local=.5*(a+b);
+    return consistent(gradient,local)?gradient:local;
+  }
+  // 选变化较小的一侧。窄条或拐角处，两侧都可能跨缝，大步长需同侧下一点佐证。
+  bool forward=r&&(!l||dot(b,b)<dot(a,a));
+  vec2 d=forward?b:a;
+  if(dot(d,d)<=texel2)return d;
+  int j=forward?i+2*stepSize:i-2*stepSize;
+  if(j<first||j>last)return vec2(0);
+  uvec4 next=texelFetch(hits,j);
+  uvec4 nearHit=forward?right:left;
+  vec2 delta=unpackHalf2x16(next.w)-unpackHalf2x16(nearHit.w);
+  return sameSurface(nearHit,next)&&consistent(d,forward?delta:-delta)?d:vec2(0);
+}
 void main(){
-  uvec4 hit=texelFetch(hits,int(gl_FragCoord.y)*width+int(gl_FragCoord.x));
+  int row=int(gl_FragCoord.y)*width,x=int(gl_FragCoord.x),i=row+x;
+  int pixels=textureSize(hits);
+  uvec4 hit=x<width&&i<pixels?texelFetch(hits,i):uvec4(0);
   vec2 uv=unpackHalf2x16(hit.w);
   vec2 dx=dFdx(uv),dy=dFdy(uv);
   if(hit.x==0u)discard;
@@ -106,7 +142,12 @@ void main(){
   int id=int(hit.z&0x7fffffffu)*4;
   vec3 c=texelFetch(paints,id).rgb;
   vec4 params=texelFetch(paints,id+1),emit=texelFetch(paints,id+2);
-  if(params.z>=0.0)c*=pow(textureGrad(maps,vec3(uv,params.z),dx,dy).rgb,vec3(2.2));
+  if(params.z>=0.0){
+    float texel=1.0/float(textureSize(maps,0).x);
+    dx=surfaceGradient(hit,i,1,row,row+width-1,uv,dx,texel*texel);
+    dy=surfaceGradient(hit,i,width,x,pixels-width+x,uv,dy,texel*texel);
+    c*=pow(textureGrad(maps,vec3(uv,params.z),dx,dy).rgb,vec3(2.2));
+  }
   albedo=any(greaterThan(emit.rgb,vec3(0)))?vec4(emit.rgb,-1):vec4(c,1);
   surface=vec4(unpackUnorm2x16(hit.y),float(hit.z>>31),params.x);
 })GLSL";

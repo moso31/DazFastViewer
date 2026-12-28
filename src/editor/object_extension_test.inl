@@ -36,7 +36,10 @@
         const auto before=files();if(save_shutdown()||files()!=before)throw std::runtime_error("手动保存后无修改不应自动保存");
         auto moved=*snapshot_.view;moved[0]+=.1f;moved[3]*=.9f;moved[4]+=.1f;renderer_->camera_view(moved);choose(-1);
         if(save_shutdown()||files()!=before)throw std::runtime_error("手动保存后仅导航或选择不应自动保存");
-        const auto saved_transform=snapshot_.values[0].transform;snapshot_.values[0].transform.translation_cm.x+=1;send();
+        const auto saved_transform=snapshot_.values[0].transform;
+        // 拖动最后一次更新后立即关闭，截图期间还有一次同机位的输入发布。
+        renderer_->interaction(true);snapshot_.values[0].transform.translation_cm.x+=1;send();
+        QTimer::singleShot(0,this,[this,moved]{renderer_->camera_view(moved);});
         if(!save_shutdown())throw std::runtime_error("手动保存后新的场景修改没有自动保存");
         const QImage automatic(QDir(shutdown_directory_).filePath("temp.dufex.png"));if(automatic.size()!=QSize(256,256))throw std::runtime_error("关闭自动保存没有生成缩略图");
         min=255;max=0;for(int y=0;y<automatic.height();++y)for(int x=0;x<automatic.width();++x){const auto v=qGray(automatic.pixel(x,y));min=std::min(min,v);max=std::max(max,v);}if(max-min<10)throw std::runtime_error("自动保存截图为空白");
@@ -48,6 +51,7 @@
         if(save_shutdown()||files()!=rotated)throw std::runtime_error("还原已保存内容后不应改动已有自动保存队列及截图");
         choose(0);const auto count=document_->loaded.scene.instances.size();duplicate_selection(false);
         if(document_->loaded.scene.instances.size()<=count||!save_shutdown())throw std::runtime_error("结构修改没有自动保存");
+        if(QImage(QDir(shutdown_directory_).filePath("temp.dufex.png")).size()!=QSize(256,256))throw std::runtime_error("切换场景版本后立即关闭丢失了缩略图");
         history_move(false);const auto after_structure=files();
         if(document_->loaded.scene.instances.size()!=count||save_shutdown()||files()!=after_structure)throw std::runtime_error("撤销结构修改后不应自动保存");
         ++test_stage_;open_asset(extension_file_);return;

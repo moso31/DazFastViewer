@@ -17,6 +17,26 @@ float variation(float x){
 uint32_t cell(int x,int y,int z){
   return uint32_t(x)*0x8da6b343u^uint32_t(y)*0xd8163841u^uint32_t(z)*0xcb1ab31fu;
 }
+}
+float surface_field(Vec3 p,uint32_t seed){
+  // 将立方晶格分成四面体。只需四个角的梯度；在支撑半径处值和斜率都退到零。
+  const float skew=(p.x+p.y+p.z)/3;
+  const int i=int(std::floor(p.x+skew)),j=int(std::floor(p.y+skew)),k=int(std::floor(p.z+skew));
+  const float offset=float(i+j+k)/6;
+  const Vec3 d{p.x-i+offset,p.y-j+offset,p.z-k+offset};
+  const int x=(d.x>=d.y)+(d.x>=d.z),y=(d.y>d.x)+(d.y>=d.z),z=3-x-y;
+  auto corner=[&](int a,int b,int c,float shift){
+    const Vec3 r{d.x-a+shift,d.y-b+shift,d.z-c+shift};
+    const float t=.5f-dot(r,r);
+    if(t<=0)return 0.f;
+    const auto h=mix_bits(seed+cell(i+a,j+b,k+c));
+    const auto plane=(h>>2)%3;
+    const float s=plane==0?r.y:r.x,v=plane==2?r.y:r.z;
+    return t*t*t*t*((h&1?s:-s)+(h&2?v:-v));
+  };
+  return 70.f*(corner(0,0,0,0)+corner(x==2,y==2,z==2,1.f/6)+corner(x>0,y>0,z>0,1.f/3)+corner(1,1,1,.5f));
+}
+namespace {
 // 取最近、次近距离的差。按两粒种子的间距归一化会在次近种子切换时产生垂直断层。
 float network(Vec3 p,float width){
   const int x=int(std::floor(p.x)),y=int(std::floor(p.y)),z=int(std::floor(p.z));
@@ -40,6 +60,20 @@ float network(Vec3 p,float width){
   // 沟壁有宽缓的肩和较窄的深槽，避免主次沟在斜光下只形成一片浅灰。
   return .45f*line(distance,width)+.28f*line(distance,1.9f*width)+.27f*line(distance,.56f*width);
 }
+}
+float skin_furrows(Vec3 p,float step,float density,uint32_t seed){
+  if(!(density>0)||step*density>=.45f)return 0;
+  // 只保留局部皮丘间的分叉，随组织走向断开。避免画出一根根独立的弧形刻线。
+  const auto q=p*(.64f*density)+Vec3{random01(seed),random01(seed+1),random01(seed+2)}*24;
+  const float patch=surface_field(q*.72f,seed+3);
+  const float fade=band(step*density,.50f)*smooth(-.26f,.43f,patch);
+  if(!fade)return 0;
+  const float u=surface_field(q*1.14f,seed+4),v=surface_field(q*1.31f,seed+5);
+  const auto offset=Vec3{u,v,patch}*.072f;
+  const float width=.103f+.027f*u;
+  return fade*(.14f-network(q+offset,width));
+}
+namespace {
 // 在静止局部坐标中扭曲采样位置。晶格种子固定，改相机或姿势不会让纹路游动。
 float noise(Vec3 p){
   const int x=int(std::floor(p.x)),y=int(std::floor(p.y)),z=int(std::floor(p.z));
@@ -60,9 +94,6 @@ struct Lines {
     if(zone==Zone::chest||zone==Zone::areola){
       coarse=p.chest_depth;coarse_warp=p.chest_warp;fine=p.chest_fine;fine_warp=p.chest_fine_warp;
       grain=p.chest_grain;grain_warp=p.chest_grain_warp;
-    }else if(zone==Zone::genital){
-      coarse=p.genital_depth;coarse_warp=p.genital_warp;fine=p.genital_fine;fine_warp=p.genital_fine_warp;
-      grain=p.genital_grain;grain_warp=p.genital_grain_warp;
     }else{
       coarse=p.coarse;coarse_warp=p.coarse_warp;fine=p.fine;fine_warp=p.fine_warp;
       grain=p.grain;grain_warp=p.grain_warp;
@@ -78,6 +109,35 @@ float grain(Vec3 p,float d,const Lines &profile){
   if(d<.026f)h-=.0021f*band(d,.029f)*network(p*28.f,.12f);
   if(d<.005f)h+=.00038f*band(d,.005f)*noise(p*185.f);
   return h*float(profile.grain);
+}
+// 外部附件的表皮采用稀疏分叉的细沟，不沿固定轴重复。
+// 沟的间距和方向由局部场决定。中远景和近景沿用同一组特征。
+float genital_surface(const Sample &s){
+  const auto &p=s.profile;
+  const auto pos=s.p+shift(p);
+  const float d=s.d;
+  if(d>=1.35f)return 0;
+  const float soft=surface_field(pos*.39f,377);
+  float h=.006f*band(d,1.5f)*soft*float(p.genital_depth);
+  if(d>=.32f)return h;
+  const float a=surface_field(pos*1.21f,147),b=surface_field(pos*1.76f,53);
+  const Vec3 twist{a,b,soft};
+  if(p.genital_depth){
+    const auto q=pos+twist*(.087f*float(p.genital_warp));
+    const float cut=network(q*1.03f,.147f);
+    const float w=smooth(-.48f,.31f,a+.25f*soft);
+    h+=float(p.genital_depth)*band(d,.35f)*(.0036f*b-.012f*cut*w);
+  }
+  if(d<.11f&&p.genital_fine){
+    const auto q=pos+twist*(.052f*float(p.genital_fine_warp));
+    const float f=surface_field(q*2.43f,196),g=surface_field(q*3.7f,27);
+    h+=float(p.genital_fine)*band(d,.12f)*(.0036f*g-.011f*line(f,.21f)*smooth(-.58f,.46f,g+b));
+  }
+  if(d<.044f&&p.genital_grain){
+    const auto q=pos+twist*(.021f*float(p.genital_grain_warp));
+    h+=float(p.genital_grain)*band(d,.048f)*(.0031f*surface_field(q*9.1f,723)-.0021f*network(q*12.f,.15f));
+  }
+  return h;
 }
 float skin_lines(Vec3 p,float d,float strength,const Lines &profile){
   p=p+profile.origin;
@@ -583,6 +643,7 @@ float sole_fold_distance(const PadChart &sole,Vec3 point){
 // 整手/整足取景。使用静止表面上较大的皮丘与关节褶皱，跳过毛囊、细脊和极细纹。
 float mid_height_mm(Zone zone,const Sample &s){
   if(zone==Zone::none)return 0;
+  if(zone==Zone::genital)return genital_surface(s);
   const auto &p=s.profile;
   const Lines lines(p,zone);
   const bool foot=zone==Zone::sole||zone==Zone::toe;
@@ -646,12 +707,12 @@ float height_mm(Zone zone,const Sample &s,RidgeBump *bump){
     case Zone::fingernail:case Zone::toenail:return nail(zone,s);
     case Zone::abdomen:return skin_lines(s.p,s.d,.36f,s.profile);
     case Zone::limb:return skin_lines(s.p,s.d,.84f,s.profile);
-    case Zone::chest:case Zone::areola:case Zone::genital:{
+    case Zone::genital:return genital_surface(s);
+    case Zone::chest:case Zone::areola:{
       const Lines lines(s.profile,zone);
       const auto q=s.p+lines.origin;
       const float w=float(lines.coarse_warp)*(.34f*noise(q*.67f)+.08f*noise(q*2.f));
       const float amount=float(lines.coarse)*band(s.d,.36f);
-      if(zone==Zone::genital)return skin_lines(s.p,s.d,.32f,lines)-amount*.021f*line(periodic(q.x*1.18f+w),.155f);
       if(zone==Zone::areola)return skin_lines(s.p,s.d,.64f,lines)+amount*.038f*smooth(.14f,.67f,noise(q*1.4f+Vec3{w,w,-w}));
       return skin_lines(s.p,s.d,.52f,lines)+amount*.006f*noise(q*1.34f+Vec3{w,-w,w});
     }

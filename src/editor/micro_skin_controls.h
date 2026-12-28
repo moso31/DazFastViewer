@@ -3,8 +3,10 @@
 #include "skin/profile.h"
 
 namespace dfv::editor {
+enum class SkinScope {figure,breast,genital};
 inline void append_skin_controls(std::vector<ParameterControl> &controls,
-    std::function<skin::Profile()> read,std::function<void(const skin::Profile &,const std::string &)> write,bool local=false){
+    std::function<skin::Profile()> read,std::function<void(const skin::Profile &,const std::string &)> write,
+    SkinScope scope=SkinScope::figure,bool female_graft=false){
   const std::string prefix="/皮肤微观细节/";
   auto checkbox=[&](const char *key,const char *group,const char *label,bool skin::Profile::*member){
     ParameterControl c;c.id=std::string("micro_skin/")+key;c.group=prefix+group;c.label=label;
@@ -17,9 +19,13 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
     }else c.detail="只影响这个角色和配套 GeoGraft。悬停在皮肤上，按 Shift+F 聚焦，镜头停稳后加载局部几何。";
     controls.push_back(std::move(c));
   };
-  checkbox("enabled","整体","启用皮肤微观细节",&skin::Profile::enabled);
+  checkbox("enabled","整体",scope==SkinScope::genital?"启用所属角色的皮肤微观细节":"启用皮肤微观细节",&skin::Profile::enabled);
   for(const auto &field:skin::fields){
-    if(local&&std::string_view(field.group)!="整体"&&std::string_view(field.group)!="胸部与乳晕"&&std::string_view(field.group)!="乳头与乳晕结构")continue;
+    const std::string_view group=field.group;
+    const bool female=group=="女性外生殖结构";
+    if(female&&!female_graft)continue;
+    if(scope==SkinScope::breast&&group!="整体"&&group!="胸部与乳晕"&&group!="乳头与乳晕结构")continue;
+    if(scope==SkinScope::genital&&group!="外生殖部位"&&group!="外生殖结构"&&!female)continue;
     if(field.value==&skin::Profile::hair_density)checkbox("hair","四肢细毛","显示细毛与毛鳞片",&skin::Profile::hair);
     ParameterControl c;c.id=std::string("micro_skin/")+field.key;c.group=prefix+field.group;c.label=field.label;
     c.slider_minimum=0;c.slider_maximum=field.high;c.step=field.step;
@@ -44,10 +50,16 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
       c.choices={"关闭","自动适配","仅端面细节","完整结构"};
       c.minimum=0;c.maximum=3;c.enforce_limits=true;
     }
+    const bool graft=c.group==prefix+"外生殖结构",graft_mode=field.value==&skin::Profile::genital_mode;
+    if(graft_mode){
+      c.choices={"仅表面纹理","自动适配"};
+      c.minimum=0;c.maximum=1;c.enforce_limits=true;
+    }
     const bool hair=c.group==prefix+"四肢细毛"||c.group==prefix+"毛鳞片";
     c.read_enabled=[=]{
       auto p=read();
       if(!p.enabled||(hair&&!p.hair))return false;
+      if(graft||female)return graft_mode||p.genital_mode!=0;
       if(!breast||mode)return true;
       if(p.breast_mode==0)return false;
       if(p.breast_mode==2&&(contour||field.value==&skin::Profile::nipple_root_folds||
@@ -76,6 +88,25 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
     if(field.value==&skin::Profile::areola_pigment||field.value==&skin::Profile::areola_roughness)
       c.detail="只修改原皮肤的局部着色。0 保留原材质，1 为默认效果。仅端面模式不改变外围乳晕。";
     if(c.group==prefix+"外生殖部位")c.detail="仅调整已识别的外部 GeoGraft 表面。1 为默认效果，不影响内层、躯干和胸部。";
+    if(graft)c.detail="在附件静止曲面上定位，随局部缩放和姿态变形。1 为默认倍率，0 关闭该项。";
+    if(graft_mode)c.detail="自动适配 Genesis 8 Male / Female Genitalia 和 Golden Palace 2254 的外表面。其他拓扑保留原有纹理。";
+    if(field.value==&skin::Profile::genital_seed)c.detail="按整数更换当前角色附件的血管路径和褶皱布局，不改变原有皮肤纹路。";
+    if(field.value==&skin::Profile::genital_fold_density)c.detail="2 将中型褶皱的间距减半，0 关闭中型褶皱。保留主褶和表皮纹理。";
+    if(field.value==&skin::Profile::genital_pigment||field.value==&skin::Profile::genital_roughness)
+      c.detail="沿附件局部结构调整原材质。0 保留原材质，不改变网格起伏。";
+    if(female){
+      const auto value=field.value;
+      if(value==&skin::Profile::labia_majora_relief_um)c.detail="大阴唇外侧的宽缓起伏，受主褶起伏倍率控制。";
+      if(value==&skin::Profile::labia_majora_furrows_um)c.detail="大阴唇表面的分散短沟，受中型褶皱深度和密度控制。";
+      if(value==&skin::Profile::labia_minora_rim_um)c.detail="沿小阴唇游离缘改变局部轮廓，受主褶起伏倍率控制。";
+      if(value==&skin::Profile::labia_minora_rim_width_mm)c.detail="从基型游离缘向两侧衰减的距离。0 关闭边缘起伏，保留短褶。";
+      if(value==&skin::Profile::labia_minora_folds_um)c.detail="从小阴唇边缘向侧面延伸的短褶，受中型褶皱深度和密度控制。";
+      if(value==&skin::Profile::clitoral_hood_folds_um)c.detail="仅沿包皮的原有弯折增加浅褶，受主褶起伏倍率控制。";
+      if(value==&skin::Profile::clitoral_glans_relief_um)c.detail="阴蒂头表面细微起伏，受中型褶皱深度和密度控制，不改变包皮覆盖范围。";
+      if(std::string_view(field.key).ends_with("_um"))c.detail+="数值为基型法向振幅，实际高度随局部缩放和细分精度变化。";
+      if(value==&skin::Profile::labia_minora_pigment)c.detail="小阴唇的局部色素倍率，与局部色素变化相乘。0 保留原材质，不改变网格。";
+      if(value==&skin::Profile::clitoral_glans_roughness)c.detail="阴蒂头的局部粗糙度变化倍率，与局部粗糙度变化相乘。0 保留原粗糙度，不改变网格。";
+    }
     if(field.value==&skin::Profile::seed)c.detail="更换稳定的纹路、孔位和毛发分布，按整数取样。";
     if(field.value==&skin::Profile::fold_seed)c.detail="按整数取样。每只手、每根手指和每个关节分别生成褶线的数量、位置、长短和交错方式。只换手部褶皱，保留其他部位的纹路。";
     if(field.value==&skin::Profile::foot_fold_seed)c.detail="按整数取样。改变每只脚各趾的主褶、局部副褶和足底褶线的走向，保留手部布局。";

@@ -3,6 +3,7 @@
 #include "runtime/morph.h"
 #include "runtime/skeleton.h"
 #include "runtime/pose_edit.h"
+#include "runtime/pose_preview.h"
 #include "runtime/conform.h"
 #include "runtime/abdomen.h"
 #include "runtime/visibility.h"
@@ -105,6 +106,9 @@ public:
   const auto &effective_poses() const {return effective_poses_;}
   const auto &input_poses() const {return previous_poses_;}
   const auto &skin_source(size_t skin) const {return skin_.source(skin);}
+  // 只更新拖动涉及的控制网格，不修改正式求值、碰撞或蒙皮缓存。
+  PosePreview preview_pose(size_t host,const std::vector<JointPose> &solved,
+    std::span<const uint32_t> controls,std::span<const ir::Vec3> points) const;
   std::vector<GraftSeam> graft_seams() const;
   const auto &formula_values(size_t target) const {return formulas_.at(target)->values();}
 };

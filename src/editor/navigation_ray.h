@@ -1,11 +1,13 @@
 #pragma once
 #include "bench/camera.h"
 #include "render_ir/scene.h"
+#include "runtime/pose_preview.h"
 #include <memory>
 #include <span>
 
 namespace ccl {class Device;}
 namespace dfv {class CyclesAdapter;class Telemetry;}
+namespace dfv::runtime {struct AttachmentPreview;}
 namespace dfv::editor::navigation {
 struct Prepared;
 struct Lighting;
@@ -13,8 +15,10 @@ struct RayMaterials;
 struct Pose {
   uint32_t host;
   std::span<const uint32_t> members;
-  std::span<const ir::Vec3> positions;
-  std::span<const uint32_t> controls;
+  const ir::Scene &scene;
+  // 参数编辑已经更新了 scene。仅在手柄尚未提交时覆盖对应的控制点。
+  runtime::PosePreview preview;
+  std::span<const runtime::AttachmentPreview> attachments{};
 };
 class RayViewport {
   struct State;
@@ -29,6 +33,7 @@ public:
   bool acquire(uint64_t min_epoch);
   size_t triangles()const;
   size_t micro()const;
+  size_t pose_bytes()const;
   bool crowds()const;
   std::vector<size_t> usage()const;
   uint64_t revision()const;

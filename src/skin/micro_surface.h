@@ -16,6 +16,14 @@ enum class Zone : uint8_t {
 bool figure(const ir::Mesh &mesh);
 Zone region(const ir::Mesh &mesh,uint32_t slot,uint32_t group);
 
+enum class GraftKind : uint8_t { none,g8_male,g8_female,golden_palace };
+enum class GraftArea : uint8_t { none,male,automatic,majora,minora,hood,glans };
+struct GraftFrame {
+  GraftKind kind=GraftKind::none;
+  Vec3 origin{},across{},along{};
+  // 正侧游离缘控制点，局部坐标依次为纵向、横向和深度（毫米）。
+  std::array<Vec3,9> rim{};
+};
 struct Face {
   std::array<uint32_t,3> vertices;
   std::array<ir::Vec2,3> uv;
@@ -23,6 +31,8 @@ struct Face {
   Zone zone;
   bool smooth;
   uint8_t finger_segment=0; // 基面组的指节编号，1 靠掌根，3 靠指尖
+  GraftArea graft_area=GraftArea::none;
+  bool graft_detail()const{return graft_area!=GraftArea::none;}
 };
 // 由基型的控制点建立，坐标用毫米。局部着色和位移共用，换肤或换 UV 时不变。
 struct BreastFrame {
@@ -34,6 +44,7 @@ struct Surface {
   std::vector<Vec3> rest,positions;
   std::vector<Face> faces;
   std::array<BreastFrame,2> breasts{};
+  GraftFrame graft{};
   void append(const ir::Mesh &mesh,std::span<const ir::Triangle> triangles,
               std::span<const uint32_t> vertices={},uint32_t offset=0,std::span<const Vec3> reference={});
 };

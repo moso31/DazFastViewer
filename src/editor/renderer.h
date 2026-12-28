@@ -22,7 +22,7 @@
 #include <atomic>
 
 namespace dfv::editor {
-enum class CaptureLayer {scene_thumbnail,ragdoll_pins,crowd_preview,viewport_stats,skin_priority};
+enum class CaptureLayer {scene_thumbnail,shutdown_thumbnail,ragdoll_pins,crowd_preview,viewport_stats,skin_priority};
 struct ViewportCapture {int width=0,height=0;std::vector<unsigned char> rgba;std::array<float,6> view{};float roll=0;int skin_pass=0;};
 // 采样参数和可重建的视口画质；诊断可覆盖，降噪始终关闭。
 struct SamplingSettings : RenderQuality {
@@ -209,6 +209,7 @@ class Renderer {
 public:
   Renderer(HWND host,int width,int height,const std::filesystem::path &output,SamplingSettings sampling={});
   ~Renderer();
+  void stop();
   void set_document(std::shared_ptr<const Document> document,const Snapshot &snapshot,bool frame_scene=true);
   void resize(int width,int height);
   void quality(ViewportQuality value) {std::lock_guard lock(mutex_);value.percent=std::clamp(value.percent,50,100);value.sharpen=value.sharpen>=0?std::min(value.sharpen,max_viewport_sharpen):0.f;quality_=value;}

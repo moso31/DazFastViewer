@@ -35,15 +35,6 @@ float ratio(float x){
   return x<0?1/k:k;
 }
 
-// 在静止面的局部坐标里取样。相邻网格共用角点值，横跨材质缝时不依赖贴图。
-float field(float x,float y,uint32_t seed){
-  const float u=std::floor(x),v=std::floor(y);
-  constexpr uint32_t dx=0x8da6b343u,dy=0xd8163841u;
-  const auto k=seed+uint32_t(int(u))*dx+uint32_t(int(v))*dy;
-  const float a=smooth(0,1,x-u),b=smooth(0,1,y-v);
-  return 2*std::lerp(std::lerp(random01(k),random01(k+dx),a),
-                     std::lerp(random01(k+dy),random01(k+dx+dy),a),b)-1;
-}
 // 短沟两旁带缓坡，正负截面积相抵。缩放只改变取样坐标，主沟、乳管口和贴图都不动。
 float middle_folds(float x,float y,float t,float tip,float radius,float step,bool full,uint32_t seed,const Profile &p){
   if(!p.nipple_mid_folds||!p.nipple_fold_density||(!full&&!tip))return 0;
@@ -51,7 +42,7 @@ float middle_folds(float x,float y,float t,float tip,float radius,float step,boo
   const float weight=filter(step*scale,.36f);
   if(!weight)return 0;
   x*=scale;y*=scale;
-  const float u=field(.69f*x,.75f*y,seed+407),v=field(.82f*y,-.76f*x,seed+413);
+  const float u=detail_field(.69f*x,.75f*y,seed+407),v=detail_field(.82f*y,-.76f*x,seed+413);
   auto pleat=[](float phase){
     const float d=phase-std::floor(phase+.5f);
     return .4f*bell(square(d/.45f))-bell(square(d/.18f));
@@ -73,11 +64,11 @@ float middle_folds(float x,float y,float t,float tip,float radius,float step,boo
 // 各层按自身的尺度做采样过滤，远处仍保留能分辨的起伏和相应的材质变化。
 float texture_height(float x,float y,float r,float step,float compression,uint32_t seed,const Profile &p){
   if(step>=.95f)return 0;
-  const float a=field(.48f*x,.48f*y,seed),b=field(.56f*y,-.56f*x,seed+51);
+  const float a=detail_field(.48f*x,.48f*y,seed),b=detail_field(.56f*y,-.56f*x,seed+51);
   const float warp=float(p.chest_warp);
   const float u=x+.42f*a*warp,v=y+.48f*b*warp;
-  const float lobe=field(.86f*u+.37f*v,1.12f*v-.31f*u,seed+23);
-  const float cross=field(1.36f*v-.63f*u,1.63f*u+.58f*v,seed+91);
+  const float lobe=detail_field(.86f*u+.37f*v,1.12f*v-.31f*u,seed+23);
+  const float cross=detail_field(1.36f*v-.63f*u,1.63f*u+.58f*v,seed+91);
   const float arc=.67f*r+warp*(.81f*a+.56f*b+.20f*lobe+.11f*cross);
   const float valley=bell(square((arc-std::floor(arc+.5f))/(.165f+.043f*b)));
   const float broken=smooth(-.54f,.46f,lobe-.82f*b+.41f*cross);
@@ -85,13 +76,13 @@ float texture_height(float x,float y,float r,float step,float compression,uint32
     (.087f*cross-.12f*valley*broken*(1+.32f*compression))*filter(step,.53f));
   if(step<.39f&&p.chest_fine!=0){
     const float w=float(p.chest_fine_warp);
-    const float fine=field(2.86f*x+.94f*y+.66f*w*cross,2.34f*y-.83f*x+.78f*w*lobe,seed+132);
-    const float cut=field(1.71f*x-2.35f*y+.57f*w*a,2.69f*x+1.98f*y+.73f*w*cross,seed+210);
+    const float fine=detail_field(2.86f*x+.94f*y+.66f*w*cross,2.34f*y-.83f*x+.78f*w*lobe,seed+132);
+    const float cut=detail_field(1.71f*x-2.35f*y+.57f*w*a,2.69f*x+1.98f*y+.73f*w*cross,seed+210);
     h+=float(p.chest_fine)*filter(step,.41f)*(.062f*fine-.056f*bell(square(cut/.33f))*(.56f+.44f*lobe));
   }
   if(step<.16f&&p.chest_grain!=0){
     const float w=float(p.chest_grain_warp);
-    h+=float(p.chest_grain)*.019f*filter(step,.16f)*field(x*7.3f+w*b,y*8.7f+w*cross,seed+314);
+    h+=float(p.chest_grain)*.019f*filter(step,.16f)*detail_field(x*7.3f+w*b,y*8.7f+w*cross,seed+314);
   }
   return h;
 }

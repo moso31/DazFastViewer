@@ -34,6 +34,7 @@ public:
     runtime::PowerPoseInput pointer,CameraState view,int w,int h,std::vector<runtime::IkGoal> pins,
     const runtime::Target *figure=nullptr,ir::Transform loaded_world={});
   bool update(const runtime::Skin &skin,const runtime::PowerPoseInput &pointer);
+  const auto &solved() const {return solved_;}
   bool changed() const {return bound.figure?transform.translation_cm!=initial_transform_.translation_cm||transform.rotation_degrees!=initial_transform_.rotation_degrees:proposed_!=initial_;}
   std::vector<runtime::JointPose> commit(const runtime::Skin &skin,const std::function<std::vector<runtime::JointPose>(const std::vector<runtime::JointPose>&)> &resolve);
 };

@@ -147,10 +147,26 @@ bool CyclesAdapter::synchronize(const ir::Scene &source) {
   };
   // 换肤后材质名称不可靠，按模型的手脚槽位识别。缺失属性的普通网格振幅为零。
   std::vector<uint8_t> skin_slots(source.materials.size());
+  std::map<uint32_t,std::vector<uint8_t>> graft_slots;
   for(const auto &inst:source.instances){
     const auto &mesh=source.meshes[inst.mesh];
     const bool body=skin::figure(mesh);
     if(!body&&!mesh.graft_target_vertices)continue;
+    // 按源面找出需要属性的附件槽。同一网格的多个实例共用分区，材质索引各自映射。
+    if(mesh.graft_target_vertices){
+      auto [it,inserted]=graft_slots.try_emplace(inst.mesh,mesh.material_slots.size(),0);
+      auto &slots=it->second;
+      if(inserted){
+        const auto rest=skin_reference_.find(mesh.id);
+        const auto kind=skin::locate_graft(mesh,rest==skin_reference_.end()?mesh.positions:rest->second).kind;
+        if(kind!=skin::GraftKind::none)for(const auto &t:mesh.triangles){
+          if(t.material_slot>=slots.size()||slots[t.material_slot])continue;
+          const auto zone=skin::region(mesh,t.material_slot,t.polygon_group);
+          if(skin::graft_area(kind,mesh,t,zone)!=skin::GraftArea::none)slots[t.material_slot]=complexion_flag;
+        }
+      }
+      for(size_t j=0;j<inst.materials.size();++j)skin_slots[inst.materials[j]]|=slots[j];
+    }
     for(size_t j=0;j<inst.materials.size();++j){
       const auto &name=mesh.material_slots[j];
       auto &flags=skin_slots[inst.materials[j]];

@@ -79,6 +79,7 @@ public:
   bool begin(runtime::PosePointer pointer,CameraState view,int w,int h,GizmoSettings mode,float dpi,
     const ir::Mesh &mesh,const std::vector<ir::Vec3> *skin_source=nullptr);
   bool update(runtime::PosePointer pointer);
+  const auto &solved() const {return solved_;}
   bool changed() const;
 };
 }

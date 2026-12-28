@@ -10,6 +10,7 @@ class Navigation {
   Telemetry *log_=nullptr;
   bool fallback_=false,placements_valid_=false;
   uint32_t deforming_=UINT32_MAX;
+  size_t pose_bytes_=0;
   std::vector<uint32_t> actors_;
   navigation::Gpu gpu_;
   struct Key {
@@ -80,6 +81,9 @@ public:
     try{
       if(!rays_.move(ids,delta,placements,pose))return false;
       const bool ok=gpu_.draw(camera,w,h,display,true);
+      if(log_&&pose&&pose_bytes_!=rays_.pose_bytes()){
+        pose_bytes_=rays_.pose_bytes();log_->event("optix_pose_geometry_bytes",{pose_bytes_,camera.epoch});
+      }
       rays_.reset_move();
       if(log_&&ok)log_->event(pose?"optix_pose_present":ids.empty()?"optix_instance_present":"optix_transform_present",
                              {rays_.triangles(),camera.epoch,0,w,h});
@@ -90,10 +94,10 @@ public:
     return gpu_.ray_traced()&&!fallback_&&placements_valid_&&requested_.scene==generation;
   }
   bool deform(const CameraState &camera,int w,int h,Display &display,uint64_t generation,
-              const ir::Scene &scene,const navigation::Pose &pose){
+              const navigation::Pose &pose){
     if(!gpu_.ray_traced()||fallback_||requested_.scene!=generation||pose.members.empty()||
        (!placements_valid_&&deforming_!=pose.host))return false;
-    return move(camera,w,h,display,{},{},scene.instances,&pose);
+    return move(camera,w,h,display,{},{},pose.scene.instances,&pose);
   }
   bool drag(const CameraState &camera,int w,int h,Display &display,uint64_t generation,
             const ir::Scene &scene,std::span<const uint32_t> ids,const ir::Transform &delta){

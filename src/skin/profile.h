@@ -22,6 +22,12 @@ struct Profile {
   double scale_lip=1,scale_spacing=1,scale_jitter=1,scale_warp=1;
   double nipple_tip=0,nipple_shoulder=0,nipple_base=0,nipple_indent=0,nipple_oval=0;
   double nipple_root_folds=1,nipple_mid_folds=1,nipple_fold_density=1;
+  double genital_mode=1,genital_seed=0,genital_veins=1,genital_vein_width=1;
+  double genital_folds=1,genital_mid_folds=1,genital_fold_density=1,genital_pigment=1,genital_roughness=1;
+  // 基型法向振幅用微米，边缘作用半径用毫米。局部着色仍为独立倍率。
+  double labia_majora_relief_um=40,labia_majora_furrows_um=32;
+  double labia_minora_rim_um=100,labia_minora_rim_width_mm=1.6,labia_minora_folds_um=48,labia_minora_pigment=1;
+  double clitoral_hood_folds_um=55,clitoral_glans_relief_um=8,clitoral_glans_roughness=1;
   bool operator==(const Profile &)const=default;
 };
 using Profiles=std::map<uint32_t,Profile>;
@@ -93,6 +99,24 @@ inline constexpr Field fields[]={
   {"genital_fine_warp","外生殖部位","外生殖部位细纹扭曲",&Profile::genital_fine_warp,3,.05,&Profile::fine_warp},
   {"genital_grain","外生殖部位","外生殖部位极细纹深度",&Profile::genital_grain,3,.05,&Profile::grain},
   {"genital_grain_warp","外生殖部位","外生殖部位极细纹扭曲",&Profile::genital_grain_warp,3,.05,&Profile::grain_warp},
+  {"genital_mode","外生殖结构","附件结构模式",&Profile::genital_mode,1,1},
+  {"genital_seed","外生殖结构","附件随机种子",&Profile::genital_seed,1000,1},
+  {"genital_veins","外生殖结构","浅表血管起伏",&Profile::genital_veins},
+  {"genital_vein_width","外生殖结构","浅表血管宽度",&Profile::genital_vein_width},
+  {"genital_folds","外生殖结构","主褶起伏",&Profile::genital_folds},
+  {"genital_mid_folds","外生殖结构","中型褶皱深度",&Profile::genital_mid_folds},
+  {"genital_fold_density","外生殖结构","中型褶皱密度",&Profile::genital_fold_density},
+  {"genital_pigment","外生殖结构","局部色素变化",&Profile::genital_pigment},
+  {"genital_roughness","外生殖结构","局部粗糙度变化",&Profile::genital_roughness},
+  {"labia_majora_relief_um","女性外生殖结构","大阴唇表面起伏（微米）",&Profile::labia_majora_relief_um,160,1},
+  {"labia_majora_furrows_um","女性外生殖结构","大阴唇短沟深度（微米）",&Profile::labia_majora_furrows_um,120,1},
+  {"labia_minora_rim_um","女性外生殖结构","小阴唇游离缘起伏（微米）",&Profile::labia_minora_rim_um,300,2},
+  {"labia_minora_rim_width_mm","女性外生殖结构","游离缘影响半径（毫米）",&Profile::labia_minora_rim_width_mm,4,.05},
+  {"labia_minora_folds_um","女性外生殖结构","小阴唇短褶深度（微米）",&Profile::labia_minora_folds_um,180,1},
+  {"labia_minora_pigment","女性外生殖结构","小阴唇色素变化",&Profile::labia_minora_pigment},
+  {"clitoral_hood_folds_um","女性外生殖结构","阴蒂包皮褶皱（微米）",&Profile::clitoral_hood_folds_um,160,1},
+  {"clitoral_glans_relief_um","女性外生殖结构","阴蒂头微起伏（微米）",&Profile::clitoral_glans_relief_um,40,.5},
+  {"clitoral_glans_roughness","女性外生殖结构","阴蒂头粗糙度变化",&Profile::clitoral_glans_roughness},
   {"pore_depth","毛孔与汗孔","毛孔凹陷深度",&Profile::pore_depth,16},
   {"pore_rim","毛孔与汗孔","孔缘隆起高度",&Profile::pore_rim},
   {"pore_width","毛孔与汗孔","孔口宽度",&Profile::pore_width},

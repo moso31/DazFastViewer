@@ -75,6 +75,33 @@ static Asset asset(const fs::path &file,const std::string &geometry) {
   for(const auto &[node,geometries]:node_geometries) if(geometries.size()==1&&geometries.contains("#"+geometry)) out.geometry_nodes.insert(node);
   return out;
 }
+// 某些 GeoGraft 把带刚度数据和不带刚度数据的两个基型放在同一目录，
+// Morph 和骨骼公式混合引用这两个文件。只给已核对的同一控制笼增加引用地址。
+static void allow_rigidity_pair(std::vector<Asset> &allowed,const Asset &current) {
+  const auto &file=current.file;
+  if(lower(path_string(file.extension()))!=".dsf")return;
+  auto stem=path_string(file.stem());
+  if(lower(stem).ends_with("_r"))stem.resize(stem.size()-2);else stem+="_R";
+  const auto other=file.parent_path()/fs::u8path(stem+".dsf");
+  if(!document_exists(other))return;
+  for(const auto &a:allowed)if(key(other)==key(a.file))return;
+  // metadata 缓存不含几何。不要依赖某个文件是否恰好仍在导入缓存中。
+  const auto left=read_document_file(file),right=read_document_file(other);
+  auto geometry=[&](const J &doc)->const J*{
+    for(const auto &g:array_member(doc,"geometry_library"))if(g.value("id","")==current.geometry)return &g;
+    return nullptr;
+  };
+  const auto *a=geometry(left),*b=geometry(right);
+  if(!a||!b||a->contains("rigidity")==b->contains("rigidity"))return;
+  for(const auto *name:{"vertices","polylist","graft"})
+    if(!a->contains(name)||!b->contains(name)||a->at(name)!=b->at(name))return;
+  if(array_member(left,"modifier_library")!=array_member(right,"modifier_library"))return;
+  const auto &nodes=array_member(left,"node_library"),&peers=array_member(right,"node_library");
+  if(nodes.size()!=peers.size())return;
+  for(size_t i=0;i<nodes.size();++i)for(const auto *name:{"id","type","parent"})
+    if(nodes[i].value(name,"")!=peers[i].value(name,""))return;
+  allowed.push_back(asset(other,current.geometry));
+}
 static runtime::OffsetBuffer offsets(const J &source,size_t vertices) {
   const auto &deltas=source.at("deltas");const auto &rows=deltas.at("values");
   if(deltas.at("count").get<size_t>()!=rows.size()) throw std::runtime_error("Morph 差值 count 不一致");
@@ -281,6 +308,9 @@ static MorphCatalog discover_group(LoadedScene &loaded,const std::vector<fs::pat
       }
     }
     }
+    // 共用 Morph 目录只扫描一次，保留原有根目录优先级和同名覆盖规则。
+    if(mesh.graft_target_vertices)try{allow_rigidity_pair(allowed,allowed.back());}
+    catch(const std::exception &e){out.report["diagnostics"].push_back({{"file",path_string(object.geometry_file)},{"reason",e.what()}});}
     if(!scene_file.empty() && scene_document.contains("modifier_library")) files["$scene"]=scene_file;
     std::vector<fs::path> queue;std::set<std::string> queued,empty_files,ids;
     // 先确定当前实例的替代定义，再扫描内容库；不依赖厂商目录的字典顺序。

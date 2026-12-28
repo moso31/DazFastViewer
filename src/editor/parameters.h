@@ -70,7 +70,7 @@ class ParameterPanel final:public QWidget {
   std::string saved_favorite_node_;
   bool is_favorite(const ParameterControl &control) const;
   void toggle_favorite(size_t index);
-  void rebuild();
+  void rebuild(bool graft=false,bool changed_target=false);
   void filter();
   void mount();
   void update_rows();
@@ -84,7 +84,7 @@ public:
   std::function<void(const std::string &,const std::string &,bool)> favorite_changed;
   void import_favorites(const runtime::Target *target,std::optional<runtime::FavoriteState> &state) const;
   void bind_favorites(const runtime::FavoriteState *state,const std::string &node={}) {saved_favorites_=state;saved_favorite_node_=node;}
-  void bind(const runtime::Target *target,const runtime::Properties *values,const std::string &node={});
+  void bind(const runtime::Target *target,const runtime::Properties *values,const std::string &node={},bool graft=false);
   void bind_options(ir::OptionNode *node,std::function<void(size_t,size_t,double)> callback,
                     std::function<void(size_t,const std::array<double,3> &)> color_callback={},
                     std::function<void(const std::array<size_t,3> &,const std::array<double,3> &)> location_callback={},

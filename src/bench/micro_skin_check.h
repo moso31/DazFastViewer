@@ -72,9 +72,10 @@ inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem:
     profile.lod=1;profile.hair=false;profile.duct_count=profile.gland_height=profile.nipple_folds=profile.nipple_root_folds=profile.nipple_mid_folds=profile.nipple_height=0;
     profile.areola_pigment=profile.areola_roughness=0;
     {thread_scoped_lock lock(scene.mutex);adapter.skin_reference(rest,{{0,profile}});adapter.synchronize(source);}
-    const auto original=render("original");
-    auto variant=[&](const char *name,double color,double rough){
-      profile.areola_pigment=color;profile.areola_roughness=rough;
+    auto original=render("original");
+    auto variant=[&](const char *name,double color,double rough,bool graft=false){
+      if(graft){profile.genital_pigment=color;profile.genital_roughness=rough;}
+      else{profile.areola_pigment=color;profile.areola_roughness=rough;}
       {thread_scoped_lock lock(scene.mutex);adapter.skin_options({{0,profile}},rest);}
       const auto pixels=render(name);
       double delta=0;
@@ -99,9 +100,38 @@ inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem:
     }
     std::sort(blocks.begin(),blocks.end());
     report.back()["median_block_change"]=blocks[blocks.size()/2];
-    std::ofstream(output/"complexion.json")<<report.dump(2);
     check(tint>.001&&rough>.00001&&restored<.00001,"局部色素、粗糙度或还原异常");
     check(blocks[blocks.size()/2]>.009,"试片外围的起伏过少");
+
+    // 用附件替换蓝色平面。材质与宿主分开，防止借用宿主的属性节点误通过。
+    ir::Mesh patch;patch.id="patch";patch.material_slots={"GP_Labia Minora"};
+    patch.polygon_groups={"Left Labium Majora 1"};
+    patch.graft_target_vertices=16556;patch.source_polygon_count=2238;
+    patch.positions.assign(tile.positions.begin(),tile.positions.begin()+4);
+    patch.positions.resize(2254);
+    patch.positions[987]={.004f,-.019f,-.003f};patch.positions[1395]={-.026f,-.019f,-.003f};
+    patch.positions[914]={.001f,.011f,-.003f};patch.positions[1312]={-.023f,.011f,-.003f};
+    patch.graft_vertex_pairs={{5,922},{1282,10689}};
+    for(uint32_t i=100;i<142;++i)patch.graft_vertex_pairs.push_back({i,i});
+    for(uint32_t i=0;i<2;++i){
+      auto &t=tile.triangles[i];t.source_polygon=i;
+      ir::Polygon f;f.vertices.assign(t.vertices.begin(),t.vertices.end());f.uv.resize(3);
+      tile.polygons.push_back(f);patch.polygons.push_back(f);
+    }
+    patch.triangles=tile.triangles;
+    tile.hidden_polygons=patch.graft_hidden_polygons={0,1};
+    source.meshes.push_back(std::move(patch));
+    ir::Instance part;part.id="patch";part.graft_source=0;part.mesh=1;part.materials={1};
+    source.instances.push_back(part);
+    source.materials.push_back(source.materials.front());source.materials.back().id="independent";
+    rest=source;
+    profile.genital_pigment=profile.genital_roughness=0;
+    {thread_scoped_lock lock(scene.mutex);adapter.skin_reference(rest,{{0,profile}});adapter.synchronize(source);}
+    original=render("graft-original");
+    const double graft_color=variant("graft-color",1,0,true),graft_rough=variant("graft-roughness",0,3,true);
+    const double graft_restore=variant("graft-restored",0,0,true);
+    std::ofstream(output/"complexion.json")<<report.dump(2);
+    check(graft_color>.0001&&graft_rough>.00001&&graft_restore<.00001,"附件独立材质未接收色素、粗糙度或未还原");
     return 0;
   }
   auto sample=[&](const char *name,const char *group,uint32_t slot,float distance,ir::Vec3 centre={}){

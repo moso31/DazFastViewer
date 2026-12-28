@@ -9,6 +9,7 @@
 #include "editor/micro_skin_controls.h"
 #include "editor/fly_speed.h"
 #include "skin/micro_surface.h"
+#include "skin/graft_detail.h"
 #include "editor/material_panel.h"
 #include "editor/content_browser.h"
 #include "editor/content_catalog.h"
@@ -1238,17 +1239,17 @@ class Editor final:public EditorWindow {
     if(selected_water()||selected_cloud()||selected_liquid()||!selected_crowd_id().empty()){parameters_->bind(nullptr,nullptr);return;}
     const auto &values=snapshot_.values[size_t(index)];
     std::vector<ParameterControl> controls;
-    auto add_skin=[this,index,&controls](bool local){
-      append_skin_controls(controls,[this,index]{return snapshot_.values.at(size_t(index)).micro_skin;},
-        [this,index](const skin::Profile &p,const std::string &name){
-          auto &value=snapshot_.values.at(size_t(index)).micro_skin;if(value==p)return;
+    auto add_skin=[this,&controls](size_t owner,SkinScope scope,bool female_graft=false){
+      append_skin_controls(controls,[this,owner]{return snapshot_.values.at(owner).micro_skin;},
+        [this,owner](const skin::Profile &p,const std::string &name){
+          auto &value=snapshot_.values.at(owner).micro_skin;if(value==p)return;
           auto edit=history_edit(QStringLiteral("调整皮肤微观细节 · ")+text(name));value=p;send();
-        },local);
+        },scope,female_graft);
     };
     if(runtime::local_surface(joint)){
       selection_->setText(text(target.label)+(joint==runtime::left_areola?QStringLiteral(" / 左乳头与乳晕"):QStringLiteral(" / 右乳头与乳晕")));
       for(auto *spin:transform_)spin->setEnabled(false);
-      add_skin(true);parameters_->bind_favorites(&*values.favorites);parameters_->bind_controls(std::move(controls));return;
+      add_skin(index,SkinScope::breast);parameters_->bind_favorites(&*values.favorites);parameters_->bind_controls(std::move(controls));return;
     }
     const auto &t=values.transform;
     const float data[]={t.translation_cm.x,t.translation_cm.y,t.translation_cm.z,t.rotation_degrees.x,t.rotation_degrees.y,t.rotation_degrees.z,t.scale.x*100,t.scale.y*100,t.scale.z*100};
@@ -1261,7 +1262,24 @@ class Editor final:public EditorWindow {
     if(joint<0) {
       append_node_controls(controls,index);
       const auto &scene=document_->loaded.scene;
-      if(skin::figure(scene.meshes.at(scene.instances.at(target.instance).mesh)))add_skin(false);
+      const auto &instance=scene.instances.at(target.instance);
+      const auto &mesh=scene.meshes.at(instance.mesh);
+      auto female=[](skin::GraftKind kind){return kind==skin::GraftKind::g8_female||kind==skin::GraftKind::golden_palace;};
+      if(skin::figure(mesh)){
+        const bool has_female=std::any_of(scene.instances.begin(),scene.instances.end(),[&](const auto &part){
+          if(part.graft_source!=int(target.instance)||part.shell_source>=0)return false;
+          const auto &attachment=scene.meshes.at(part.mesh);
+          return female(skin::locate_graft(attachment,attachment.positions).kind);
+        });
+        add_skin(index,SkinScope::figure,has_female);
+      }else if(const auto kind=skin::locate_graft(mesh,mesh.positions).kind;
+               instance.graft_source>=0&&instance.shell_source<0&&kind!=skin::GraftKind::none){
+        // 从附件节点编辑时也只改宿主的 Profile，不在附件里保存第二份。
+        const auto &targets=document_->catalog.targets;
+        const auto owner=std::find_if(targets.begin(),targets.end(),[&](const auto &t){return t.instance==uint32_t(instance.graft_source);});
+        if(owner!=targets.end()&&skin::figure(scene.meshes.at(scene.instances.at(owner->instance).mesh)))
+          add_skin(size_t(owner-targets.begin()),SkinScope::genital,female(kind));
+      }
       controls.push_back(local_shadow_control([this,index]{return double(snapshot_.values.at(size_t(index)).local_shadow);},[this,index](double v){auto edit=history_edit(QStringLiteral("修改局部阴影查询"));snapshot_.values.at(size_t(index)).local_shadow=v!=0;send();}));
       if(growth_character(*document_,size_t(index)))for(bool torso:{false,true})controls.push_back(garment_iterations_control(torso,
         [this,index,torso]{const auto &v=snapshot_.values.at(size_t(index));return double(torso?v.torso_correction_iterations:v.follow_smoothing_iterations);},
@@ -1290,7 +1308,9 @@ class Editor final:public EditorWindow {
       c.read=[this,index] {return double(subdivision_level(*document_,snapshot_,size_t(index)));};
       c.write=[this,index](double value) {set_subdivision(size_t(index),int(value));};controls.push_back(std::move(c));
     }
-    parameters_->bind_favorites(&*values.favorites,node);parameters_->set_extra(std::move(controls));parameters_->bind(&target,&values,node);
+    const auto &part=document_->loaded.scene.instances.at(target.instance);
+    parameters_->bind_favorites(&*values.favorites,node);parameters_->set_extra(std::move(controls));
+    parameters_->bind(&target,&values,node,joint<0&&part.graft_source>=0&&part.shell_source<0);
   }
   void reset_selected() {
     if(runtime::local_surface(selected_joint_)){statusBar()->showMessage(QStringLiteral("局部选区没有独立变换。请在参数行重置数值，或选中角色后重置整个对象。"),5000);return;}
@@ -2887,10 +2907,26 @@ public:
     if(renderer_){const auto camera=renderer_->input_camera();saved.view={camera.target.x,camera.target.y,camera.target.z,camera.distance,camera.yaw,camera.pitch};saved.view_roll=camera.roll;}
     // 与打开场景或手动保存后的内容比较；只有未保存的场景修改才进入自动保存队列。
     if(const auto baseline=saved_scene_contents_.find(scene_identity_);baseline!=saved_scene_contents_.end()&&baseline->second==scene_content(saved))return false;
+    // 截图等待期间加载回调可能切换场景。用同一份文档、编辑版本和截图轮转。
+    const auto document=document_;
     QImage thumbnail;
-    if(renderer_&&!loading_)try{thumbnail=scene_thumbnail(saved,true);}catch(const std::exception &){renderer_->cancel_capture();}
+    if(renderer_){
+      renderer_->interaction(false);
+      for(;;)try{
+        thumbnail=scene_thumbnail(saved,true);
+        renderer_->trace(thumbnail.isNull()?"shutdown_thumbnail_skipped":"shutdown_thumbnail_ready");
+        break;
+      }catch(const std::exception &e){
+        renderer_->cancel_capture();renderer_->trace("shutdown_thumbnail_failed");
+        if(self_test_)throw;
+        QMessageBox message(QMessageBox::Warning,QStringLiteral("关闭自动保存"),text(e.what()),QMessageBox::NoButton,this);
+        auto *retry=message.addButton(QStringLiteral("重试截图"),QMessageBox::AcceptRole);
+        message.addButton(QStringLiteral("仅保存场景"),QMessageBox::RejectRole);
+        message.exec();if(message.clickedButton()!=retry)break;
+      }
+    }
     if(shutdown_directory_.isEmpty())shutdown_directory_=shutdown_save_directory(QCoreApplication::applicationDirPath(),QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/autosave");
-    save_shutdown_scene(shutdown_directory_,*document_,saved,thumbnail);
+    save_shutdown_scene(shutdown_directory_,*document,saved,thumbnail);
     return true;
   }
   void closeEvent(QCloseEvent *event) override {
@@ -2902,6 +2938,8 @@ public:
     }catch(const std::exception &e){event->ignore();QMessageBox::warning(this,QStringLiteral("关闭自动保存失败"),text(e.what())+QStringLiteral("\n窗口已保留，请另存场景或修复保存目录后重试。"));return;}
     closing_=true;checkpoint();
     if(!self_test_) {QSettings settings;save_layout(settings);settings.setValue("powerpose/template",powerpose_->template_name());settings.sync();browser_->save();}
+    // Qt 销毁原生视口之前结束 GL 绘制，避免关闭阶段用失效的 HWND 再次绑定上下文。
+    if(renderer_)renderer_->stop();
     QMainWindow::closeEvent(event);
   }
 

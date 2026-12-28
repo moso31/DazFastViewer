@@ -1,5 +1,5 @@
 #include "editor/navigation_ray.h"
-#include "editor/pose_field.h"
+#include "editor/pose_surface.h"
 #include "editor/navigation_scene.h"
 #include "editor/gpu_monitor.h"
 #include "device/optix/device_impl.h"
@@ -115,6 +115,33 @@ struct Instances {
     check(optixAccelBuild(device->context,stream,&options,&input,1,scratch.ptr,scratch.size,output.ptr,output.size,&root,nullptr,0));
   }
 };
+// 一份控制网格工作区供所有拖动复用。细分三角形和材质仍由快照持有。
+struct PoseGeometry {
+  PoseSurface surface;
+  Buffer points,faces,scratch,output;
+  size_t bytes()const{return points.size+faces.size+scratch.size+output.size;}
+  OptixInstance build(Device *device,CUstream stream,unsigned id){
+    points.upload(surface.vertices,stream);
+    faces.upload(surface.triangles,stream);
+    OptixBuildInput input{};input.type=OPTIX_BUILD_INPUT_TYPE_TRIANGLES;
+    auto &a=input.triangleArray;
+    a.vertexBuffers=&points.ptr;a.numVertices=unsigned(surface.vertices.size());
+    a.vertexFormat=OPTIX_VERTEX_FORMAT_FLOAT3;a.vertexStrideInBytes=sizeof(dfv_ray::PoseVertex);
+    a.indexBuffer=faces.ptr;a.numIndexTriplets=unsigned(surface.triangles.size());
+    a.indexFormat=OPTIX_INDICES_FORMAT_UNSIGNED_INT3;a.indexStrideInBytes=sizeof(dfv_ray::PoseTriangle);
+    const unsigned flags=OPTIX_GEOMETRY_FLAG_NONE;a.flags=&flags;a.numSbtRecords=1;
+    OptixAccelBuildOptions options{};options.operation=OPTIX_BUILD_OPERATION_BUILD;
+    options.buildFlags=OPTIX_BUILD_FLAG_PREFER_FAST_BUILD;
+    OptixAccelBufferSizes sizes{};
+    check(optixAccelComputeMemoryUsage(device->context,&options,&input,1,&sizes));
+    scratch.reserve(sizes.tempSizeInBytes);output.reserve(sizes.outputSizeInBytes);
+    OptixInstance instance{};instance.transform[0]=instance.transform[5]=instance.transform[10]=1;
+    instance.instanceId=id;instance.visibilityMask=1;
+    check(optixAccelBuild(device->context,stream,&options,&input,1,scratch.ptr,scratch.size,output.ptr,output.size,
+                          &instance.traversableHandle,nullptr,0));
+    return instance;
+  }
+};
 // 只保存着色属性。命中点与几何法线直接从 Cycles 的 GAS 取得。
 // 不能借用会在人群切换期间重排的全场景属性数组或保存 Mesh 指针。
 struct Attributes {
@@ -161,7 +188,10 @@ struct Snapshot {
   std::vector<OptixInstance> instances;
   std::vector<uint32_t> ids;
   std::vector<ir::Transform> placements;
-  std::map<uint32_t,std::vector<ir::Vec3>> cages;
+  PoseSurface::Cages cages;
+  PoseSurface::Groups groups;
+  std::vector<uint32_t> palette;
+  unsigned pose_id=0;
   std::vector<size_t> usage;
   std::unordered_map<uint64_t,std::shared_ptr<Attributes>> attributes;
   ir::Vec3 origin{};
@@ -209,9 +239,7 @@ struct RayViewport::State {
   Buffer params;
   Target target;
   Instances moved;
-  PoseField pose;
-  Buffer field;
-  ir::Vec3 field_origin{};
+  PoseGeometry pose;
   bool posing=false;
   bool moving=false;
   ~State(){
@@ -271,18 +299,19 @@ void RayViewport::sync(ccl::Device &device,const CyclesAdapter &adapter,uint64_t
     next->origin=adapter.render_origin_;next->epoch=epoch;
     next->placements.reserve(scene.instances.size());
     for(const auto &instance:scene.instances)next->placements.push_back(instance.transform);
-    for(auto i:actors){
-      if(i>=scene.instances.size())continue;
-      const auto &instance=scene.instances[i];
-      const auto &mesh=scene.meshes[instance.mesh];
-      if(instance.visible&&instance.prototype<0&&instance.shell_source<0&&!mesh.dynamic_palette)
-        next->cages.emplace(i,mesh.positions);
-    }
+    next->palette=input.palette;
+    std::set<uint32_t> skinned(actors.begin(),actors.end());
     std::unordered_map<ccl::Object*,uint32_t> owners;
     for(uint32_t i=0;i<adapter.objects_.size();++i)
       for(auto *object:adapter.objects_[i])owners[object]=i;
-    for(const auto &render:adapter.graft_renders_)
-      for(auto index:render.parts)if(index>=0){owners[render.object]=uint32_t(index);break;}
+    for(const auto &render:adapter.graft_renders_){
+      const auto owner=std::find_if(render.parts.begin(),render.parts.end(),[](int i){return i>=0;});
+      if(owner==render.parts.end())continue;
+      owners[render.object]=uint32_t(*owner);
+      if(!skinned.contains(*owner))continue;
+      for(size_t j=0;j<render.parts.size();++j)
+        if(render.parts[j]>=0&&render.visible[j])next->groups[*owner].push_back(render.parts[j]);
+    }
     std::vector<dfv_ray::Mesh> meshes;
     std::vector<unsigned> slots,instance_flags;
     std::unordered_map<ccl::Mesh*,unsigned> shared;
@@ -302,6 +331,13 @@ void RayViewport::sync(ccl::Device &device,const CyclesAdapter &adapter,uint64_t
         throw std::runtime_error("有未完成构建的可见网格");
       const auto owner=owners.find(object);
       const uint32_t id=owner==owners.end()?UINT32_MAX:owner->second;
+      if(id<scene.instances.size()){
+        const auto &o=scene.instances[id];
+        if(o.prototype<0&&(skinned.contains(id)||(o.shell_source>=0&&skinned.contains(o.shell_source)))){
+          auto &parts=next->groups[id];if(parts.empty())parts.push_back(id);
+          for(auto part:parts)next->cages.try_emplace(part,scene.meshes[scene.instances[part].mesh].positions);
+        }
+      }
       if(id<scene.instances.size()&&scene.meshes[scene.instances[id].mesh].dynamic_palette)next->crowds=true;
       auto [it,fresh]=shared.try_emplace(mesh,unsigned(meshes.size()));
       if(fresh){
@@ -345,6 +381,7 @@ void RayViewport::sync(ccl::Device &device,const CyclesAdapter &adapter,uint64_t
       std::lock_guard lock(s.mutex);if(!s.disabled)s.published=std::move(next);return;
     }
     next->materials.upload(slots);
+    next->pose_id=unsigned(meshes.size());
     for(auto &mesh:meshes)mesh.slots+=next->materials.ptr;
     next->meshes.upload(meshes);
     next->ias.build(gpu,s.build,next->instances);
@@ -352,13 +389,11 @@ void RayViewport::sync(ccl::Device &device,const CyclesAdapter &adapter,uint64_t
     const auto &ias=next->ias;
     bytes+=ias.list.size+ias.output.size+ias.scratch.size+next->materials.size+next->meshes.size;
     if(!previous&&!next->cages.empty()){
-      // 将起拖的分配并入第一次同步。只为位移场和实例索引留空间，三角网格继续共享。
-      s.field.reserve(PoseField::max_bytes);
-      s.moved.list.reserve(ias.list.size);s.moved.output.reserve(ias.output.size);s.moved.scratch.reserve(ias.scratch.size);
+      s.moved.list.reserve(ias.list.size+sizeof(OptixInstance));s.moved.output.reserve(ias.output.size);s.moved.scratch.reserve(ias.scratch.size);
     }
     // 只在首次同步计入固定工作区，呈现线程随后可独立扩展移动实例索引。
     if(!previous)log.event("optix_pose_reserved_bytes",
-      {s.field.size+s.moved.list.size+s.moved.output.size+s.moved.scratch.size,epoch});
+      {s.moved.list.size+s.moved.output.size+s.moved.scratch.size,epoch});
     if(!previous){
       // 路径状态在首次同步后才分配。Windows 下 CUDA 与整卡可用显存的读数有时相差数 GiB。
       size_t total=0,available=0;
@@ -413,6 +448,7 @@ bool RayViewport::acquire(uint64_t min_epoch){
 uint64_t RayViewport::revision()const{return state_->visible?state_->visible->epoch:0;}
 size_t RayViewport::triangles()const{return state_->visible?state_->visible->triangles:0;}
 size_t RayViewport::micro()const{return state_->visible?state_->visible->micro:0;}
+size_t RayViewport::pose_bytes()const{return state_->pose.bytes();}
 bool RayViewport::crowds()const{return state_->visible&&state_->visible->crowds;}
 std::vector<size_t> RayViewport::usage()const{return state_->visible->usage;}
 std::shared_ptr<RayMaterials> RayViewport::materials(const Prepared &input){
@@ -449,25 +485,17 @@ bool RayViewport::move(std::span<const uint32_t> ids,const ir::Transform &delta,
   if(!placements.empty()&&placements.size()!=snapshot.placements.size())return false;
   auto instances=snapshot.instances;
   if(pose){
-    auto ref=snapshot.cages.find(pose->host);
-    if(ref==snapshot.cages.end()||pose->host>=placements.size())return false;
-    const auto &world=placements[pose->host].transform;
-    if(!s.pose.build(world,ref->second,pose->positions,pose->controls))return false;
-    s.field.upload(s.pose.cells,s.draw);
-    auto &p=s.field_origin;
-    p={world.value[3]-snapshot.origin.x+s.pose.lower.x,
-       world.value[7]-snapshot.origin.y+s.pose.lower.y,
-       world.value[11]-snapshot.origin.z+s.pose.lower.z};
+    if(!snapshot.groups.contains(pose->host)||pose->host>=placements.size()||
+       !s.pose.surface.build(*pose,snapshot.cages,snapshot.groups,snapshot.palette,snapshot.origin))return false;
   }
+  const bool guide=pose&&!s.pose.surface.triangles.empty();
   bool changed=false,found=ids.empty();
   bool have_host=false;
   for(size_t i=0;i<instances.size();++i){
     const auto id=snapshot.ids[i];
     if(pose){
-      const bool member=std::find(pose->members.begin(),pose->members.end(),id)!=pose->members.end();
-      instances[i].visibilityMask=member?2:1;
-      have_host|=member&&id==pose->host;
-      changed=true;
+      have_host|=id==pose->host;
+      if(guide)instances[i].visibilityMask=s.pose.surface.replaced.contains(id)?2:1;
     }
     const bool selected=std::find(ids.begin(),ids.end(),id)!=ids.end();
     found|=selected;
@@ -482,6 +510,10 @@ bool RayViewport::move(std::span<const uint32_t> ids,const ir::Transform &delta,
           for(int j:{3,7,11})motion.value[j]=to.value[j]-from.value[j];
         }else motion=to*ir::inverse(from);
       }
+    }
+    if(pose){
+      const auto it=pose->preview.motion.find(id);
+      if(it!=pose->preview.motion.end())motion=it->second*motion;
     }
     if(selected)motion=delta*motion;
     if(motion==ir::Transform{})continue;
@@ -502,8 +534,21 @@ bool RayViewport::move(std::span<const uint32_t> ids,const ir::Transform &delta,
     changed=true;
   }
   if(!found||(pose&&!have_host))return false;
+  if(pose&&!s.pose.surface.follows.empty()){
+    for(size_t i=0;i<instances.size();++i){
+      const auto it=s.pose.surface.follows.find(snapshot.ids[i]);
+      if(it==s.pose.surface.follows.end()||it->second==ir::Transform{})continue;
+      auto &m=instances[i].transform;
+      ir::Transform placed;std::memcpy(placed.value.data(),m,sizeof(m));
+      placed=it->second*placed;std::memcpy(m,placed.value.data(),sizeof(m));changed=true;
+    }
+  }
+  if(guide){
+    instances.push_back(s.pose.build(s.device,s.draw,snapshot.pose_id));
+    changed=true;
+  }
   if(changed)s.moved.build(s.device,s.draw,instances);
-  s.moving=changed;s.posing=pose!=nullptr;
+  s.moving=changed;s.posing=guide;
   // 调回原值时直接用原 IAS，仍需覆盖上一张移动画面。
   return true;
 }
@@ -521,9 +566,7 @@ unsigned RayViewport::trace(const CameraState &camera,int w,int h,const Lighting
   dfv_ray::Params p{};
   p.root=s.moving?s.moved.root:scene.ias.root;p.meshes=scene.meshes.ptr;
   if(s.posing){
-    p.field=s.field.ptr;p.step=s.pose.step;
-    p.nx=s.pose.nx;p.ny=s.pose.ny;p.nz=s.pose.nz;
-    p.lower[0]=s.field_origin.x;p.lower[1]=s.field_origin.y;p.lower[2]=s.field_origin.z;
+    p.pose_vertices=s.pose.points.ptr;p.pose_triangles=s.pose.faces.ptr;p.pose_id=scene.pose_id;
   }
   p.materials=material.paints.ptr;p.masks=material.masks.ptr;
   auto put=[](float *a,Vec3 b){a[0]=b.x;a[1]=b.y;a[2]=b.z;};

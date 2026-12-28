@@ -184,14 +184,19 @@
     }
   }
   QImage scene_thumbnail(Snapshot &saved,bool automatic=false) {
-    auto capture=renderer_->capture(document_->generation,snapshot_.revision);
-    QProgressDialog progress(QStringLiteral("正在等待当前视口，生成缩略图…"),automatic?QStringLiteral("跳过截图"):QStringLiteral("取消"),0,0,this);progress.setWindowModality(Qt::ApplicationModal);progress.setMinimumDuration(0);progress.setAutoClose(false);
-    QEventLoop loop;QTimer poll;poll.setInterval(30);const auto deadline=QDateTime::currentMSecsSinceEpoch()+(automatic?5000:60000);QString error;
+    auto capture=renderer_->capture(saved.generation,saved.revision,automatic?CaptureLayer::shutdown_thumbnail:CaptureLayer::scene_thumbnail);
+    QProgressDialog progress(QStringLiteral("正在等待当前视口，生成缩略图…"),automatic?QStringLiteral("跳过截图"):QStringLiteral("取消"),0,0,this);progress.setWindowModality(Qt::ApplicationModal);progress.setMinimumDuration(automatic?350:0);progress.setAutoClose(false);
+    QEventLoop loop;QTimer poll;poll.setInterval(30);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(automatic?10:60);QString error;
     connect(&progress,&QProgressDialog::canceled,&loop,&QEventLoop::quit);
-    connect(&poll,&QTimer::timeout,&loop,[&]{const auto state=renderer_->status();
+    connect(&poll,&QTimer::timeout,&loop,[&]{
       if(capture.wait_for(std::chrono::seconds(0))==std::future_status::ready){loop.quit();return;}
-      if(!state.error.empty()||!state.edit_error.empty()||!state.resource_error.empty()){error=text(state.error+state.edit_error+state.resource_error);loop.quit();}
-      else if(QDateTime::currentMSecsSinceEpoch()>=deadline){error=QStringLiteral("等待视口缩略图超时，请在场景显示完成后重试。");loop.quit();}
+      const auto state=renderer_->status();
+      const bool timeout=std::chrono::steady_clock::now()>=deadline;
+      // 旧版本的资源或编辑错误可能在下一帧消失，不应提前放弃刚提交的新版本。
+      if((!automatic||timeout)&&(!state.error.empty()||!state.edit_error.empty()||!state.resource_error.empty())){
+        error=text(state.error+state.edit_error+state.resource_error);loop.quit();
+      }else if(timeout){error=QStringLiteral("等待视口缩略图超时，请在场景显示完成后重试。");loop.quit();}
     });poll.start();loop.exec();poll.stop();progress.hide();
     if(progress.wasCanceled()){renderer_->cancel_capture();return {};}if(!error.isEmpty()){renderer_->cancel_capture();throw std::runtime_error(error.toUtf8().toStdString());}
     auto frame=capture.get();saved.view=frame.view;saved.view_roll=frame.roll;

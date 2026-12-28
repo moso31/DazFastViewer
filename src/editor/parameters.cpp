@@ -173,7 +173,8 @@ void ParameterPanel::toggle_favorite(size_t index) {
   // 收藏页取消后立即移除该行；延后到点击信号返回，避免销毁正在发信号的按钮。
   QTimer::singleShot(0,this,[this]{filter();});
 }
-void ParameterPanel::bind(const runtime::Target *target,const runtime::Properties *values,const std::string &node) {
+void ParameterPanel::bind(const runtime::Target *target,const runtime::Properties *values,const std::string &node,bool graft) {
+  const bool changed_target=target_!=target||node_!=node;
   const auto selected=target&&target_==target&&node_==node&&wheel_selected_>=0&&size_t(wheel_selected_)<controls_.size()?controls_[size_t(wheel_selected_)].id:std::string{};
   ++bind_generation_;
   option_node_=nullptr;
@@ -209,7 +210,7 @@ void ParameterPanel::bind(const runtime::Target *target,const runtime::Propertie
     }
     for(const auto &c:extra_)if(c.id.starts_with("micro_skin/")&&c.id!="micro_skin/enabled")controls_.push_back(c);
   }
-  rebuild();
+  rebuild(graft&&node.empty(),changed_target);
   if(!selected.empty())for(size_t i=0;i<controls_.size();++i)if(controls_[i].id==selected&&!items_[i]->isHidden()){wheel_selection(int(i));tree_->setCurrentItem(items_[i]);break;}
 }
 void ParameterPanel::bind_options(ir::OptionNode *node,std::function<void(size_t,size_t,double)> callback,
@@ -290,9 +291,9 @@ void ParameterPanel::bind_options(ir::OptionNode *node,std::function<void(size_t
     if(path=="/Tone Mapping"||path=="/Environment") {groups_->setCurrentItem(*it);break;}
   }
 }
-void ParameterPanel::rebuild() {
+void ParameterPanel::rebuild(bool graft,bool changed_target) {
   ++bind_generation_;
-  const auto selected_group=groups_->currentItem()?groups_->currentItem()->data(0,Qt::UserRole).toString():QString("*");
+  auto selected_group=groups_->currentItem()?groups_->currentItem()->data(0,Qt::UserRole).toString():QString("*");
   QSignalBlocker a(groups_),b(tree_),scroll(tree_->verticalScrollBar());
   auto old_mounted=std::move(mounted_);mounted_.clear();
   for(const auto &[_,w]:old_mounted)retire_row(w);
@@ -300,6 +301,13 @@ void ParameterPanel::rebuild() {
   auto *all=new QTreeWidgetItem(groups_,{QStringLiteral("全部")});all->setData(0,Qt::UserRole,QString("*"));
   auto *fav=new QTreeWidgetItem(groups_,{QStringLiteral("收藏")});fav->setData(0,Qt::UserRole,QString("@favorites"));
   auto *used=new QTreeWidgetItem(groups_,{QStringLiteral("当前使用")});used->setData(0,Qt::UserRole,QString("@used"));
+  if(graft&&std::any_of(controls_.begin(),controls_.end(),[](const auto &c){return c.morph>=0&&c.visible;})){
+    auto *native=new QTreeWidgetItem(groups_,{QStringLiteral("附件原生参数")});
+    native->setData(0,Qt::UserRole,QString("@graft"));
+    native->setToolTip(0,QStringLiteral("显示附件自身的形变参数。下方保留插件原有分组，皮肤微观细节由所属角色共用。"));
+    // 宿主与附件共用皮肤分组。切换到附件时避免沿用宿主的皮肤筛选，把原生行全部遮住。
+    if(changed_target&&selected_group.section('/',1,1)==QStringLiteral("皮肤微观细节"))selected_group="@graft";
+  }
   std::map<QString,QTreeWidgetItem *> paths;
   for(size_t i=0;i<controls_.size();++i) {
     auto &c=controls_[i];if(c.group.empty()) c.group="/General";QTreeWidgetItem *parent=nullptr;QString path;
@@ -323,7 +331,7 @@ void ParameterPanel::filter() {
     const auto &c=controls_[i];const auto path=text(c.group);
     const bool used=c.read_path?!c.read_path().empty():c.read_color?hdr_color::peak(c.read_color())>1e-6:std::abs(c.read())>1e-6;
     const bool alias=std::any_of(c.alternate_groups.begin(),c.alternate_groups.end(),[&](const auto &p){return text(p)==group||text(p).startsWith(group+"/");});
-    const bool category=group=="*"||(group=="@favorites"&&is_favorite(c))||(group=="@used"&&used)||(path==group||path.startsWith(group+"/"))||alias;
+    const bool category=group=="*"||(group=="@graft"&&c.morph>=0)||(group=="@favorites"&&is_favorite(c))||(group=="@used"&&used)||(path==group||path.startsWith(group+"/"))||alias;
     const bool shown=category&&(hidden_->isChecked()||c.visible)&&text(c.label+" "+c.id+" "+c.group).contains(q,Qt::CaseInsensitive);items_[i]->setHidden(!shown);if(shown) ++count;
   }
   if(wheel_selected_>=0&&items_[size_t(wheel_selected_)]->isHidden()) wheel_selection(-1);

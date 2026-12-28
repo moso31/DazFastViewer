@@ -1,5 +1,6 @@
 #include "skin/relief.h"
 #include "skin/breast.h"
+#include "skin/graft_detail.h"
 #include "skin/vertex_pages.h"
 #include "runtime/graft_surface.h"
 #include "runtime/view_cache.h"
@@ -7,6 +8,7 @@
 #include "bench/graft_fixture.h"
 #include "bench/fixtures.h"
 #include "editor/scene_extension.h"
+#include <complex>
 #include <iostream>
 #include <fstream>
 #include <thread>
@@ -911,6 +913,250 @@ void pan_check(const Surface &s,const ir::Transform &xf,Profile profile,CameraSt
     }
   }
 }
+void graft_boundary_test(){
+  // 两条路径都落在 1/4 A + 1/2 B + 1/4 保护点。有效区域内 A、B 应按 1:2 混合。
+  const GraftPoint a{2,1,1,{1,0,0}},b{1,2,1,{0,1,0}},blank{1,1,0};
+  const auto u=graft_midpoint(graft_midpoint(a,blank),b);
+  const auto v=graft_midpoint(graft_midpoint(a,b),graft_midpoint(blank,b));
+  for(const auto &p:{u,v}){
+    require(p.weight==.75f&&std::abs(p.along-4.f/3)<1.e-6f&&std::abs(p.across-5.f/3)<1.e-6f&&
+            length(p.layers-P{1.f/3,2.f/3,0})<1.e-6f,"共边附近的分区和伸缩受二分路径影响");
+  }
+  // texture-statistics.zip/curves.csv，间距 8 px，沿纹理与横向、A 到 H 的常规 P90 范围。
+  // 仅用作平面内的旋转测试角，不把照片的明暗转角解释成三维法线或位移。
+  struct Probe {int scale;float low,high;};
+  constexpr Probe probes[]={{1,39.79f,55.11f},{2,22.09f,27.57f},{4,11.81f,14.69f}};
+  PreparedSurface prepared;
+  auto &s=prepared.surface;s=plane(Zone::genital);
+  s.graft={GraftKind::golden_palace,{-10,-15,0},{1,0,0},{0,1,0}};
+  s.faces[0].graft_area=GraftArea::majora;
+  s.faces[1].zone=Zone::none;
+  Settings cfg;cfg.prepared=&prepared;cfg.retain_samples=true;cfg.profile.lod=0;
+  // 保留默认的三层基础纹理。外侧生效，保护面、共边和所有二分点保持在原平面。
+  for(const auto &probe:probes)for(float degrees:{probe.low,probe.high}){
+    auto c=camera(.015f);c.width=c.height=64*probe.scale;
+    const auto r=degrees*std::numbers::pi_v<float>/180;
+    auto &m=c.transform.value;m[0]=m[5]=std::cos(r);m[4]=std::sin(r);m[1]=-m[4];
+    auto detail=refine(s,{},c,cfg);
+    size_t inside=0,outside=0;
+    float leak=0;
+    for(const auto &f:detail.faces)for(auto i:f.vertices){
+      if(f.zone==Zone::none){
+        ++inside;
+        leak=std::max(leak,std::abs(detail.positions[i].z));
+        require(detail.normals[i]==P{0,0,-1},"外侧位移改变了保护面法线");
+        require(detail.complexion.empty()||detail.complexion[i]==ir::Vec2{},"共边出现跨区颜色");
+      }else if(detail.positions[i].z!=0)++outside;
+    }
+    require(inside>3&&outside>100,"旋转试片未覆盖细分共边和外侧");
+    if(leak)std::cerr<<"graft boundary leak (um): "<<leak*1.e6f<<'\n';
+    require(leak==0,"默认基础纹理或邻点平滑越过了附件保护边界");
+    cfg.previous=detail.samples;
+  }
+}
+#include "graft_texture.inl"
+void graft_detail_test(){
+  graft_boundary_test();
+  graft_texture({});
+  // 三种控制笼用不同的锚点和焊接表。材料名相同、顶点编号不匹配时不能命中。
+  auto fixture=[](GraftKind kind){
+    const bool male=kind==GraftKind::g8_male,gp=kind==GraftKind::golden_palace;
+    ir::Mesh mesh;mesh.graft_target_vertices=male?16384:16556;
+    mesh.positions.resize(male?1170:gp?2254:736);
+    mesh.source_polygon_count=male?1152:gp?2238:718;
+    mesh.graft_vertex_pairs.resize(gp?44:34);
+    auto anchors=[&](int l,int r,int a,int b){
+      mesh.positions[l]={.015f,0,0};mesh.positions[r]={-.015f,0,0};
+      mesh.positions[a]={.012f,.03f,0};mesh.positions[b]={-.012f,.03f,0};
+    };
+    mesh.material_slots={"Genitalia"};mesh.polygon_groups={"Hip","gen1","testes"};
+    if(male){
+      mesh.graft_vertex_pairs[0]={2,48};mesh.graft_vertex_pairs[1]={104,9287};anchors(905,904,1073,1050);
+    }else if(gp){
+      mesh.graft_vertex_pairs[0]={5,922};mesh.graft_vertex_pairs[1]={1282,10689};anchors(987,1395,914,1312);
+      mesh.material_slots={"GP_Torso","GP_Labia Minora","GP_Vagina","GP_Rectum","GP_Torso_Back"};
+      mesh.polygon_groups={"Hip","Left Labium Majora 1"};
+    }else{
+      mesh.graft_vertex_pairs[0]={546,48};mesh.graft_vertex_pairs[1]={606,12};anchors(547,569,626,627);
+    }
+    return mesh;
+  };
+  for(auto kind:{GraftKind::g8_male,GraftKind::g8_female,GraftKind::golden_palace}){
+    auto m=fixture(kind);
+    const auto frame=locate_graft(m,m.positions);
+    require(frame.kind==kind&&frame.along==P{0,1,0},"附件控制笼定位失败");
+    if(kind==GraftKind::golden_palace){
+      Surface s;
+      for(unsigned i=0;i<5;++i)m.triangles.push_back({{0,1,2},{},i,1});
+      m.triangles.push_back({{0,1,2},{},0,0});
+      s.append(m,m.triangles);
+      for(size_t i=0;i<s.faces.size();++i)require(s.faces[i].graft_detail()==(i<2),"附件遗漏外侧面组或侵入内层和躯干");
+      require(s.faces[0].zone==Zone::genital&&s.faces.back().zone==Zone::body,"共用材质的外侧面和躯干未分开采样");
+    }
+    m.graft_vertex_pairs[0][1]++;
+    require(locate_graft(m,m.positions).kind==GraftKind::none,"未知拓扑误用附件定位点");
+    Profile p;GraftPattern pattern(frame,p);
+    auto no_vein=p;no_vein.genital_veins=0;
+    auto no_mid=p;no_mid.genital_mid_folds=0;
+    auto dense=p;dense.genital_fold_density=2;
+    auto other=p;other.genital_seed=839;GraftPattern changed(frame,other);
+    auto high=p;high.genital_veins=37;
+    const bool male=kind==GraftKind::g8_male;
+    auto sparse=p;sparse.genital_fold_density=0;
+    auto high_mid=no_vein;high_mid.genital_mid_folds=32;
+    float vein=0,middle=0,density=0,seed=0,peak_fold=0;
+    // 固定面积，单改两个主方向上的伸缩。去掉血管后分别测量两个方向的坡度，
+    // 同时检查纹路方向与起伏，避免调低振幅后仍留下成排的平行条纹。
+    const GraftPoint strain[]={{.67f,1/.67f},{1,1},{1/.67f,.67f}};
+    double slope[3]{},sx=0,sy=0;
+    for(int i=-64;i<64;++i)for(int j=0;j<80;++j){
+      const P xyz{.25f*i,.25f*j,kind==GraftKind::g8_male?-18.f:2.f};
+      auto sample=[&](const Profile &q){return pattern.sample(xyz,.05f,{},q).height;};
+      const auto a=sample(p),b=sample(no_vein);
+      peak_fold=std::max(peak_fold,std::abs(b));
+      require(sample(sparse)==sample(no_mid),"短褶密度为零时仍有附加沟纹");
+      require(std::abs(sample(high_mid)-b-31*(a-sample(no_mid)))<1.e-5f,"短褶深度倍率未独立生效");
+      if(male||(i>10&&i<57)){
+        for(int k=0;k<3;++k){
+          const auto relief=[&](P x){return pattern.sample(x,.05f,strain[k],no_vein).height;};
+          const auto h=relief(xyz);
+          const double dx=relief(xyz+P{.12f,0,0})-h,dy=relief(xyz+P{0,.12f,0})-h;
+          slope[k]+=dx*dx+dy*dy;
+          if(k==1){sx+=dx*dx;sy+=dy*dy;}
+        }
+      }
+      vein=std::max(vein,std::abs(a-b));middle=std::max(middle,std::abs(a-sample(no_mid)));
+      density=std::max(density,std::abs(a-sample(dense)));
+      seed=std::max(seed,std::abs(a-changed.sample(xyz,.05f,{},other).height));
+      require(std::abs(a*2-pattern.sample(xyz,.1f,{2,2},p).height)<1e-5f,"局部等比缩放导致纹路游动");
+      require(std::abs(sample(high)-b-37*(a-b))<1e-5f,"附件血管倍率被截断");
+    }
+    require(std::min(sx,sy)>.22*std::max(sx,sy),"附件默认表面仍有强烈的单向等距刻线");
+    if(male){
+      require(vein>.18f&&middle>.031f&&density>.025f&&seed>.10f,"男性附件的血管、断续沟纹或种子未生效");
+      require(peak_fold>.035f&&peak_fold<.070f,"默认短褶过弱或恢复了深刻线");
+      require(slope[0]>1.35*slope[1]&&slope[2]<.4*slope[1],"局部受压与拉伸时褶皱没有相应增强和变浅");
+    }else{
+      require(vein>.003f&&vein<.012f&&middle>.018f&&peak_fold<.080f&&density>.012f&&seed>.008f,
+              "女性附件的浅表变化被抹平或过重");
+      require(std::abs(slope[0]-slope[2])<.01*slope[1],"女性表面错误叠加了男性轴向收拢褶");
+    }
+    require(pattern.sample({0,20,-28},.02f,{1,1,0},p).height==0,"共边权重未屏蔽位移");
+    if(kind==GraftKind::g8_female)require(pattern.sample({1,20,-9},.02f,{},p).height==0,"单一材质的深层面未退出");
+  }
+  for(auto kind:{GraftKind::golden_palace,GraftKind::g8_female}){
+    auto mesh=fixture(kind);
+    const bool gp=kind==GraftKind::golden_palace;
+    if(gp)mesh.polygon_groups.push_back("Clitoris");
+    // 同槽、同面组、顶点位置完全一致，改变源多边形编号仍须正确识别贴合的两层。
+    ir::Triangle tip{{0,1,2},{},gp?1u:0u,gp?2u:0u,gp?1114u:321u};
+    auto cover=tip;cover.source_polygon=gp?1116u:17u;
+    mesh.triangles={tip,cover};
+    Surface s;s.append(mesh,mesh.triangles);
+    require(s.faces[0].graft_area==GraftArea::glans&&s.faces[1].graft_area==(gp?GraftArea::hood:GraftArea::automatic),
+            "共享材质导致包皮与阴蒂头混为一层");
+    for(size_t i=0;i<s.graft.rim.size();++i)s.graft.rim[i]={float(4*i),gp?5.f:1.5f,-4};
+    Profile p;GraftPattern pattern(s.graft,p);
+    struct Patch {P centre;GraftArea area;};
+    const Patch patches[]={
+      {{10,18,4},gp?GraftArea::majora:GraftArea::automatic},
+      {{gp?5.f:1.5f,18,4},gp?GraftArea::minora:GraftArea::automatic},
+      {{.65f,gp?54.f:39.f,4},s.faces[1].graft_area},
+      {{.65f,gp?54.f:39.f,4},s.faces[0].graft_area}};
+    auto check=[&](double Profile::*field,unsigned region,bool tint=false){
+      Profile zero=p;zero.*field=0;
+      float response=0;
+      for(unsigned i=0;i<4;++i){
+        const auto &patch=patches[i];
+        GraftPoint pt;pt.layers=graft_layers(patch.area);
+        for(int j=-20;j<=20;++j){
+          const auto xyz=patch.centre+P{.014f*j,.05f*j,.012f*j};
+          auto sample=[&](const Profile &profile){return pattern.sample(xyz,.06f,pt,profile);};
+          const auto a=sample(p),b=sample(zero);
+          if(tint)require(a.height==b.height&&a.skin_weight==b.skin_weight,"局部着色改变了网格高度");
+          const float delta=tint?std::abs(a.complexion.x-b.complexion.x)+std::abs(a.complexion.y-b.complexion.y):
+                                 std::abs(a.height-b.height);
+          if(i!=region)require(delta<1.e-7f,"独立分区控制影响到了另一区域");
+          else response=std::max(response,delta);
+        }
+      }
+      require(response>.0001f,"分区参数没有改变目标表面");
+    };
+    check(&Profile::labia_majora_relief_um,0);
+    check(&Profile::labia_majora_furrows_um,0);
+    check(&Profile::labia_minora_rim_um,1);
+    check(&Profile::labia_minora_rim_width_mm,1);
+    check(&Profile::labia_minora_folds_um,1);
+    check(&Profile::labia_minora_pigment,1,true);
+    check(&Profile::clitoral_hood_folds_um,2);
+    check(&Profile::clitoral_glans_relief_um,3);
+    check(&Profile::clitoral_glans_roughness,3,true);
+    // 只保留中型层。近处两种足够细的采样应完全重合，远处过密的短褶应退出。
+    auto isolated=p;isolated.genital_veins=isolated.genital_folds=0;
+    auto dense=isolated;dense.genital_fold_density=2;
+    for(int region:{0,1}){
+      GraftPoint pt;pt.layers=graft_layers(patches[region].area);
+      float peak=0,coarse=0;
+      for(int i=-100;i<=100;++i){
+        const auto pos=patches[region].centre+P{.003f*i,.033f*i,.006f*i};
+        const auto height=[&](float d,const Profile &v){return pattern.sample(pos,d,pt,v).height;};
+        const float h=height(.005f,isolated);
+        require(h==height(.02f,isolated),"近景换档移动了附件纹理");
+        require(height(.3f,dense)==0&&height(.6f,isolated)==0,"超出采样精度的短褶未淡出");
+        peak=std::max(peak,std::abs(h));coarse=std::max(coarse,std::abs(height(.3f,isolated)));
+      }
+      require(peak>.005f&&coarse>.001f&&coarse<peak,"附件宽褶与细纹未分层过滤");
+    }
+    if(gp){
+      const P close{5,18,4};
+      GraftPoint join;join.layers={0,.75f,.25f};
+      Profile no_rim=p;no_rim.labia_minora_rim_um=0;no_rim.labia_minora_folds_um=0;no_rim.labia_minora_pigment=0;
+      auto a=pattern.sample(close,.06f,join,p),b=pattern.sample(close,.06f,join,no_rim);
+      require(a.height==b.height&&a.complexion==b.complexion,"过渡权重导致相邻两区混入第三个分区");
+      GraftPoint inner;inner.layers=graft_layers(GraftArea::minora);
+      require(pattern.sample({5,18,1},.06f,inner,no_rim).complexion.x==0,"局部色素为零时衰减区仍残留颜色");
+    }
+    Profile high=p;high.labia_minora_rim_um=925;
+    require(GraftPattern(s.graft,high).margin()>.925f,"游离缘高度未计入视锥余量");
+  }
+  const auto stretch=graft_stretch({0,1,0},{1,0,0},{.5f,1,0},{0,0,.5f},{-2,0,.25f});
+  require(std::abs(stretch.along-2)<1.e-6f&&std::abs(stretch.across-.5f)<1.e-6f,"非等比形变的切平面方向错位");
+
+  // 同一张试片的两个三角面分别作为外侧和内层。跨接缝的中点也必须保持原位。
+  PreparedSurface prepared;
+  auto &s=prepared.surface;s=plane(Zone::genital);
+  s.graft={GraftKind::g8_male,{0,0,18},{1,0,0},{0,1,0}};
+  s.faces[0].graft_area=GraftArea::male;s.faces[1].zone=Zone::none;
+  Settings cfg;cfg.prepared=&prepared;cfg.retain_samples=true;cfg.profile.lod=0;
+  cfg.profile.genital_depth=cfg.profile.genital_fine=cfg.profile.genital_grain=0;
+  const auto c=camera(.015f);
+  cfg.profile.genital_mode=0;
+  auto off=refine(s,{},c,cfg);
+  require(off.complexion.empty()&&prepared.basis,"关闭后仍然分配附件属性或未生成缓存");
+  cfg.profile.genital_mode=1;cfg.previous=off.samples;
+  const auto on=refine(s,{},c,cfg);
+  require(!on.complexion.empty()&&on.samples&&!on.reused,"自动适配未生效或复用了旧参数");
+  size_t hits=0,border=0;
+  for(const auto &f:on.faces)for(auto i:f.vertices){
+    if(!f.graft_detail()){
+      require(on.positions[i].z==0&&on.complexion[i]==ir::Vec2{},"附加位移或颜色跨过焊接边");
+      ++border;
+    }else if(std::abs(on.positions[i].z)>1.e-6f&&on.complexion[i]!=ir::Vec2{})++hits;
+  }
+  require(hits>100&&border>3,"外表面细分或接缝缝合未覆盖");
+  cfg.previous=on.samples;
+  const auto again=refine(s,{},c,cfg);
+  require(again.reused&&again.positions==on.positions&&again.complexion==on.complexion,"相机缓存复用改变了附件高度或色素");
+  cfg.profile.genital_pigment=cfg.profile.genital_roughness=0;
+  const auto plain=refine(s,{},c,cfg);
+  require(plain.complexion.empty()&&plain.positions==on.positions&&plain.normals==on.normals,
+          "关闭附件材质改变了顶点、法线或仍分配属性");
+  cfg.profile.genital_pigment=cfg.profile.genital_roughness=3;
+  cfg.profile.genital_veins=cfg.profile.genital_folds=cfg.profile.genital_mid_folds=0;
+  const auto tint=refine(s,{},c,cfg);
+  require(std::any_of(tint.complexion.begin(),tint.complexion.end(),[](auto v){return v.x!=0&&v.y!=0;})&&
+          tint.positions==off.positions&&tint.normals==off.normals,"仅保留材质变化时仍生成了附加起伏");
+}
 void breast_test(){
   BreastFrame f{{30,0,0},{1,0,0},{0,1,0}},hd=f;hd.hd=true;
   Profile p;p.lod=0;p.hair=false;p.pore_depth=p.pore_density=0;
@@ -1268,9 +1514,12 @@ void inspect(const char *file,const char *project,bool pan,bool breast=false){
 }
 }
 int main(int argc,char **argv)try{
+  if(argc==3&&std::string_view(argv[1])=="--graft-texture"){graft_texture(argv[2]);return 0;}
   if(argc==4&&std::string_view(argv[3])=="--breast-check"){inspect(argv[1],argv[2],false,true);return 0;}
   breast_test();
   if(argc==2&&std::string_view(argv[1])=="--breast-only"){std::cout<<"breast passed\n";return 0;}
+  graft_detail_test();
+  if(argc==2&&std::string_view(argv[1])=="--graft-only"){std::cout<<"graft detail passed\n";return 0;}
   if(argc==4&&std::string_view(argv[3])=="--saved-pan"){inspect(argv[1],argv[2],true);return 0;}
   profile();tessellation();mid_ridges();hand_ridges();sweat_pores();hand_folds();finger_axis();foot_details();detail_distance();focus_preview();preview_hairs();progress_mesh();hand_distance();partial_view();adjacent_nails();closeup();weld();
   CameraState start;start.target={};start.yaw=0;start.pitch=-std::numbers::pi_v<float>*.5f;start.distance=.006f;

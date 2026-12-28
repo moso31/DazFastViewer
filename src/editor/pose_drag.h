@@ -38,6 +38,7 @@ public:
   auto input() const {return runtime::ik_input(input_,effective_,solved_);}
   std::vector<runtime::JointPose> commit(const runtime::Skin &skin,const std::function<std::vector<runtime::JointPose>(const std::vector<runtime::JointPose>&)> &resolve);
   const auto &world() const {return world_;}
+  const auto &solved() const {return solved_;}
   const auto &camera() const {return camera_;}
 };
 }

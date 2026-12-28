@@ -41,12 +41,19 @@ struct Hit {
                       1-((a.y+(c.y-a.y)*b.x+(d.y-a.y)*b.y)*m.scale[1]+m.offset[1]));
   }
 };
-extern "C" __global__ void __anyhit__cutout(){
-  const auto &mesh=((const Mesh*)view.meshes)[optixGetInstanceId()];
-  const unsigned index=optixGetPrimitiveIndex()-mesh.first;
-  if(index>=mesh.count){optixIgnoreIntersection();return;}
-  const Hit h(mesh,index);
-  const auto &m=((const Material*)view.materials)[h.id];
+struct PoseHit {
+  const PoseTriangle &face;
+  float2 b;
+  __device__ PoseHit(unsigned i,float2 bary):face(((const PoseTriangle*)view.pose_triangles)[i]),b(bary){}
+  __device__ float2 texcoord()const{
+    const float *p=face.uv;
+    const auto &m=((const Material*)view.materials)[face.material];
+    return make_float2((p[0]+(p[2]-p[0])*b.x+(p[4]-p[0])*b.y)*m.scale[0]+m.offset[0],
+                      1-((p[1]+(p[3]-p[1])*b.x+(p[5]-p[1])*b.y)*m.scale[1]+m.offset[1]));
+  }
+};
+template<class T> static __forceinline__ __device__ void cutout(unsigned id,const T &h){
+  const auto &m=((const Material*)view.materials)[id];
   float a=m.alpha;
   if(m.mask>=0){
     const float2 uv=h.texcoord();
@@ -55,7 +62,26 @@ extern "C" __global__ void __anyhit__cutout(){
   }
   if(a<.28f)optixIgnoreIntersection();
 }
+extern "C" __global__ void __anyhit__cutout(){
+  if(view.pose_triangles&&optixGetInstanceId()==view.pose_id){
+    const PoseHit h(optixGetPrimitiveIndex(),optixGetTriangleBarycentrics());
+    cutout(h.face.material,h);return;
+  }
+  const auto &mesh=((const Mesh*)view.meshes)[optixGetInstanceId()];
+  const unsigned index=optixGetPrimitiveIndex()-mesh.first;
+  if(index>=mesh.count){optixIgnoreIntersection();return;}
+  const Hit h(mesh,index);cutout(h.id,h);
+}
 extern "C" __global__ void __closesthit__surface(){
+  if(view.pose_triangles&&optixGetInstanceId()==view.pose_id){
+    // Negative distance tags a control triangle. Resolve its detail in raygen
+    // to keep the pipeline at one trace level, including for ordinary navigation.
+    const auto b=optixGetTriangleBarycentrics();
+    optixSetPayload_0(__float_as_uint(-optixGetRayTmax()));
+    optixSetPayload_1(optixGetPrimitiveIndex());
+    optixSetPayload_2(__float_as_uint(b.x));optixSetPayload_3(__float_as_uint(b.y));
+    return;
+  }
   const auto &mesh=((const Mesh*)view.meshes)[optixGetInstanceId()];
   const unsigned index=optixGetPrimitiveIndex()-mesh.first;
   if(index>=mesh.count){optixSetPayload_0(0);return;}
@@ -76,86 +102,67 @@ extern "C" __global__ void __closesthit__surface(){
   optixSetPayload_3(__half_as_ushort(__float2half(uv.x))|(unsigned(__half_as_ushort(__float2half(uv.y)))<<16));
 }
 extern "C" __global__ void __miss__sky(){optixSetPayload_0(0);}
-static __forceinline__ __device__ float3 mix3(float3 a,float3 b,float f){return mad(sub(b,a),f,a);}
-static __forceinline__ __device__ float3 load_motion(int i){
-  const auto v=((const float4*)view.field)[i];
-  return make_float3(v.x,v.y,v.z);
-}
-static __forceinline__ __device__ float3 motion(float3 p){
-  p=sub(p,xyz(view.lower));
-  const float x=fminf(view.nx-1.f,fmaxf(0.f,p.x/view.step));
-  const float y=fminf(view.ny-1.f,fmaxf(0.f,p.y/view.step));
-  const float z=fminf(view.nz-1.f,fmaxf(0.f,p.z/view.step));
-  const int i=min(int(x),view.nx-2),j=min(int(y),view.ny-2),k=min(int(z),view.nz-2);
-  const int a=i+view.nx*(j+view.ny*k),b=a+view.nx*view.ny;
-  const float3 u=mix3(load_motion(a),load_motion(a+1),x-i);
-  const float3 v=mix3(load_motion(a+view.nx),load_motion(a+view.nx+1),x-i);
-  const float3 w=mix3(load_motion(b),load_motion(b+1),x-i);
-  const float3 q=mix3(load_motion(b+view.nx),load_motion(b+view.nx+1),x-i);
-  return mix3(mix3(u,v,y-j),mix3(w,q,y-j),z-k);
-}
 static __forceinline__ __device__ float dot3(float3 a,float3 b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+static __forceinline__ __device__ float3 cross3(float3 a,float3 b){
+  return make_float3(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x);
+}
 static __forceinline__ __device__ float3 unpack16(unsigned code){
   const float x=(code&65535)*(2.f/65535)-1,y=(code>>16)*(2.f/65535)-1,z=1-fabsf(x)-fabsf(y);
   return make_float3(x+copysignf(fmaxf(0,-z),-x),y+copysignf(fmaxf(0,-z),-y),z);
 }
-static __forceinline__ __device__ void clip(float eye,float dir,float lo,int count,float &start,float &end){
-  const float inv=1.f/(fabsf(dir)>1.e-20f?dir:copysignf(1.e-20f,dir));
-  const float a=(lo-8*view.step-eye)*inv,b=(lo+(count+7)*view.step-eye)*inv;
-  start=fmaxf(start,fminf(a,b));end=fminf(end,fmaxf(a,b));
-}
-// Map the ray back to the shared surface in segments. Figure, grafts and
-// clothing share a curved ray. Merge segments of equal displacement.
-static __forceinline__ __device__ bool trace_pose(float3 eye,float3 dir,unsigned &t,unsigned &n,unsigned &id,unsigned &uv){
-  float start=view.near_z,end=t?__uint_as_float(t):1.e28f;
-  clip(eye.x,dir.x,view.lower[0],view.nx,start,end);
-  clip(eye.y,dir.y,view.lower[1],view.ny,start,end);
-  clip(eye.z,dir.z,view.lower[2],view.nz,start,end);
-  if(!(start<end))return false;
-  const int steps=min(128,max(1,int(ceilf((end-start)*sqrtf(dot3(dir,dir))/view.step))));
-  float last=start;
-  int last_step=0;
-  float3 offset=motion(mad(dir,last,eye));
-  for(int i=1;i<=steps;++i){
-    float next=start+(end-start)*(float(i)/steps);
-    float3 sample=motion(mad(dir,next,eye)),diff=sub(sample,offset);
-    const bool same=dot3(diff,diff)<view.step*view.step*1.e-12f;
-    if(i!=steps&&same)continue;
-    // Finish a constant run before bending the ray in the next cell.
-    if(!same&&i>last_step+1){
-      --i;next=start+(end-start)*(float(i)/steps);
-      sample=offset;diff=make_float3(0,0,0);
-    }
-    last_step=i;
-    if(!(next>last))continue;
-    const float3 from=mad(dir,last,mad(offset,1,eye));
-    const float3 direction=mad(diff,1/(next-last),dir);
-    unsigned distance=0,normal=0,material=0,tex=0;
-    if(dot3(direction,direction)>1.e-12f)
-      optixTrace(view.root,from,direction,0.f,next-last,0,2,OPTIX_RAY_FLAG_NONE,0,1,0,distance,normal,material,tex);
-    if(distance){
-      const float depth=last+__uint_as_float(distance);
-      t=__float_as_uint(depth);id=material;uv=tex;
-      // Apply the inverse displacement Jacobian transpose to the surface normal.
-      const float3 p=mad(dir,depth,eye),N=unpack16(normal);
-      const float h=view.step*.25f;
-      const float3 dx=sub(motion(mad(make_float3(1,0,0),h,p)),motion(mad(make_float3(-1,0,0),h,p)));
-      const float3 dy=sub(motion(mad(make_float3(0,1,0),h,p)),motion(mad(make_float3(0,-1,0),h,p)));
-      const float3 dz=sub(motion(mad(make_float3(0,0,1),h,p)),motion(mad(make_float3(0,0,-1),h,p)));
-      n=pack(mad(make_float3(dot3(dx,N),dot3(dy,N),dot3(dz,N)),.5f/h,N));
-      return true;
-    }
-    last=next;offset=sample;
+struct Frame {
+  float3 x,y,z;
+  __device__ Frame(float3 u,float3 v):x(norm(u)),z(norm(cross3(u,v))){y=cross3(z,x);}
+  __device__ float3 rotate(float3 d,const Frame &to) const{
+    return mad(to.x,dot3(d,x),mad(to.y,dot3(d,y),mad(to.z,dot3(d,z),make_float3(0,0,0))));
   }
-  return false;
+};
+static __forceinline__ __device__ void shade_pose(float3 dir,unsigned &t,unsigned &n,unsigned &id,unsigned &uv){
+  const PoseHit h(n,make_float2(__uint_as_float(id),__uint_as_float(uv)));
+  const auto *vertices=(const PoseVertex*)view.pose_vertices;
+  const auto &a=vertices[h.face.vertices[0]],&b=vertices[h.face.vertices[1]],&c=vertices[h.face.vertices[2]];
+  const Frame current(sub(xyz(b.position),xyz(a.position)),sub(xyz(c.position),xyz(a.position)));
+  const float3 na=norm(xyz(a.normal)),nb=norm(xyz(b.normal)),nc=norm(xyz(c.normal));
+  const float3 smooth=mad(sub(nc,na),h.b.y,mad(sub(nb,na),h.b.x,na));
+  t&=0x7fffffffu;
+  n=pack(dot3(smooth,smooth)>1.e-10f?smooth:current.z);
+  id=h.face.material;
+  const float2 tex=h.texcoord();
+  uv=__half_as_ushort(__float2half(tex.x))|(unsigned(__half_as_ushort(__float2half(tex.y)))<<16);
+
+  // Only the triangle actually hit can request a detail sample. Never connect
+  // two inverse displacements, extend the silhouette or change primary depth.
+  const float3 p=xyz(a.reference),u=sub(xyz(b.reference),p),v=sub(xyz(c.reference),p);
+  const Frame reference(u,v);
+  const float span=.35f*sqrtf(fminf(dot3(u,u),fminf(dot3(v,v),dot3(sub(u,v),sub(u,v)))));
+  if(!(span>0.f)||dot3(reference.z,reference.z)<.99f)return;
+  const float3 center=mad(v,h.b.y,mad(u,h.b.x,p));
+  float3 D=current.rotate(norm(dir),reference);
+  if(fabsf(dot3(D,reference.z))<.35f)D=mad(reference.z,-1.f,make_float3(0,0,0));
+  unsigned distance=0,normal=0,material=0,detail_uv=0;
+  optixTrace(view.root,mad(D,-span,center),D,0.f,2.f*span,0,2,OPTIX_RAY_FLAG_NONE,
+             0,1,0,distance,normal,material,detail_uv);
+  if(!distance||material!=id)return;
+  const auto N=unpack16(normal);
+  if(dot3(reference.z,N)<.3f)return;
+  // Two fingers can have the same material. Reject detail from another UV
+  // island, allowing one local triangle width and the half-float rounding.
+  const auto &m=((const Material*)view.materials)[id];
+  const float *pUV=h.face.uv;
+  const float du=fabsf(m.scale[0])*fmaxf(fabsf(pUV[2]-pUV[0]),fabsf(pUV[4]-pUV[0]));
+  const float dv=fabsf(m.scale[1])*fmaxf(fabsf(pUV[3]-pUV[1]),fabsf(pUV[5]-pUV[1]));
+  if(detail_uv&&(fabsf(__half2float(__ushort_as_half(detail_uv&65535))-tex.x)>du+.001f*fmaxf(1.f,fabsf(tex.x))||
+                 fabsf(__half2float(__ushort_as_half(detail_uv>>16))-tex.y)>dv+.001f*fmaxf(1.f,fabsf(tex.y))))return;
+  n=pack(reference.rotate(N,current));
+  uv=detail_uv;
 }
 extern "C" __global__ void __raygen__camera(){
   const uint3 p=optixGetLaunchIndex(),size=optixGetLaunchDimensions();
   const float x=(2.f*p.x+1)/size.x-1,y=(2.f*p.y+1)/size.y-1;
   const float3 eye=xyz(view.eye),dir=mad(xyz(view.right),x,mad(xyz(view.up),y,xyz(view.forward)));
   unsigned t=0,n=0,id=0,uv=0;
-  optixTrace(view.root,eye,dir,view.near_z,1.e28f,0,view.field?1:255,OPTIX_RAY_FLAG_NONE,0,1,0,t,n,id,uv);
-  if(view.field)trace_pose(eye,dir,t,n,id,uv);
+  optixTrace(view.root,eye,dir,view.near_z,1.e28f,0,1,OPTIX_RAY_FLAG_NONE,0,1,0,t,n,id,uv);
+  if(t&0x80000000u)shade_pose(dir,t,n,id,uv);
   if(t&&view.lighting){
     const float z=__uint_as_float(t),eps=fmaxf(1.e-7f,z*3.e-5f);
     const float3 origin=mad(dir,z-eps,eye);
@@ -163,7 +170,7 @@ extern "C" __global__ void __raygen__camera(){
     if(view.lighting==1)L=sub(L,origin);
     unsigned occluded=1;
     optixTrace(view.root,origin,L,eps*(view.lighting==1?rsqrtf(fmaxf(1.e-20f,L.x*L.x+L.y*L.y+L.z*L.z)):1),
-      view.lighting==1?.9999f:1.e28f,0,view.field?1:255,
+      view.lighting==1?.9999f:1.e28f,0,1,
       OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT|OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,0,1,0,occluded);
     if(occluded)id|=0x80000000u;
   }

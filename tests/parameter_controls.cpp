@@ -105,6 +105,12 @@ static void skin_controls(QApplication &app){
   require(panel.edit_control("micro_skin/chest_depth",4.25)&&panel.edit_control("micro_skin/genital_warp",1.65)&&
           first.chest_depth==4.25&&first.genital_warp==1.65&&first.coarse==1&&first.chest_warp==1&&first.genital_depth==1,
           "胸部和外生殖部位的深度、扭曲未独立保存");
+  require(panel.edit_control("micro_skin/genital_mode",0)&&!panel.edit_control("micro_skin/genital_veins",2)&&
+          panel.edit_control("micro_skin/genital_fine",1.75)&&panel.edit_control("micro_skin/genital_mode",1)&&
+          panel.edit_control("micro_skin/genital_veins",12.5)&&panel.edit_control("micro_skin/genital_seed",4256)&&
+          panel.edit_control("micro_skin/genital_mid_folds",4.75)&&panel.edit_control("micro_skin/genital_fold_density",2.5)&&
+          first.genital_veins==12.5&&first.genital_seed==4256&&first.genital_mid_folds==4.75&&first.genital_fold_density==2.5&&
+          first.genital_fine==1.75&&first.seed==0&&first.breast_seed==0,"附件模式未联动或倍率被建议范围截断");
   require(panel.edit_control("micro_skin/breast_mode",0)&&!panel.edit_control("micro_skin/duct_depth",2)&&
           panel.edit_control("micro_skin/breast_mode",2)&&!panel.edit_control("micro_skin/gland_height",2)&&
           !panel.edit_control("micro_skin/nipple_tip",1)&&!panel.edit_control("micro_skin/nipple_root_folds",2)&&
@@ -179,16 +185,62 @@ static void skin_controls(QApplication &app){
   require(second.detail_range==1&&first.detail_range==32,"细节距离倍率没有按角色独立保存");
   require(second.fold_seed==0&&first.fold_seed==28019&&second.ridge_seed==0&&first.ridge_seed==94,"手部种子影响到其他角色");
   require(second.chest_depth==1&&second.genital_warp==1,"局部沟槽参数影响到其他角色");
+  require(second.genital_mode==1&&second.genital_seed==0&&second.genital_veins==1&&second.genital_mid_folds==1,
+          "附件结构设置影响到其他角色");
   require(!second.enabled&&panel.edit_control("micro_skin/enabled",1)&&panel.edit_control("micro_skin/ridge_warp",1.75)&&panel.edit_control("micro_skin/ridge_mid",1.3),"第二个角色参数不可用");
   require(second.ridge_mid==1.3&&first.ridge_mid==1&&second.ridge_warp==1.75&&first.ridge_warp==1&&second.pore_depth==1&&second.hair,"皮肤参数串到了其他角色");
   bind(first,"A");
   require(first.pore_depth==32.25&&first.pore_rim==8.5&&second.pore_rim==1&&!first.hair&&first.scale_jitter==1.65&&second.scale_jitter==1,"切换角色后皮肤参数丢失");
   dfv::runtime::Target target;dfv::runtime::Properties values;
   std::vector<ParameterControl> controls;
-  append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},true);
+  append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},SkinScope::breast);
   require(std::none_of(controls.begin(),controls.end(),[](const auto &c){return c.id=="micro_skin/pore_depth";}),"局部选区混入手掌参数");
   panel.bind_controls(std::move(controls));app.processEvents();
   require(panel.edit_control("micro_skin/nipple_indent",.25)&&first.nipple_indent==.25&&first.nipple_tip==-2.35,"局部选区未读写同一角色的参数");
+  controls.clear();
+  append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},SkinScope::genital);
+  require(std::all_of(controls.begin(),controls.end(),[](const auto &c){return c.id=="micro_skin/enabled"||c.id.starts_with("micro_skin/genital_");}),
+          "附件局部混入其他区域的微观参数");
+  panel.bind_controls(std::move(controls));app.processEvents();
+  require(panel.edit_control("micro_skin/genital_vein_width",1.85)&&first.genital_vein_width==1.85&&first.genital_veins==12.5&&
+          second.genital_vein_width==1,"附件没有读写所属角色的参数");
+  require(!panel.edit_control("micro_skin/labia_minora_rim_um",88),"男性附件混入女性分区");
+  controls.clear();
+  append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},SkinScope::genital,true);
+  panel.bind_controls(std::move(controls));app.processEvents();
+  require(panel.edit_control("micro_skin/genital_mode",0)&&!panel.edit_control("micro_skin/clitoral_hood_folds_um",12)&&
+          panel.edit_control("micro_skin/genital_mode",1)&&panel.edit_control("micro_skin/labia_majora_relief_um",83)&&
+          panel.edit_control("micro_skin/labia_minora_rim_width_mm",.85)&&
+          panel.edit_control("micro_skin/clitoral_hood_folds_um",24)&&first.labia_majora_relief_um==83&&
+          first.labia_minora_rim_width_mm==.85&&first.clitoral_hood_folds_um==24&&first.clitoral_glans_relief_um==8,
+          "女性附件开关联动或分区独立性错误");
+  require(panel.edit_control("micro_skin/clitoral_glans_relief_um",8),"没有找到独立的阴蒂头微起伏");
+  {
+    auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
+    auto *row=rows->itemWidget(rows->currentItem(),0);
+    auto *spin=row->findChild<QDoubleSpinBox *>("valueSpin");
+    auto *limit=row->findChild<QToolButton *>("rangeButton");
+    require(spin&&limit&&spin->singleStep()==.5,"微米参数未使用共享设置或步进不正确");
+    const auto style=spin->styleSheet();
+    auto wheel=[&]{
+      auto pos=spin->rect().center();
+      QWheelEvent e(pos,spin->mapToGlobal(pos),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+      QApplication::sendEvent(spin,&e);
+    };
+    wheel();require(first.clitoral_glans_relief_um==8,"未点击时滚轮改变了局部起伏");
+    QTest::mouseClick(spin,Qt::LeftButton);wheel();
+    require(first.clitoral_glans_relief_um==8.5&&spin->styleSheet()==style,"选中后微米步进或数值框样式异常");
+    QTest::mouseClick(limit,Qt::LeftButton);spin->setValue(125);
+    require(first.clitoral_glans_relief_um<125,"开启范围后未约束新参数");
+    QTest::mouseClick(limit,Qt::LeftButton);spin->setFocus();spin->selectAll();
+    QTest::keyClicks(spin,"125.5");QTest::keyClick(spin,Qt::Key_Return);
+    require(first.clitoral_glans_relief_um==125.5&&second.clitoral_glans_relief_um==8,"关闭范围后数值被截断或跨角色修改");
+  }
+  controls.clear();
+  append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},SkinScope::figure,true);
+  panel.bind_controls(std::move(controls));app.processEvents();
+  require(panel.edit_control("micro_skin/labia_minora_pigment",3.5)&&first.labia_minora_pigment==3.5&&
+          first.clitoral_glans_relief_um==125.5,"宿主和附件没有共用一份女性分区参数");
   controls.clear();
   append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;});
   for(const auto *id:{"node","transform/general_scale","transform/0","transform/3","transform/6"}){
@@ -200,6 +252,29 @@ static void skin_controls(QApplication &app){
   int i=0;for(const auto *id:{"transform/0","transform/3","transform/6","transform/general_scale","micro_skin/enabled","node","#demo","micro_skin/lod"}){
     const auto *item=tree->topLevelItem(i++);require(item&&item->data(0,Qt::UserRole+1).toString()==id,"变换或皮肤参数顺序错误");
   }
+  auto *groups=panel.findChild<QTreeWidget *>("parameterGroups");
+  auto group=[&](const QString &path)->QTreeWidgetItem*{
+    for(QTreeWidgetItemIterator it(groups);*it;++it)if((*it)->data(0,Qt::UserRole).toString()==path)return *it;
+    throw std::runtime_error("找不到参数分组 "+path.toStdString());
+  };
+  groups->setCurrentItem(group("/皮肤微观细节"));
+  dfv::runtime::Target attachment;auto &m=attachment.morphs.emplace_back();
+  m.group="/Actor";m.id=m.label="Longer";m.owner="attachment";
+  dfv::runtime::Properties local;local.morphs={0};
+  panel.changed=[&](size_t k,double v){local.morphs.at(k)=float(v);};
+  first.enabled=false;
+  controls.clear();append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},SkinScope::genital,true);
+  panel.set_extra(std::move(controls));panel.bind(&attachment,&local,{},true);app.processEvents();
+  auto *row=tree->topLevelItem(1);
+  require(groups->currentItem()==group("@graft")&&tree->topLevelItem(0)->isHidden()&&!row->isHidden()&&
+          row->data(0,Qt::UserRole+1).toString()=="#Longer","附件沿用了宿主的微观筛选或混入皮肤行");
+  auto *widget=tree->itemWidget(row,0);auto *native=widget?widget->findChild<QDoubleSpinBox *>("valueSpin"):nullptr;
+  require(native&&native->isEnabled(),"关闭微观细节后原生参数不可编辑");
+  native->setValue(.6);require(local.morphs[0]==.6f&&values.morphs[0]==0,"原生形变未写回附件或误写了宿主");
+  groups->setCurrentItem(group("/Actor"));require(!row->isHidden(),"插件原始分组不可用");
+  groups->setCurrentItem(group("/皮肤微观细节"));panel.bind(&attachment,&local,{},true);
+  require(groups->currentItem()==group("/皮肤微观细节"),"同一附件刷新时丢失用户选择的分组");
+  panel.bind(nullptr,nullptr);
 }
 #include "environment_texture_panel.inl"
 int main(int argc,char **argv) {

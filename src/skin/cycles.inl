@@ -34,6 +34,7 @@ struct SkinInput {
       :rest(reference),offset(slot),visible(show){
       mesh.material_slots=m.material_slots;mesh.polygon_groups=m.polygon_groups;
       mesh.graft_target_vertices=m.graft_target_vertices;mesh.source_polygon_count=m.source_polygon_count;mesh.smooth=m.smooth;
+      mesh.graft_vertex_pairs=m.graft_vertex_pairs;
       mesh.hidden_polygons=m.hidden_polygons;
     }
   };

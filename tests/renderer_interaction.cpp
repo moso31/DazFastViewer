@@ -6,6 +6,7 @@
 #include "util/path.h"
 #include <OpenColorIO/OpenColorIO.h>
 #include <QApplication>
+#include <QImage>
 #include <QScreen>
 #include <QThread>
 #include <fstream>
@@ -16,7 +17,8 @@ static void check(bool ok,const char *message){if(!ok)throw std::runtime_error(m
 int main(int argc,char **argv){
   QApplication app(argc,argv);if(app.arguments().contains("--joint-regions"))return joint_region_renderer(app);
   const bool depth_only=app.arguments().contains("--ik-depth-only");
-  const auto output=std::filesystem::absolute(depth_only?"artifacts/ik-depth/gpu":"artifacts/content-interaction/gpu");std::filesystem::create_directories(output);
+  const bool surface=app.arguments().contains("--pose-surface");
+  const auto output=std::filesystem::absolute(surface?"artifacts/pose-surface/gpu":depth_only?"artifacts/ik-depth/gpu":"artifacts/content-interaction/gpu");std::filesystem::create_directories(output);
   try{
     auto config=OCIO_NAMESPACE::Config::CreateRaw()->createEditableCopy();config->setRole("scene_linear","raw");OCIO_NAMESPACE::SetCurrentConfig(config);ccl::path_init(app.applicationDirPath().toStdString(),dfv::cycles_user_directory());
     auto d=std::make_shared<Document>();d->generation=1;auto &scene=d->loaded.scene;ir::Material material;material.id="surface";scene.materials={material};
@@ -26,6 +28,25 @@ int main(int argc,char **argv){
     for(size_t i=1;i<original.size();++i)if(original[i].name!="lShldr"&&original[i].name!="lForeArm"&&original[i].name!="lHand")skin.joints.push_back(original[i]);const int shoulder=1,fore=2,hand=3;
     skin.joints[fore].parent=shoulder;skin.joints[hand].parent=fore;skin.joints[shoulder].end_cm={40,0,0};skin.joints[fore].center_cm={40,0,0};skin.joints[fore].end_cm={80,0,0};skin.joints[hand].center_cm={80,0,0};skin.joints[hand].end_cm={120,0,0};
     skin.weights.assign(4,{{uint32_t(hand),1}});d->skeletons.skins={skin};d->formulas.graphs.resize(1);d->formulas.graphs[0].skin=0;
+    if(surface){
+      // 两片独立的蒙皮面板，分别绑定根骨和末端骨。把末端移向另一块面板，
+      // 精确检查空隙、遮挡、材质和旧位置，覆盖原先的空间位移串扰。
+      auto &m=scene.meshes[0];m.positions.clear();m.triangles.clear();m.material_slots.push_back("End");
+      auto &weights=d->skeletons.skins[0].weights;weights.clear();
+      scene.materials[0].base_color={.04f,.65f,.05f};material.id="end";material.base_color={.85f,.035f,.015f};
+      scene.materials.push_back(material);scene.instances[0].materials.push_back(1);d->catalog.targets[0].character=true;
+      constexpr uint32_t nx=128,ny=64;
+      for(uint32_t part:{0u,1u}){
+        const auto first=uint32_t(m.positions.size());
+        for(uint32_t y=0;y<=ny;++y)for(uint32_t x=0;x<=nx;++x){
+          m.positions.push_back({(part?1.45f:.30f)+.35f*x/nx,part?-.04f:0.f,(part?.18f:.30f)*(2.f*y/ny-1)});
+          weights.push_back({{part?uint32_t(hand):0u,1}});
+          if(x==nx||y==ny)continue;
+          const auto a=first+y*(nx+1)+x;
+          m.triangles.push_back({{a,a+1,a+nx+2},{},part});m.triangles.push_back({{a,a+nx+2,a+nx+1},{},part});
+        }
+      }
+    }
     daz::AssetObject object;object.id="figure";object.figure=true;object.content_type="Actor/Character";object.auto_fit_base="/Genesis 8/Female";d->loaded.objects={object};
     auto snapshot=initial_snapshot(*d);QScreen *secondary=QGuiApplication::primaryScreen();for(auto *screen:QGuiApplication::screens())if(screen!=QGuiApplication::primaryScreen())secondary=screen;check(secondary,"No available display");
     QWidget host;host.resize(700,520);host.move(secondary->availableGeometry().topLeft()+QPoint(30,30));host.show();app.processEvents();
@@ -35,6 +56,48 @@ int main(int argc,char **argv){
     auto full=[&]{return wait([&](const auto &s){return s.generation==1&&s.applied_revision==snapshot.revision&&s.presented_revision==snapshot.revision&&!s.pose_restoring&&!s.preview&&s.samples>=4;},"最终画面未恢复",90);};
     full();nlohmann::json checks=nlohmann::json::array();
     auto changed=[&]{++snapshot.revision;renderer.edit(snapshot);};
+    if(surface){
+      renderer.interaction(true);
+      struct Move {int dx,bend,twist;};
+      for(auto [dx,bend,twist]:std::array<Move,7>{{{-48,0,0},{-77,0,0},{-91,0,0},{-65,0,0},
+                                                    {-37,37,0},{-22,-15,70},{-31,24,45}}}){
+        snapshot.poses[0][hand].rotation_degrees={0,float(twist),float(bend)};
+        snapshot.poses[0][hand].translation_cm.x=float(dx);
+        // 用独立的四角投影计算期望轮廓，跳过轮廓线两侧 1.5 个像素。
+        const auto points=runtime::deform(skin,snapshot.poses[0],{{1.45f,-.04f,-.18f},{1.80f,-.04f,-.18f},
+                                                                    {1.80f,-.04f,.18f},{1.45f,-.04f,.18f}});
+        const bool front=points[0].y<0;
+        for(auto p:points)check((p.y<0)==front,"测试面板穿过了参考平面");
+        const auto start=now();
+        auto frame=renderer.capture(1,snapshot.revision+1,CaptureLayer::crowd_preview);changed();
+        const auto state=wait([&](const auto &s){return s.transform_revision==snapshot.revision&&frame.wait_for(std::chrono::seconds(0))==std::future_status::ready;},"FK 参数编辑未呈现共享材质预览");
+        const double ms=1000*(now()-start);
+        auto image=frame.get();
+        const int w=image.width,h=image.height;
+        QImage(image.rgba.data(),w,h,QImage::Format_RGBA8888).mirrored().save(QString::fromStdWString((output/(std::to_string(dx)+".png")).wstring()));
+        const float focal=std::min(w,h)/(2*std::tan(.4f));
+        auto project=[&](ir::Vec3 p){return ir::Vec2{w*.5f+(p.x-.95f)*focal/(2.5f+p.y),h*.5f+p.z*focal/(2.5f+p.y)};};
+        size_t errors=0,checked=0;
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+          const float units=2.5f/focal;
+          const float a=std::min(.175f-std::abs((x+.5f-w*.5f)*units+.475f),.30f-std::abs((y+.5f-h*.5f)*units))/units;
+          float b=1.e6f;
+          for(int j=0;j<4;++j){
+            const auto u=project(points[j]),v=project(points[(j+1)%4]);
+            const float dx=v.x-u.x,dy=v.y-u.y;
+            b=std::min(b,(dx*(y+.5f-u.y)-dy*(x+.5f-u.x))/std::hypot(dx,dy));
+          }
+          if(std::abs(a)<1.5f||std::abs(b)<1.5f)continue;
+          const auto *p=image.rgba.data()+4*(size_t(y)*w+x);
+          const int actual=p[0]>p[1]+20?2:p[1]>p[0]+20?1:0;
+          errors+=actual!=(b>0&&(a<0||front)?2:a>0?1:0);++checked;
+        }
+        checks.push_back({{"dx_cm",dx},{"bend",bend},{"twist",twist},{"checked",checked},{"errors",errors},{"latency_with_capture_ms",ms}});
+        std::ofstream(output/"checks.json")<<checks.dump(2);
+        check(!errors,"FK 预览在两块面板之间拉出了错误表面，或命中了错误材质");
+      }
+      renderer.interaction(false);full();return 0;
+    }
     auto cpu=[&]{return wait([&](const auto &s){return s.applied_revision==snapshot.revision&&s.pose_restoring;},"首帧等待期间参数没有应用");};
     auto hwnd=FindWindowExW(HWND(host.winId()),nullptr,L"DfvCyclesBench",nullptr);check(hwnd,"缺少原生视口");
     auto mouse=[&](UINT message,int x,int y){SendMessageW(hwnd,message,message==WM_LBUTTONUP?0:MK_LBUTTON,MAKELPARAM(x,y));};
@@ -87,6 +150,7 @@ int main(int argc,char **argv){
       auto before=wait([](const auto &s){return s.gizmo_available&&!s.gizmo_shape.lines.empty();},"没有 FK 手柄");if(expect_wait)check(before.pose_restoring,"FK 未在首帧等待期间验证");
       const auto line=before.gizmo_shape.lines.front();int x=int((line.a.x+line.b.x)/2),y=int((line.a.y+line.b.y)/2);mouse(WM_LBUTTONDOWN,x,y);QThread::msleep(20);mouse(WM_MOUSEMOVE,x+24,y+20);
       auto proxy=wait([&](const auto &s){return s.pose_dragging&&s.pose_gizmo&&s.pose_previews>before.pose_previews;},"首帧等待时无法再次拖动 FK");checks.push_back({{"case",expect_wait?"fk_reedit":"fk"},{"latency_ms",proxy.pose_latency_ms}});
+      check(proxy.pose_material_presentations>before.pose_material_presentations&&proxy.pose_fallback_presentations==before.pose_fallback_presentations,"FK 手柄丢失材质预览");
       mouse(WM_LBUTTONUP,x+24,y+20);const auto committed=wait([&](const auto &s){return s.pose_commit>before.pose_commit;},"FK 未提交");snapshot.poses[0]=committed.pose_input;changed();cpu();
     };
     gizmo(false);gizmo(true);full();
@@ -95,6 +159,7 @@ int main(int argc,char **argv){
       const auto before=renderer.status();if(expect_wait)check(before.pose_restoring,"IK 未在首帧等待期间验证");
       const int x=host.width()/2,y=host.height()/2;mouse(WM_LBUTTONDOWN,x,y);QThread::msleep(20);mouse(WM_MOUSEMOVE,x+8,y+12);
       const auto proxy=wait([&](const auto &s){return s.pose_dragging&&!s.pose_gizmo&&!s.pose_powerpose&&s.pose_previews>before.pose_previews;},"首帧等待时无法再次拖动 IK");checks.push_back({{"case",expect_wait?"ik_reedit":"ik"},{"latency_ms",proxy.pose_latency_ms}});
+      check(proxy.pose_material_presentations>before.pose_material_presentations&&proxy.pose_fallback_presentations==before.pose_fallback_presentations,"IK 手柄丢失材质预览");
       mouse(WM_LBUTTONUP,x+8,y+12);const auto committed=wait([&](const auto &s){return s.pose_commit>before.pose_commit;},"IK 未提交");snapshot.poses[0]=committed.pose_input;changed();cpu();
     };
     ik(false);ik(true);const auto final=full();check(final.sessions==1,"连续编辑重建了会话");check(final.presented_revision==snapshot.revision,"显示了过期编辑帧");

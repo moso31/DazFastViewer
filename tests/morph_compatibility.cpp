@@ -86,6 +86,34 @@ int main() {
     auto asset=daz::read_document_file(first/"data/figure.dsf");auto another=asset["modifier_library"][0];another["id"]="other_skin";another["skin"]["geometry"]="#other_geometry";asset["modifier_library"].push_back(another);
     write(first/"data/figure.dsf",asset);const auto ambiguous_geometry=daz::discover_morphs(loaded,{first,second});
     require(!find(ambiguous_geometry,"unknown").intrinsic_error.empty(),"同一 Figure 的多几何歧义没有阻止节点 Morph 套用");
+    // 同目录的刚度变体共用一个 Morph 目录，控制器和差值可以分别指向两个基型。
+    asset["modifier_library"].erase(1);
+    asset["geometry_library"]={{{"id","geometry"},{"vertices",{{"count",2},{"values",{{0,0,0},{1,1,1}}}}},
+      {"polylist",{{"count",0},{"values",J::array()}}},{"graft",{{"vertex_count",42},{"vertex_pairs",{{0,4}}}}}}};
+    auto stiff=asset;stiff["geometry_library"][0]["rigidity"]=J::object();
+    auto paired=shape("paired");paired["parent"]="/data/figure_R.dsf#geometry";
+    const auto driver=controller("driver","figure:/data/Morphs/vendor/paired.dsf#paired?value");
+    auto variants=[&](const fs::path &root,const J &other){
+      write(root/"data/figure.dsf",asset);write(root/"data/figure_R.dsf",other);
+      write(root/"data/Morphs/vendor/paired.dsf",{{"modifier_library",{paired}}});
+      write(root/"data/Morphs/vendor/driver.dsf",{{"modifier_library",{driver}}});
+    };
+    const auto pair=base/"pair";variants(pair,stiff);
+    daz::LoadedScene graft;mesh.graft_target_vertices=42;graft.scene.meshes={mesh};graft.scene.instances.emplace_back();
+    graft.objects.push_back({0,"figure","Figure","","geometry",pair/"data/figure.dsf",true});
+    for(const auto *file:{"figure.dsf","figure_R.dsf"}){
+      graft.objects[0].geometry_file=pair/"data"/file;
+      auto c=daz::discover_morphs(graft,{pair});auto f=daz::enable_formulas(c,{});
+      require(c.targets[0].morphs.size()==2&&find(c,"driver").unsupported.empty()&&find(c,"paired").has_offsets(),"刚度变体的原生控制器或差值丢失");
+      runtime::Properties p;for(const auto &m:c.targets[0].morphs)p.morphs.push_back(m.channel_id=="driver"?.5f:0.f);
+      runtime::DeformationRuntime deform(graft.scene,c.targets,skins,f.graphs);deform.evaluate({p},{});
+      require(std::abs(graft.scene.meshes[0].positions[0].x-.05f)<1e-6,"刚度变体的原生控制器未驱动网格");
+      p.morphs.assign(2,0);deform.evaluate({p},{});
+    }
+    const auto different=base/"different";stiff["geometry_library"][0]["graft"]["vertex_pairs"][0][1]=8;variants(different,stiff);
+    graft.objects[0].geometry_file=different/"data/figure.dsf";
+    auto rejected=daz::discover_morphs(graft,{different});
+    require(rejected.targets[0].morphs.size()==1&&find(rejected,"driver").channel_id=="driver","错误复用了接缝不同的同名刚度变体");
     std::cout<<"Morph compatibility / signed counts / binding identity / scoped URI repair / ambiguity / reset: PASS\n";return 0;
   } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}
 }
