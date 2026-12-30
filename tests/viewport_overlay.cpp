@@ -38,16 +38,20 @@ int main(){
       colors.pixelColor(250,120).green()>colors.pixelColor(250,120).red()+40,"活动模型和背景的材质颜色丢失");
     {
       // 用相反的贴图颜色验证两种绘制方式确实都读取了导航材质。
-      const GLuint program=glCreateProgram();
-      auto add_shader=[&](GLenum type,const char *source){
+      auto add_shader=[](GLuint program,GLenum type,const char *source){
         auto shader=glCreateShader(type);glShaderSource(shader,1,&source,nullptr);glCompileShader(shader);
         GLint ok=0;glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);
         if(!ok){char log[1024]{};glGetShaderInfoLog(shader,sizeof(log),nullptr,log);throw std::runtime_error(log);}
         glAttachShader(program,shader);glDeleteShader(shader);
       };
-      add_shader(GL_VERTEX_SHADER,editor::navigation::preview_vertex);
-      add_shader(GL_FRAGMENT_SHADER,editor::navigation::preview_fragment);
-      glLinkProgram(program);GLint linked=0;glGetProgramiv(program,GL_LINK_STATUS,&linked);check(linked,"预览材质着色器链接失败");
+      auto link=[&](const char *vertex,const char *fragment){
+        const GLuint p=glCreateProgram();
+        add_shader(p,GL_VERTEX_SHADER,vertex);add_shader(p,GL_FRAGMENT_SHADER,fragment);
+        glLinkProgram(p);GLint linked=0;glGetProgramiv(p,GL_LINK_STATUS,&linked);
+        check(linked,"预览材质着色器链接失败");return p;
+      };
+      glDeleteProgram(link(editor::navigation::geometry_vertex,editor::navigation::geometry_fragment));
+      const GLuint program=link(editor::navigation::preview_vertex,editor::navigation::preview_fragment);
       GLuint textures[2]{},buffer=0;glGenTextures(2,textures);glGenBuffers(1,&buffer);
       const float paints[]={1,1,1,1, 0,0,0,-1, 0,0,0,0, 1,1,0,0,
                             1,1,1,1, 0,0,1,-1, 0,0,0,0, 1,1,0,0};
@@ -61,6 +65,33 @@ int main(){
       overlay.draw_pose(camera,400,240,{program,textures[1],textures[0],palette},scene.meshes[0],{},{0},0);
       const auto painted=picture("painted-proxies");
       check(painted.pixelColor(150,120).green()>100&&painted.pixelColor(250,120).red()>100,"预览未复用活动模型或背景贴图");
+      // 前片先提交，后片仍须透过前片可见。独立曲线用局部槽 0 指向全局材质 1。
+      ir::Scene layers;layers.materials.resize(2);layers.materials[0].opacity=.5f;
+      layers.meshes={plane(-1,1),plane(-1,1),{}};
+      auto &strands=layers.meshes.back();
+      strands.positions={{0,-.2f,-.45f},{0,-.2f,.45f}};strands.curves={{{0,1},0}};
+      layers.instances.resize(3);
+      for(int i=0;i<3;++i){layers.instances[i].mesh=i;layers.instances[i].materials={i?1u:0u};}
+      layers.instances[0].transform.value[7]=-.1f;
+      const auto merged=editor::group_proxy(layers,{0,2},{});
+      check(merged.curves.size()==1&&merged.curves.front().material_slot==1,"合并发丝后材质槽错误");
+      const float half=.5f;
+      glBindBuffer(GL_TEXTURE_BUFFER,buffer);glBufferSubData(GL_TEXTURE_BUFFER,19*sizeof(float),sizeof(float),&half);
+      HoverOverlay preview;preview.update(layers,{});
+      auto verify=[&](const QImage &frame){
+        const auto c=frame.pixelColor(155,120);
+        check(c.red()>65&&c.green()>65&&std::abs(c.red()-c.green())<15,"半透明前片遮住了后片");
+        bool visible=false;
+        for(int x=198;x<=202;++x){
+          const auto pixel=frame.pixelColor(x,120);
+          visible|=pixel.red()>145&&pixel.green()<25;
+        }
+        check(visible,"纯发丝代理消失或颜色错误");
+      };
+      preview.draw_pose(camera,400,240,{program,textures[1],textures[0],palette});
+      verify(picture("transparent-strands"));
+      preview.draw_pose(camera,400,240,{program,textures[1],textures[0],palette},merged,{},{0,2});
+      verify(picture("transparent-moving-strands"));preview.release();
       glDeleteProgram(program);glDeleteTextures(2,textures);glDeleteBuffers(1,&buffer);
     }
     const auto family=editor::group_proxy(scene,{0,1},{});

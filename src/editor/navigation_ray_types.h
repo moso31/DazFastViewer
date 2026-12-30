@@ -11,8 +11,13 @@ struct Mesh {
 struct Material {
   float scale[2],offset[2],alpha;
   int mask;
+  float transmission;
+  int refraction;
 };
-constexpr int mask_side=256;
+constexpr int mask_side=512;
+// Hit word 2 holds the material ID, opacity and shadow from low to high bits.
+constexpr unsigned material_limit=1u<<20;
+constexpr unsigned max_layers=4;
 // A posed control triangle owns visibility. The reference coordinates only
 // locate shading detail in the original, shared acceleration structure.
 struct PoseVertex {
@@ -25,9 +30,9 @@ struct PoseTriangle {
 struct Params {
   Ptr root,meshes,output,materials,masks;
   float eye[3],right[3],up[3],forward[3],light[3];
-  float near_z;
+  float near_z,card_width;
   int lighting;
   Ptr pose_vertices,pose_triangles;
-  unsigned pose_id;
+  unsigned pose_id,layers;
 };
 }

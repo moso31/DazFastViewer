@@ -10,7 +10,7 @@ static int overlay_part(int key){return runtime::local_surface(key)?std::numeric
 static uint64_t overlay_key(const ir::Scene &scene,const std::vector<runtime::JointRegions> &regions,size_t i){
   const auto &instance=scene.instances[i];const auto &mesh=scene.meshes[instance.mesh];runtime::GeometryKey key;key.points(mesh.positions);key.topology(mesh);
   for(const auto &face:mesh.triangles)key.add(uint64_t(face.material_slot));for(auto face:mesh.hidden_polygons)key.add(uint64_t(face));
-  key.add(uint64_t(mesh.curves.size()));for(const auto &curve:mesh.curves){key.add(uint64_t(curve.material_slot));key.add(uint64_t(curve.vertices.size()));for(auto v:curve.vertices)key.add(uint64_t(v));}
+  key.add(uint64_t(mesh.curves.size()));for(const auto &curve:mesh.curves){key.add(uint64_t(curve.material_slot));key.add(curve.uv.x);key.add(curve.uv.y);key.add(uint64_t(curve.vertices.size()));for(auto v:curve.vertices)key.add(uint64_t(v));}
   key.add(uint64_t(std::any_of(instance.materials.begin(),instance.materials.end(),[&](auto m){return m<scene.materials.size()&&scene.materials[m].cloud.has_value();})));
   if(i<regions.size())for(const auto *values:{&regions[i].detail,&regions[i].body,&regions[i].parents}){key.add(uint64_t(values->size()));for(auto v:*values)key.add(uint64_t(v));}
   if(i<regions.size())for(auto v:regions[i].surfaces)key.add(uint64_t(v));
@@ -35,6 +35,7 @@ struct HoverOverlay::Geometry {
   };
   struct ClayVertex {ir::Vec3 position;std::array<int8_t,4> normal;ir::Vec2 uv;float slot;};
   std::vector<uint32_t> clay_faces;
+  GLsizei line_vertices=0;
   std::map<int,Part> parts;
   size_t triangle_count=0,source_faces=0,source_curves=0;
   bool volume=false,clay_dirty=true,exact_dirty=true,bounds_dirty=true;
@@ -47,7 +48,7 @@ struct HoverOverlay::Geometry {
   }
   void positions_changed(){clay_dirty=exact_dirty=bounds_dirty=true;}
   void prepare_clay(const ir::Mesh &mesh){
-    if(clay_faces.empty())return;
+    if(clay_faces.empty()&&mesh.curves.empty())return;
     if(!clay_buffer)glGenBuffers(1,&clay_buffer);
     glBindBuffer(GL_ARRAY_BUFFER,clay_buffer);
     if(clay_dirty){
@@ -59,6 +60,11 @@ struct HoverOverlay::Geometry {
         const std::array<int8_t,4> n{int8_t(127*normal.x),int8_t(127*normal.y),int8_t(127*normal.z),0};
         for(int j=0;j<3;++j)vertices.push_back({mesh.positions[face[j]],n,t.uv[j],float(t.material_slot)});
       }
+      for(const auto &curve:mesh.curves){
+        for(size_t i=1;i<curve.vertices.size();++i)
+          for(auto j:{i-1,i})vertices.push_back({mesh.positions[curve.vertices[j]],{0,-127,0,0},curve.uv,float(curve.material_slot)});
+      }
+      line_vertices=GLsizei(vertices.size()-clay_faces.size()*3);
       glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(ClayVertex),vertices.data(),GL_STREAM_DRAW);clay_dirty=false;
     }
   }
@@ -67,13 +73,14 @@ struct HoverOverlay::Geometry {
     return bounds;
   }
   void draw_clay(const ir::Mesh &mesh){
-    if(clay_faces.empty())return;
+    if(clay_faces.empty()&&mesh.curves.empty())return;
     prepare_clay(mesh);
     glVertexPointer(3,GL_FLOAT,sizeof(ClayVertex),nullptr);
     glNormalPointer(GL_BYTE,sizeof(ClayVertex),reinterpret_cast<const void *>(offsetof(ClayVertex,normal)));
     glClientActiveTexture(GL_TEXTURE0);glEnableClientState(GL_TEXTURE_COORD_ARRAY);
     glTexCoordPointer(3,GL_FLOAT,sizeof(ClayVertex),reinterpret_cast<const void *>(offsetof(ClayVertex,uv)));
     glEnableClientState(GL_NORMAL_ARRAY);glDrawArrays(GL_TRIANGLES,0,GLsizei(clay_faces.size()*3));
+    if(line_vertices)glDrawArrays(GL_LINES,GLint(clay_faces.size()*3),line_vertices);
   }
   void draw_exact(const ir::Mesh &mesh,int part){
     if(!positions_buffer)glGenBuffers(1,&positions_buffer);
@@ -143,6 +150,7 @@ void HoverOverlay::draw_pose(const CameraState &camera,int width,int height,Prev
     glUniform1i(glGetUniformLocation(paint.program,"paints"),1);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D_ARRAY,paint.maps);
     glUniform1i(glGetUniformLocation(paint.program,"maps"),0);
+    glUniform1f(glGetUniformLocation(paint.program,"card_width"),paint.hair.card_width());
     slots_location=glGetUniformLocation(paint.program,"slots[0]");
     count_location=glGetUniformLocation(paint.program,"count");
   }else{
@@ -152,42 +160,71 @@ void HoverOverlay::draw_pose(const CameraState &camera,int width,int height,Prev
     glLightModelfv(GL_LIGHT_MODEL_AMBIENT,ambient);glLightfv(GL_LIGHT0,GL_DIFFUSE,diffuse);glLightfv(GL_LIGHT0,GL_POSITION,direction);
   }
   auto tint=[&](uint32_t id){
-    const auto c=scene_&&id<scene_->materials.size()?scene_->materials[id].base_color:ir::Vec3{.5f,.5f,.5f};
-    glColor3f(c.x,c.y,c.z);
+    if(!scene_||id>=scene_->materials.size()){glColor3f(.5f,.5f,.5f);return;}
+    const auto &m=scene_->materials[id];const auto c=m.base_color;
+    glColor4f(c.x,c.y,c.z,m.opacity*(m.water?1.f:1-.96f*m.transmission));
   };
   auto paint_id=[&](uint32_t id){return id<paint.palette.size()?int(paint.palette[id]):-1;};
-  for(size_t i=0;i<geometry_.size();++i){
-    if(!visible_[i]||std::find(excluded.begin(),excluded.end(),uint32_t(i))!=excluded.end())continue;
-    const auto &materials=scene_->instances[i].materials;
-    tint(materials.empty()?UINT32_MAX:materials.front());
-    if(paint.program){
-      std::array<GLint,256> ids;
-      const auto count=std::min(ids.size(),materials.size());
-      for(size_t j=0;j<count;++j)ids[j]=paint_id(materials[j]);
-      glUniform1i(count_location,GLint(count));glUniform1iv(slots_location,GLsizei(count),ids.data());
+  auto resolve=[&](uint32_t slot){
+    if(actor<0||size_t(actor)>=scene_->instances.size())return slot;
+    const auto &ids=scene_->instances[actor].materials;
+    return slot<ids.size()?ids[slot]:UINT32_MAX;
+  };
+  const bool alpha=scene_&&std::any_of(scene_->materials.begin(),scene_->materials.end(),[](const auto &m){
+    return m.opacity<1||m.opacity_texture>=0||(!m.water&&m.transmission>0);
+  });
+  glLineWidth(std::clamp(paint.hair.width*.35f,1.f,8.f));
+  auto draw=[&](){
+    for(size_t i=0;i<geometry_.size();++i){
+      if(!visible_[i]||std::find(excluded.begin(),excluded.end(),uint32_t(i))!=excluded.end())continue;
+      const auto &materials=scene_->instances[i].materials;
+      tint(materials.empty()?UINT32_MAX:materials.front());
+      if(paint.program){
+        std::array<GLint,256> ids;
+        const auto count=std::min(ids.size(),materials.size());
+        for(size_t j=0;j<count;++j)ids[j]=paint_id(materials[j]);
+        glUniform1i(count_location,GLint(count));glUniform1iv(slots_location,GLsizei(count),ids.data());
+      }
+      draw_instance(i,true);
     }
-    draw_instance(i,true);
+    // 合并的群组已将材质号展平。单一骨骼代理仍保留实例的局部材质槽。
+    if(paint.program)glUniform1i(count_location,-1);
+    glBegin(GL_TRIANGLES);
+    for(const auto &t:proxy.triangles) {
+      const auto material=resolve(t.material_slot);
+      tint(material);const float paint_index=float(paint_id(material));
+      const ir::Vec3 p[]={world.point(proxy.positions[t.vertices[0]]),world.point(proxy.positions[t.vertices[1]]),world.point(proxy.positions[t.vertices[2]])};
+      const auto a=p[0],b=p[1],c=p[2];
+      const auto n=normalized(cross({b.x-a.x,b.y-a.y,b.z-a.z},{c.x-a.x,c.y-a.y,c.z-a.z}));
+      glNormal3f(n.x,n.y,n.z);
+      for(int j=0;j<3;++j){
+        glTexCoord3f(t.uv[j].x,t.uv[j].y,paint_index);glVertex3f(p[j].x,p[j].y,p[j].z);
+      }
+    }
+    glEnd();
+    glNormal3f(0,-1,0);
+    glBegin(GL_LINES);
+    for(const auto &curve:proxy.curves){
+      const auto id=resolve(curve.material_slot);
+      tint(id);glTexCoord3f(curve.uv.x,curve.uv.y,float(paint_id(id)));
+      for(size_t i=1;i<curve.vertices.size();++i)for(auto j:{i-1,i}){
+        const auto p=world.point(proxy.positions[curve.vertices[j]]);
+        glVertex3f(p.x,p.y,p.z);
+      }
+    }
+    glEnd();
+  };
+  const auto pass=paint.program?glGetUniformLocation(paint.program,"transparent"):-1;
+  if(paint.program)glUniform1i(pass,0);
+  else if(alpha){glEnable(GL_ALPHA_TEST);glAlphaFunc(GL_GEQUAL,.998f);}
+  draw();
+  if(alpha){
+    if(paint.program)glUniform1i(pass,1);
+    else glAlphaFunc(GL_LESS,.998f);
+    glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glDepthMask(GL_FALSE);
+    draw();
   }
-  // 合并的群组已将材质号展平。单一骨骼代理仍保留实例的局部材质槽。
-  if(paint.program)glUniform1i(count_location,-1);
-  glBegin(GL_TRIANGLES);
-  for(const auto &t:proxy.triangles) {
-    auto material=t.material_slot;
-    if(actor>=0&&size_t(actor)<scene_->instances.size()){
-      const auto &ids=scene_->instances[actor].materials;
-      material=material<ids.size()?ids[material]:UINT32_MAX;
-    }
-    tint(material);const float paint_index=float(paint_id(material));
-    const ir::Vec3 p[]={world.point(proxy.positions[t.vertices[0]]),world.point(proxy.positions[t.vertices[1]]),world.point(proxy.positions[t.vertices[2]])};
-    const auto a=p[0],b=p[1],c=p[2];
-    const auto n=normalized(cross({b.x-a.x,b.y-a.y,b.z-a.z},{c.x-a.x,c.y-a.y,c.z-a.z}));
-    glNormal3f(n.x,n.y,n.z);
-    for(int j=0;j<3;++j){
-      glTexCoord3f(t.uv[j].x,t.uv[j].y,paint_index);glVertex3f(p[j].x,p[j].y,p[j].z);
-    }
-  }
-  glEnd();glUseProgram(0);glDisable(GL_LIGHTING);glLineWidth(1);
-  for(const auto &curve:proxy.curves){tint(curve.material_slot);glBegin(GL_LINE_STRIP);for(auto vertex:curve.vertices){const auto p=world.point(proxy.positions[vertex]);glVertex3f(p.x,p.y,p.z);}glEnd();}
+  glUseProgram(0);glDisable(GL_LIGHTING);
   glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);glPopAttrib();
 }
 void HoverOverlay::release() {

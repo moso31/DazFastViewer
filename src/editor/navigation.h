@@ -2,6 +2,7 @@
 #include "editor/navigation_gpu.h"
 #include "runtime/skeleton.h"
 #include "viewport/navigation.h"
+#include <atomic>
 #include <future>
 
 namespace dfv::editor {
@@ -13,6 +14,8 @@ class Navigation {
   size_t pose_bytes_=0;
   std::vector<uint32_t> actors_;
   navigation::Gpu gpu_;
+  PreviewHair hair_;
+  std::atomic<float> strand_width_{PreviewHair{}.width};
   struct Key {
     uint64_t scene,revision,geometry;
     bool operator==(const Key &)const=default;
@@ -59,7 +62,12 @@ public:
     for(const auto &s:skins)if(!s.static_local_weights)actors_.push_back(s.instance);
   }
   void sync(ccl::Device &device,const CyclesAdapter &adapter,uint64_t epoch,Telemetry &telemetry){
-    rays_.sync(device,adapter,epoch,telemetry,actors_);
+    rays_.sync(device,adapter,epoch,telemetry,actors_,strand_width_.load());
+  }
+  void set_hair(PreviewHair hair){
+    hair_=hair;
+    strand_width_=hair.width;
+    gpu_.set_hair(hair);
   }
   bool ray_traced()const{return ready()&&gpu_.ray_traced();}
   PreviewPaint paint(uint64_t generation)const{
@@ -201,6 +209,7 @@ public:
           auto data=task_.get();
           if(building_==key&&!stop_.stop_requested()&&data.triangles()){
             gpu_.release(true);gpu_=std::move(data);gpu_.attach();flat_=building_flat_;
+            gpu_.set_hair(hair_);
             // 后台贴图尚在上传时，头灯也可能已编辑，始终使用最新值。
             gpu_.set_headlamp(ir::headlamp_gain(scene.options,scene.lights));
             if(!gpu_.ray_traced())uploaded_=key;

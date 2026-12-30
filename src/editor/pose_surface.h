@@ -12,11 +12,11 @@ struct PoseSurface {
   std::vector<dfv_ray::PoseVertex> vertices;
   std::vector<dfv_ray::PoseTriangle> triangles;
   std::set<uint32_t> replaced;
-  std::map<uint32_t,ir::Transform> follows;
+  std::map<uint32_t,ir::Transform> follows,strands;
 
   bool build(const Pose &pose,const Cages &reference,const Groups &groups,
              std::span<const uint32_t> palette,ir::Vec3 origin){
-    vertices.clear();triangles.clear();replaced.clear();follows.clear();
+    vertices.clear();triangles.clear();replaced.clear();follows.clear();strands.clear();
     const auto &scene=pose.scene;
     auto mesh=[&](uint32_t i)->const ir::Mesh &{return scene.meshes.at(scene.instances.at(i).mesh);};
     auto positions=[&](uint32_t i)->const std::vector<ir::Vec3> &{
@@ -58,6 +58,19 @@ struct PoseSurface {
         const auto &object=scene.instances[i];const auto &m=mesh(i);
         const auto &from=reference.at(i),&to=positions(i);
         const auto world=local(i);
+        if(!m.curves.empty()){
+          // 拖动期间用发根的刚性拟合移动共享曲线，不为每一帧重建整头发丝。
+          std::vector<ir::Vec3> roots,moved;
+          const size_t step=(m.curves.size()+127)/128;
+          for(size_t c=0;c<m.curves.size();c+=step){
+            const auto &keys=m.curves[c].vertices;
+            if(keys.empty()||keys.front()>=to.size())continue;
+            roots.push_back(world.point(from[keys.front()]));
+            moved.push_back(world.point(to[keys.front()]));
+          }
+          if(roots!=moved)strands[i]=runtime::fit_rigid(roots,moved);
+          if(m.triangles.empty())continue;
+        }
         const unsigned offset=unsigned(vertices.size());
         vertices.resize(vertices.size()+to.size());
         auto put=[](float *p,ir::Vec3 v){p[0]=v.x;p[1]=v.y;p[2]=v.z;};

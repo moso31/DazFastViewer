@@ -52,15 +52,84 @@ struct PoseHit {
                       1-((p[1]+(p[3]-p[1])*b.x+(p[5]-p[1])*b.y)*m.scale[1]+m.offset[1]));
   }
 };
+struct StrandHit {
+  const Mesh &mesh;
+  unsigned i;
+  const Face &segment;
+  unsigned id;
+  __device__ StrandHit(const Mesh &m,unsigned index):mesh(m),i(index),
+    segment(((const Face*)mesh.faces)[i]),id(((const unsigned*)mesh.slots)[segment.slot]){}
+  __device__ float2 texcoord()const{
+    if(!mesh.uv)return make_float2(0,0);
+    const float2 uv=__half22float2(((const __half2*)mesh.uv)[i]);
+    const auto &m=((const Material*)view.materials)[id];
+    return make_float2(uv.x*m.scale[0]+m.offset[0],1-(uv.y*m.scale[1]+m.offset[1]));
+  }
+};
+static __forceinline__ __device__ float sample_mask(int layer,float2 uv){
+  // Match OpenGL bilinear filtering and repeat addressing on cutout edges.
+  const float x=uv.x*mask_side-.5f,y=uv.y*mask_side-.5f;
+  const int i=int(floorf(x)),j=int(floorf(y)),mask=mask_side-1;
+  const auto *p=(const unsigned char*)view.masks+layer*mask_side*mask_side;
+  const auto *a=p+(j&mask)*mask_side,*b=p+((j+1)&mask)*mask_side;
+  const float u=x-i,v=y-j;
+  return (1.f/255)*((1-v)*((1-u)*a[i&mask]+u*a[(i+1)&mask])+v*((1-u)*b[i&mask]+u*b[(i+1)&mask]));
+}
+static __forceinline__ __device__ float opacity(const Material &m,float2 uv){
+  float a=m.alpha;
+  const bool card=m.transmission<0;
+  if(m.mask>=0){
+    float mask=sample_mask(m.mask,uv);
+    if(card&&view.card_width>1.f){
+      const float r=fminf(1.5f,(view.card_width-1)*.15f)/mask_side;
+      mask=fmaxf(mask,fmaxf(sample_mask(m.mask,make_float2(uv.x-r,uv.y)),sample_mask(m.mask,make_float2(uv.x+r,uv.y))));
+      mask=fmaxf(mask,fmaxf(sample_mask(m.mask,make_float2(uv.x,uv.y-r)),sample_mask(m.mask,make_float2(uv.x,uv.y+r))));
+    }
+    a*=mask;
+  }
+  if(card){
+    if(view.card_width==0)return a>=.28f?1.f:0.f;
+    return 1.f-powf(__saturatef(1.f-a),view.card_width);
+  }
+  if(m.refraction>=0)a*=1-m.transmission*sample_mask(m.refraction,uv);
+  return __saturatef(a);
+}
 template<class T> static __forceinline__ __device__ void cutout(unsigned id,const T &h){
   const auto &m=((const Material*)view.materials)[id];
-  float a=m.alpha;
-  if(m.mask>=0){
-    const float2 uv=h.texcoord();
-    const int x=int(floorf(uv.x*mask_side))&(mask_side-1),y=int(floorf(uv.y*mask_side))&(mask_side-1);
-    a*=((const unsigned char*)view.masks)[(m.mask*mask_side+y)*mask_side+x]*(1.f/255);
+  const float a=opacity(m,h.texcoord());
+  if(a<.5f/255){optixIgnoreIntersection();return;}
+  if(!(optixGetRayFlags()&OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT)){
+    // Reserve the final layer for opaque geometry behind stacked fabric.
+    if(optixGetPayload_0()==0xffffffffu&&a<.998f)optixIgnoreIntersection();
+  }else if(a<1){
+    const float through=__uint_as_float(optixGetPayload_1())*(1-a);
+    if(through>.01f){
+      optixSetPayload_1(__float_as_uint(through));
+      optixIgnoreIntersection();
+    }
   }
-  if(a<.28f)optixIgnoreIntersection();
+}
+extern "C" __global__ void __anyhit__strand(){
+  const auto &mesh=((const Mesh*)view.meshes)[optixGetInstanceId()];
+  const unsigned i=optixGetPrimitiveIndex()-mesh.first;
+  if(i>=mesh.count){optixIgnoreIntersection();return;}
+  const StrandHit h(mesh,i);cutout(h.id,h);
+}
+extern "C" __global__ void __closesthit__strand(){
+  const auto &mesh=((const Mesh*)view.meshes)[optixGetInstanceId()];
+  const unsigned i=optixGetPrimitiveIndex()-mesh.first;
+  if(i>=mesh.count){optixSetPayload_0(0);return;}
+  const StrandHit h(mesh,i);
+  const auto &s=h.segment;
+  // Project the view vector onto the strand's normal plane for diffuse lighting.
+  const float3 tangent=norm(optixTransformVectorFromObjectToWorldSpace(make_float3(short(s.n0),short(s.n1),short(s.n2))));
+  const float3 d=optixGetWorldRayDirection();
+  const float3 n=mad(tangent,tangent.x*d.x+tangent.y*d.y+tangent.z*d.z,make_float3(-d.x,-d.y,-d.z));
+  const float2 uv=h.texcoord();
+  optixSetPayload_0(__float_as_uint(optixGetRayTmax()));
+  optixSetPayload_1(pack(n));
+  optixSetPayload_2(h.id);
+  optixSetPayload_3(__half_as_ushort(__float2half(uv.x))|(unsigned(__half_as_ushort(__float2half(uv.y)))<<16));
 }
 extern "C" __global__ void __anyhit__cutout(){
   if(view.pose_triangles&&optixGetInstanceId()==view.pose_id){
@@ -156,23 +225,40 @@ static __forceinline__ __device__ void shade_pose(float3 dir,unsigned &t,unsigne
   n=pack(reference.rotate(N,current));
   uv=detail_uv;
 }
+static __forceinline__ __device__ unsigned shadow(float3 eye,float3 dir,float z){
+  const float eps=fmaxf(1.e-7f,z*3.e-5f);
+  const float3 origin=mad(dir,z-eps,eye);
+  float3 L=xyz(view.light);
+  if(view.lighting==1)L=sub(L,origin);
+  unsigned occluded=1,through=__float_as_uint(1.f);
+  optixTrace(view.root,origin,L,eps*(view.lighting==1?rsqrtf(fmaxf(1.e-20f,dot3(L,L))):1),
+    view.lighting==1?.9999f:1.e28f,0,1,
+    OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT|OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,0,1,0,occluded,through);
+  return occluded?15u:__float2uint_rn(15*(1-__uint_as_float(through)));
+}
 extern "C" __global__ void __raygen__camera(){
   const uint3 p=optixGetLaunchIndex(),size=optixGetLaunchDimensions();
   const float x=(2.f*p.x+1)/size.x-1,y=(2.f*p.y+1)/size.y-1;
   const float3 eye=xyz(view.eye),dir=mad(xyz(view.right),x,mad(xyz(view.up),y,xyz(view.forward)));
-  unsigned t=0,n=0,id=0,uv=0;
-  optixTrace(view.root,eye,dir,view.near_z,1.e28f,0,1,OPTIX_RAY_FLAG_NONE,0,1,0,t,n,id,uv);
-  if(t&0x80000000u)shade_pose(dir,t,n,id,uv);
-  if(t&&view.lighting){
-    const float z=__uint_as_float(t),eps=fmaxf(1.e-7f,z*3.e-5f);
-    const float3 origin=mad(dir,z-eps,eye);
-    float3 L=xyz(view.light);
-    if(view.lighting==1)L=sub(L,origin);
-    unsigned occluded=1;
-    optixTrace(view.root,origin,L,eps*(view.lighting==1?rsqrtf(fmaxf(1.e-20f,L.x*L.x+L.y*L.y+L.z*L.z)):1),
-      view.lighting==1?.9999f:1.e28f,0,1,
-      OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT|OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,0,1,0,occluded);
-    if(occluded)id|=0x80000000u;
+  auto *output=((uint4*)view.output)+p.y*size.x+p.x;
+  float start=view.near_z,remaining=1;
+  for(unsigned layer=0;layer<view.layers;++layer){
+    unsigned t=layer&&layer+1==view.layers?0xffffffffu:0,n=0,id=0,uv=0;
+    optixTrace(view.root,eye,dir,start,1.e28f,0,1,OPTIX_RAY_FLAG_NONE,0,1,0,t,n,id,uv);
+    if(!t){*output=make_uint4(0,0,0,0);break;}
+    if(t&0x80000000u)shade_pose(dir,t,n,id,uv);
+    unsigned alpha=255;
+    if(view.layers>1){
+      const auto &m=((const Material*)view.materials)[id];
+      const float a=opacity(m,make_float2(__half2float(__ushort_as_half(uv&65535)),__half2float(__ushort_as_half(uv>>16))));
+      alpha=__float2uint_rn(a*255);
+      remaining*=1-a;
+      if(remaining<.5f/255)alpha=255;
+    }
+    const unsigned shade=view.lighting?shadow(eye,dir,__uint_as_float(t)):0;
+    *output=make_uint4(t,n,id|(alpha<<20)|(shade<<28),uv);
+    if(alpha==255)break;
+    output+=size.x*size.y;
+    start=__uint_as_float(t+1);
   }
-  ((uint4*)view.output)[p.y*size.x+p.x]=make_uint4(t,n,id,uv);
 }

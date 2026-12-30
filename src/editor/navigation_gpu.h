@@ -12,6 +12,7 @@ class Gpu {
   GLuint textures_[texture_count]{},material_=0,fbo_[3]{},geometry_=0,lighting_=0,preview_=0;
   int width_=0,height_=0,anchor_width_=0,anchor_height_=0;
   Lighting light_;
+  PreviewHair hair_;
   struct View {
     uint64_t epoch=0;
     Vec3 eye;
@@ -30,6 +31,7 @@ class Gpu {
   uint64_t rendered_=0,reference_epoch_=0;
   bool calibrated_=false;
   RayViewport *rays_=nullptr;
+  GLuint hits_=0;
   std::shared_ptr<RayMaterials> ray_materials_;
   bool moved_=false;
   NavigationRim rim_;
@@ -90,7 +92,7 @@ public:
       glBindBuffer(GL_ARRAY_BUFFER,ids[vertex]);
       for(int a=0;a<7;++a)glEnableVertexAttribArray(a);
       glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);
-      glVertexAttribPointer(1,3,GL_BYTE,GL_TRUE,sizeof(Vertex),reinterpret_cast<void *>(offsetof(Vertex,normal)));
+      glVertexAttribPointer(1,4,GL_BYTE,GL_TRUE,sizeof(Vertex),reinterpret_cast<void *>(offsetof(Vertex,normal)));
       glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void *>(offsetof(Vertex,uv)));
       glVertexAttribIPointer(3,1,GL_UNSIGNED_INT,sizeof(Vertex),reinterpret_cast<void *>(offsetof(Vertex,material)));
       glBindBuffer(GL_ARRAY_BUFFER,ids[transform]);
@@ -181,13 +183,24 @@ private:
     sampler(geometry_,"maps",maps,GL_TEXTURE_2D_ARRAY);sampler(geometry_,"paints",paints,GL_TEXTURE_BUFFER);
     if(rays_){
       glActiveTexture(GL_TEXTURE0+base);
-      glBindTexture(GL_TEXTURE_BUFFER,rays_->trace(*camera,width_,height_,light_,*ray_materials_));
+      hits_=rays_->trace(*camera,width_,height_,light_,*ray_materials_,hair_.card_width());
+      glBindTexture(GL_TEXTURE_BUFFER,hits_);
       glUniform1i(glGetUniformLocation(geometry_,"hits"),base);
       glUniform1i(glGetUniformLocation(geometry_,"width"),width_);
+      glUniform1i(glGetUniformLocation(geometry_,"height"),height_);
       glUniform1f(glGetUniformLocation(geometry_,"near_z"),v.z);
       glDrawArrays(GL_TRIANGLES,0,3);
       return;
     }
+    if(layer<0){
+      const GLfloat clear[]={0,0,0,0};
+      glClearBufferfv(GL_COLOR,0,clear);glClearBufferfv(GL_COLOR,1,clear);
+    }
+    const auto pass=glGetUniformLocation(geometry_,"pass");
+    glUniform1f(glGetUniformLocation(geometry_,"strand_width"),hair_.width);
+    glUniform1f(glGetUniformLocation(geometry_,"card_width"),hair_.card_width());
+    glUniform1i(pass,layer<0?0:2);
+    glUniform1f(glGetUniformLocation(geometry_,"pixel"),layer<0?v.x/width_:0.f);
     matrix(glGetUniformLocation(geometry_,"axes"),v.axes);
     vector(glGetUniformLocation(geometry_,"eye"),v.eye);
     glUniform2f(glGetUniformLocation(geometry_,"extent"),v.x,v.y);
@@ -202,19 +215,38 @@ private:
       return z+s.radius>v.z&&std::abs(dot(v.axes[0]))<=v.x*z+s.radius*rx&&
              std::abs(dot(v.axes[1]))<=v.y*z+s.radius*ry;
     };
+    struct Transparent {const Buffers *mesh;const Batch *batch;int index;float distance;};
+    std::vector<Transparent> transparent;
     for(const auto *mesh:{&scene_,&crowds_}){
       if(!mesh->triangles)continue;
       glBindVertexArray(mesh->vao);
       for(const auto &b:mesh->batches){
         int start=b.transform;
         for(int i=start;i<=b.transform+b.instances;++i){
-          if(i<b.transform+b.instances&&visible(mesh->spheres[i]))continue;
+          if(i<b.transform+b.instances&&visible(mesh->spheres[i])){
+            if(layer<0&&b.translucent){
+              const auto d=mesh->spheres[i].center-v.eye,f=v.axes[2];
+              transparent.push_back({mesh,&b,i,d.x*f.x+d.y*f.y+d.z*f.z});
+            }
+            continue;
+          }
           if(i>start)glDrawElementsInstancedBaseInstance(GL_TRIANGLES,b.count,GL_UNSIGNED_INT,
             reinterpret_cast<void *>(size_t(b.first)*sizeof(uint32_t)),i-start,start);
           start=i+1;
         }
       }
     }
+    if(transparent.empty())return;
+    // 先写完所有实心表面，再从远到近合成含透明材质的实例。
+    std::stable_sort(transparent.begin(),transparent.end(),[](const auto &a,const auto &b){return a.distance>b.distance;});
+    glUniform1i(pass,1);glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);
+    glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+    for(const auto &draw:transparent){
+      glBindVertexArray(draw.mesh->vao);
+      glDrawElementsInstancedBaseInstance(GL_TRIANGLES,draw.batch->count,GL_UNSIGNED_INT,
+        reinterpret_cast<void *>(size_t(draw.batch->first)*sizeof(uint32_t)),1,draw.index);
+    }
+    glDisable(GL_BLEND);
   }
   // 只有投影物或灯光改变时才重建深度层。
   void build_shadows(){
@@ -254,6 +286,9 @@ private:
     sampler(lighting_,"shadow_map",shadows,GL_TEXTURE_2D_ARRAY);
     sampler(lighting_,"brdf",brdf);
     auto loc=[&](const char *key){return glGetUniformLocation(lighting_,key);};
+    sampler(lighting_,"maps",maps,GL_TEXTURE_2D_ARRAY);sampler(lighting_,"paints",paints,GL_TEXTURE_BUFFER);
+    glActiveTexture(GL_TEXTURE0+texture_count);glBindTexture(GL_TEXTURE_BUFFER,hits_);
+    glUniform1i(loc("hits"),texture_count);
     glUniform1i(loc("measuring"),measuring);
     glUniform1i(loc("ray_surface"),rays_!=nullptr);
     glUniform1i(loc("rim_pass"),measuring?0:rim_.count);
@@ -313,7 +348,7 @@ public:
     *this=Gpu{};
   }
   PreviewPaint paint(std::span<const uint32_t> palette)const{
-    return {preview_,textures_[maps],textures_[paints],palette};
+    return {preview_,textures_[maps],textures_[paints],palette,hair_};
   }
   void attach(){
     State state;
@@ -407,6 +442,10 @@ public:
     return true;
   }
   void scene_updated(){rendered_=reference_epoch_=0;rim_={};}
+  void set_hair(PreviewHair hair){
+    if(hair_==hair)return;
+    hair_=hair;scene_updated();
+  }
   void set_headlamp(float gain){
     if(light_.headlamp==gain)return;
     light_.headlamp=gain;calibrated_=false;scene_updated();

@@ -338,11 +338,13 @@ void Renderer::run(std::stop_token stop) {
       return result;
     };
     ViewportQuality quality;int applied_percent=0;
+    float applied_strand_width=0;
     int camera_width=0,camera_height=0;
     auto set_quality=[&](bool moving) {
       preview=moving;params.samples=moving?2:sampling_.samples;
       const auto [width,height]=render_size(window_->width,window_->height,quality.percent,moving);
       buffers.width=buffers.full_width=width;buffers.height=buffers.full_height=height;applied_percent=quality.percent;
+      applied_strand_width=quality.hair.width;
     };
     Snapshot desired;InstanceGrounds applied_instance_ground;bool edit_affects_render=false;
     RenderEditQueue queued;bool clay_wait=false,ragdoll_resume_pending=false,ragdoll_return_frame=false;uint64_t gpu_revision=0;
@@ -381,6 +383,7 @@ void Renderer::run(std::stop_token stop) {
       const bool ragdoll_clay=ragdoll_view.clay;
       {std::lock_guard lock(mutex_);document=document_;if(document&&(desired.generation!=snapshot_.generation||desired.revision!=snapshot_.revision)){desired=snapshot_;source_lights=desired.lights;}selected_group=selected_group_;width=requested_width_;height=requested_height_;selected_target=selected_target_;selected_joint=selected_joint_;selections=selections_;selection_generation=selection_generation_;retry=retry_resources_;editing=edit_active_&&snapshot_.revision>=interaction_revision_;preview_until=edit_preview_until_;resize_until=resize_preview_until_;pose_pins=pose_pins_;ik_allowed=ik_allowed_;}
       {std::lock_guard lock(mutex_);powerpose=powerpose_input_;gizmo_settings=gizmo_settings_;quality=quality_;}
+      navigation.set_hair(quality.hair);
       {std::lock_guard lock(mutex_);cloud_edit_until=cloud_edit_until_;
         shutdown_capture=capture_&&capture_->layer==CaptureLayer::shutdown_thumbnail&&
           capture_->generation==desired.generation&&capture_->revision==desired.revision;}
@@ -980,9 +983,11 @@ void Renderer::run(std::stop_token stop) {
       const bool resume=retained&&now()-camera.input_seconds>=.05&&(!preview||telemetry_.displayed_epoch.load()>=epoch);
       // 只有机位在变时才允许合并。场景编辑、几何细化和分辨率变更必须按原顺序提交。
       const auto input_time=now();
-      const bool resolution_changed=quality.percent!=applied_percent;
+      // 曲线半径需要重新发布预览几何，贴片模式只更新显示着色器。
+      const bool view_changed=quality.percent!=applied_percent||
+        (quality.hair.width!=applied_strand_width&&adapter->stats().curves!=0);
       const bool can_combine=navigation.ready()&&!physics_commit.valid()&&!queued.pending&&
-        !edit_pending&&!editing&&!size_changed&&!resolution_changed&&input_time>=resize_until&&
+        !edit_pending&&!editing&&!size_changed&&!view_changed&&input_time>=resize_until&&
         !clay_wait&&!ragdoll_clay&&!pose_recovery.active&&!refine_pending&&
         applied_revision==desired.revision&&gpu_revision==applied_revision;
       // 有人群批次时，首条输入也直接用实时几何。提交光追小图会同步等上一次采样取消。
@@ -995,7 +1000,7 @@ void Renderer::run(std::stop_token stop) {
       bool wanted_preview=navigation_preview||(!clay_wait&&!pose_recovery.active&&((edit_affects_render&&(editing||now()<preview_until))||
         (edit_pending&&!state.pending_payloads&&state.resource_error.empty())));
       if(clay_wait)wanted_preview=false;
-      const bool quality_changed=!ragdoll_clay&&(wanted_preview!=preview||resolution_changed);
+      const bool quality_changed=!ragdoll_clay&&(wanted_preview!=preview||view_changed);
       ir::Delta delta;bool new_render_edit=false,subdivision_edit=false,material_layout_edit=false,refinement_finished=false;
       const bool crowd_pending=crowd_ready&&!navigation_preview;
       std::unique_ptr<crowd::LodWorker::Result> crowd_result;
@@ -1008,7 +1013,7 @@ void Renderer::run(std::stop_token stop) {
       std::vector<ir::SubdivisionSettings> previous_subdivision;
       // 进入预览时允许取消尚未出图的完整渲染；预览之间仍等待出图，防止连续输入饿死渲染。
       if(!combine_camera&&(quality_changed || size_changed || camera.epoch!=camera_epoch || edit_pending || city_pending || crowd_pending || water_pending) &&
-         (ragdoll_clay||edit_pending||clay_wait||resolution_changed||(wanted_preview&&!preview)||(settled&&camera.epoch!=camera_epoch)||((telemetry_.displayed_epoch.load()>=epoch||
+         (ragdoll_clay||edit_pending||clay_wait||view_changed||(wanted_preview&&!preview)||(settled&&camera.epoch!=camera_epoch)||((telemetry_.displayed_epoch.load()>=epoch||
            (pose_recovery.active&&display->drawn_frame().epoch>=epoch))&&session->ready_to_reset()))) {
         if(desired.generation==current->generation && desired.revision!=attempted_revision && now()>=cloud_edit_until) {
           try {
@@ -1129,7 +1134,7 @@ void Renderer::run(std::stop_token stop) {
         if(!camera_only_update&&(refine_pending||!delta.meshes.empty()||!delta.instances.empty()||!delta.visibility.empty()||!delta.grafts.empty()||!delta.masks.empty()))clay_wait=true;
         if(clay_wait)wanted_preview=false;
         if(subdivision_edit&&queued_subdivision_before.empty())queued_subdivision_before=previous_subdivision;
-        if((!ragdoll_clay&&(wanted_preview!=preview||resolution_changed))||new_render_edit||delta.camera)queued.merge(delta,subdivision_edit||material_layout_edit);
+        if(quality_changed||new_render_edit||delta.camera)queued.merge(delta,subdivision_edit||material_layout_edit);
         state.applied_revision=applied_revision;
       }
       if(auto result=water_lod.take();result&&result->ticket==water_ticket&&water_revision==desired.revision&&(!automatic_water||water_camera_epoch==camera.epoch)){

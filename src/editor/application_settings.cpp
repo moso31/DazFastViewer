@@ -17,6 +17,9 @@ ApplicationSettings ApplicationSettings::load(const QString &file) {
   value.viewport.reconstruction=s->value("viewport/reconstruction","bicubic").toString()=="bilinear"?Reconstruction::bilinear:Reconstruction::bicubic;
   const float sharpen=s->value("viewport/sharpenStrength",s->value("viewport/sharpenPercent",0).toFloat()/100.f).toFloat();
   value.viewport.sharpen=std::isfinite(sharpen)?std::clamp(sharpen,0.f,max_viewport_sharpen):0.f;
+  const float width=s->value("viewport/strandWidth",value.viewport.hair.width).toFloat();
+  if(std::isfinite(width)&&width>0)value.viewport.hair.width=width;
+  value.viewport.hair.strand_cards=s->value("viewport/strandCards",false).toBool();
   const int limit=s->value("render/textureLimit",0).toInt();
   for(int supported:{0,512,1024,2048,4096}) if(limit==supported) value.render.texture_limit=limit;
   value.render.transparent_bounces=std::clamp(s->value("render/transparentBounces",32).toInt(),1,32);
@@ -38,12 +41,15 @@ ApplicationSettings ApplicationSettings::load(const QString &file) {
 void ApplicationSettings::save(const QString &file) const {
   const auto lod=nlohmann::json(skin_lod).dump();
   if(ui_percent<50||ui_percent>200||viewport.percent<50||viewport.percent>100||!std::isfinite(viewport.sharpen)||viewport.sharpen<0||viewport.sharpen>max_viewport_sharpen||
+     !std::isfinite(viewport.hair.width)||viewport.hair.width<=0||
      (render.texture_limit!=0&&render.texture_limit!=512&&render.texture_limit!=1024&&render.texture_limit!=2048&&render.texture_limit!=4096)||
      render.transparent_bounces<1||render.transparent_bounces>32||!std::isfinite(view_cache_mb)||view_cache_mb<0) throw std::runtime_error("应用设置超出可用范围");
   auto s=storage(file);
   s->setValue("ui/scalePercent",ui_percent);s->setValue("viewport/renderPercent",viewport.percent);
   s->setValue("viewport/reconstruction",viewport.reconstruction==Reconstruction::bilinear?"bilinear":"bicubic");
   s->setValue("viewport/sharpenStrength",viewport.sharpen);
+  s->setValue("viewport/strandWidth",viewport.hair.width);
+  s->setValue("viewport/strandCards",viewport.hair.strand_cards);
   s->setValue("render/textureLimit",render.texture_limit);s->setValue("render/transparentBounces",render.transparent_bounces);
   s->setValue("render/subsurface",render.subsurface);s->setValue("render/bumpAndNormal",render.bump_and_normal);
   s->remove("render/viewCacheMultiplier");

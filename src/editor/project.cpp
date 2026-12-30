@@ -122,6 +122,15 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
   note(display,QStringLiteral("界面缩放只调整文字和控件。渲染倍率 50% 对应约四分之一像素，可更快刷新，但细节较少。"));
   auto *reset_ui=new QPushButton(QStringLiteral("界面恢复 100%"));reset_ui->setObjectName("UiZoomReset");auto *reset_view=new QPushButton(QStringLiteral("渲染倍率恢复 100%"));
   display->addRow(reset_ui,reset_view);QObject::connect(reset_ui,&QPushButton::clicked,&dialog,[=]{ui_percent->setValue(100);});QObject::connect(reset_view,&QPushButton::clicked,&dialog,[=]{percent->setValue(100);});
+  auto *strand_width=parameter_widgets::number("ViewportStrandWidth",true);
+  strand_width->setDecimals(2);strand_width->setMinimum(.01);strand_width->setSuffix(QStringLiteral(" ×"));
+  strand_width->setValue(application.viewport.hair.width);
+  display->addRow(QStringLiteral("实时发丝粗细"),strand_width);
+  auto *cards=new QComboBox;cards->setObjectName("ViewportHairCards");
+  cards->addItems({QStringLiteral("原始遮罩"),QStringLiteral("发丝模式（跟随粗细）")});
+  cards->setCurrentIndex(application.viewport.hair.strand_cards?1:0);
+  display->addRow(QStringLiteral("实时贴片头发"),cards);
+  note(display,QStringLiteral("曲线发丝默认加粗至 6 倍，1 倍为原始宽度。贴片头发默认使用原始镂空遮罩，发丝模式下可随粗细调整覆盖范围和透光度。仅影响实时预览。"));
   auto *textures=new QFormLayout(section(render,"textures",QStringLiteral("纹理精度")));
   auto *limit=new QComboBox;limit->setObjectName("RenderTextureLimit");for(int size:{512,1024,2048,4096,0}) limit->addItem(size?QString::number(size):QStringLiteral("无限制"),size);
   limit->setCurrentIndex(std::max(0,limit->findData(application.render.texture_limit)));textures->addRow(QStringLiteral("纹理最大分辨率"),limit);
@@ -175,6 +184,7 @@ bool edit_project_settings(QWidget *parent,ProjectSettings &settings,Application
     try {
       auto updated=settings;updated.parameter_settings=numeric->local;updated.content_roots.clear();for(int i=0;i<list->count();++i) updated.content_roots.append(list->item(i)->text());updated.content_roots=ProjectSettings::normalize(updated.content_roots);
       auto preferences=application;preferences.ui_percent=ui_percent->value();preferences.viewport={percent->value(),filter->currentIndex()==0?Reconstruction::bicubic:Reconstruction::bilinear,sharpen->value()/100.f};
+      preferences.viewport.hair={float(strand_width->value()),cards->currentIndex()==1};
       updated.history_limit=history_limit->value();
       preferences.view_cache_mb=capacity->value();
       preferences.skin_lod=lod->value();

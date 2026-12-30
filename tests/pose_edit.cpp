@@ -46,6 +46,13 @@ static void pose_surface(){
     }
   }
   m.hidden_polygons={1};cloth.positions[0].z+=.1f;
+  cloth.curves={{{0,1},0}};
+  check(surface.build(pose,reference,groups,palette,{})&&surface.replaced.contains(1)&&
+        std::abs(surface.strands.at(1).value[11]-.1f)<1.e-6f,"混合网格的发根没有随姿势移动");
+  cloth.triangles.clear();
+  check(surface.build(pose,reference,groups,palette,{})&&!surface.replaced.contains(1)&&
+        surface.vertices.size()==6&&surface.strands.contains(1),"纯发丝生成了多余的三角面代理");
+  cloth.curves.clear();cloth.triangles={{{0,1,2}}};
   check(surface.build(pose,reference,groups,palette,{})&&surface.triangles.size()==2&&
         surface.triangles.back().material==11&&surface.triangles.back().vertices[0]==6,"衣物、遮罩或材质索引错误");
   p.pop_back();check(!surface.build(pose,reference,groups,palette,{}),"接受了不完整的控制网格");

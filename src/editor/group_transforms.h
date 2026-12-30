@@ -97,7 +97,11 @@ inline ir::Mesh group_proxy(const ir::Scene &scene,const std::vector<uint32_t> &
     for(const auto &triangle:mesh.triangles){if(!mesh.draws(triangle))continue;auto t=triangle;for(auto &v:t.vertices)v+=first;
       t.material_slot=t.material_slot<instance.materials.size()?instance.materials[t.material_slot]:UINT32_MAX;
       result.triangles.push_back(t);}
-    for(auto curve:mesh.curves){for(auto &v:curve.vertices)v+=first;result.curves.push_back(std::move(curve));}
+    for(auto curve:mesh.curves){
+      for(auto &v:curve.vertices)v+=first;
+      curve.material_slot=curve.material_slot<instance.materials.size()?instance.materials[curve.material_slot]:UINT32_MAX;
+      result.curves.push_back(std::move(curve));
+    }
   }
   return result;
 }

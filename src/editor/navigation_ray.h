@@ -26,7 +26,7 @@ class RayViewport {
 public:
   RayViewport();
   ~RayViewport();
-  void sync(ccl::Device &,const CyclesAdapter &,uint64_t epoch,Telemetry &,std::span<const uint32_t> actors);
+  void sync(ccl::Device &,const CyclesAdapter &,uint64_t epoch,Telemetry &,std::span<const uint32_t> actors,float strand_width);
   void release(bool context);
   bool unavailable()const;
   void disable();
@@ -39,7 +39,7 @@ public:
   uint64_t revision()const;
   // CUDA 只写当前帧的屏幕空间命中记录。返回 GL_TEXTURE_BUFFER 的纹理名。
   std::shared_ptr<RayMaterials> materials(const Prepared &);
-  unsigned trace(const CameraState &,int w,int h,const Lighting &,const RayMaterials &);
+  unsigned trace(const CameraState &,int w,int h,const Lighting &,const RayMaterials &,float card_width);
   bool move(std::span<const uint32_t> instances,const ir::Transform &delta,
             std::span<const ir::Instance> placements={},const Pose *pose=nullptr);
   void reset_move();

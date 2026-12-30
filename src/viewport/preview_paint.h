@@ -1,4 +1,5 @@
 #pragma once
+#include "viewport/quality.h"
 #include <cstdint>
 #include <span>
 
@@ -7,5 +8,6 @@ namespace dfv {
 struct PreviewPaint {
   unsigned program=0,maps=0,paints=0;
   std::span<const uint32_t> palette;
+  PreviewHair hair;
 };
 }
