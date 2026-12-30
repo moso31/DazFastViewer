@@ -29,7 +29,16 @@ struct Profile {
   double labia_minora_rim_um=100,labia_minora_rim_width_mm=1.6,labia_minora_folds_um=48,labia_minora_pigment=1;
   double clitoral_hood_folds_um=55,clitoral_glans_relief_um=8,clitoral_glans_roughness=1;
   double labia_stretch_um=34,labia_pebble_um=16,clitoral_junction_um=42;
-  double vaginal_folds_um=280,vaginal_wrinkles_um=85,vaginal_introitus_um=200,cervical_folds_um=320;
+  double wall_strength=.8,wall_seed=8327,wall_variation=.92,wall_wetness=1;
+  double wall_outer_mix=.85,wall_fade_mm=8,wall_pelvis_strength=1;
+  // 保留已有的四个场景键和振幅单位。前两项分别控制厘米和毫米层。
+  double vaginal_folds_um=1200,vaginal_wrinkles_um=220,vaginal_introitus_um=200,cervical_folds_um=320;
+  double wall_cm_width=1.05,wall_cm_net=1,wall_cm_pleat=.83,wall_cm_sac=.71;
+  double wall_mm_width=1.6,wall_mm_net=1,wall_mm_pleat=.83,wall_mm_sac=.71;
+  double wall_micro_width_um=145,wall_micro_height_um=22,wall_micro_net=1,wall_micro_pleat=.83,wall_micro_sac=.71;
+  double wall_grain_width_um=24,wall_grain_height_um=3.2,wall_grain_net=1,wall_grain_pleat=.83,wall_grain_sac=.71;
+  // 短丝跨越相邻褶峰，长丝跨越管腔。分别限制跨度，避免把同侧短丝拉成跨壁长度。
+  double wall_strand_density=1,wall_strand_diameter_um=65,wall_strand_span_mm=5,wall_bridge_span_mm=34;
   bool operator==(const Profile &)const=default;
 };
 using Profiles=std::map<uint32_t,Profile>;
@@ -122,10 +131,39 @@ inline constexpr Field fields[]={
   {"labia_stretch_um","女性外生殖结构","阴唇过渡拉伸纹理（微米）",&Profile::labia_stretch_um,220,1},
   {"labia_pebble_um","女性外生殖结构","阴唇鸡皮疙瘩起伏（微米）",&Profile::labia_pebble_um,120,1},
   {"clitoral_junction_um","女性外生殖结构","阴蒂上方交汇褶皱（微米）",&Profile::clitoral_junction_um,200,1},
-  {"vaginal_folds_um","女性内壁结构","阴道内壁主褶（微米）",&Profile::vaginal_folds_um,900,2},
-  {"vaginal_wrinkles_um","女性内壁结构","阴道内壁细皱纹（微米）",&Profile::vaginal_wrinkles_um,400,1},
-  {"vaginal_introitus_um","女性内壁结构","阴道口向内收束褶（微米）",&Profile::vaginal_introitus_um,500,2},
-  {"cervical_folds_um","女性内壁结构","宫颈与穹窿褶皱（微米）",&Profile::cervical_folds_um,900,2},
+  {"wall_strength","女性内壁结构","内壁起伏倍率",&Profile::wall_strength,2,.02},
+  {"wall_seed","女性内壁结构","内壁随机种子",&Profile::wall_seed,10000,1},
+  {"wall_variation","女性内壁结构","自然混合变化",&Profile::wall_variation,1.5,.02},
+  {"wall_outer_mix","女性内壁结构","外侧混合比例",&Profile::wall_outer_mix,1,.01},
+  {"wall_pelvis_strength","女性内壁结构","Pelvis 中央褶皱强度",&Profile::wall_pelvis_strength,3,.05},
+  {"wall_fade_mm","女性内壁结构","边缘过渡宽度（毫米）",&Profile::wall_fade_mm,20,.1},
+  {"wall_cm_width","女性内壁结构/厘米层","大褶宽度（厘米）",&Profile::wall_cm_width,2.5,.05},
+  {"vaginal_folds_um","女性内壁结构/厘米层","大褶隆起（微米）",&Profile::vaginal_folds_um,6500,50},
+  {"wall_cm_net","女性内壁结构/厘米层","厘米层 · 网状交错",&Profile::wall_cm_net},
+  {"wall_cm_pleat","女性内壁结构/厘米层","厘米层 · 层叠褶皱",&Profile::wall_cm_pleat},
+  {"wall_cm_sac","女性内壁结构/厘米层","厘米层 · 囊状隆起",&Profile::wall_cm_sac},
+  {"wall_mm_width","女性内壁结构/毫米层","次褶宽度（毫米）",&Profile::wall_mm_width,5,.05},
+  {"vaginal_wrinkles_um","女性内壁结构/毫米层","次褶隆起（微米）",&Profile::vaginal_wrinkles_um,900,5},
+  {"wall_mm_net","女性内壁结构/毫米层","毫米层 · 网状交错",&Profile::wall_mm_net},
+  {"wall_mm_pleat","女性内壁结构/毫米层","毫米层 · 层叠褶皱",&Profile::wall_mm_pleat},
+  {"wall_mm_sac","女性内壁结构/毫米层","毫米层 · 囊状隆起",&Profile::wall_mm_sac},
+  {"wall_micro_width_um","女性内壁结构/微米层","微褶宽度（微米）",&Profile::wall_micro_width_um,500,1},
+  {"wall_micro_height_um","女性内壁结构/微米层","微褶隆起（微米）",&Profile::wall_micro_height_um,65,.5},
+  {"wall_micro_net","女性内壁结构/微米层","微米层 · 网状交错",&Profile::wall_micro_net},
+  {"wall_micro_pleat","女性内壁结构/微米层","微米层 · 层叠褶皱",&Profile::wall_micro_pleat},
+  {"wall_micro_sac","女性内壁结构/微米层","微米层 · 囊状隆起",&Profile::wall_micro_sac},
+  {"wall_grain_width_um","女性内壁结构/微米细纹","细纹宽度（微米）",&Profile::wall_grain_width_um,80,.5},
+  {"wall_grain_height_um","女性内壁结构/微米细纹","细纹隆起（微米）",&Profile::wall_grain_height_um,12,.1},
+  {"wall_grain_net","女性内壁结构/微米细纹","细纹 · 网状交错",&Profile::wall_grain_net},
+  {"wall_grain_pleat","女性内壁结构/微米细纹","细纹 · 层叠褶皱",&Profile::wall_grain_pleat},
+  {"wall_grain_sac","女性内壁结构/微米细纹","细纹 · 囊状隆起",&Profile::wall_grain_sac},
+  {"wall_wetness","女性内壁结构/黏液","表面湿润度",&Profile::wall_wetness,2,.02},
+  {"wall_strand_density","女性内壁结构/黏液","黏液拉丝密度",&Profile::wall_strand_density,4,.05},
+  {"wall_strand_diameter_um","女性内壁结构/黏液","拉丝直径（微米）",&Profile::wall_strand_diameter_um,250,1},
+  {"wall_strand_span_mm","女性内壁结构/黏液","褶间最大跨度（毫米）",&Profile::wall_strand_span_mm,12,.1},
+  {"wall_bridge_span_mm","女性内壁结构/黏液","管道跨壁最大跨度（毫米）",&Profile::wall_bridge_span_mm,50,.5},
+  {"vaginal_introitus_um","女性内壁结构/两端过渡","入口收束（微米）",&Profile::vaginal_introitus_um,500,2},
+  {"cervical_folds_um","女性内壁结构/两端过渡","穹窿分瓣（微米）",&Profile::cervical_folds_um,900,2},
   {"pore_depth","毛孔与汗孔","毛孔凹陷深度",&Profile::pore_depth,16},
   {"pore_rim","毛孔与汗孔","孔缘隆起高度",&Profile::pore_rim},
   {"pore_width","毛孔与汗孔","孔口宽度",&Profile::pore_width},

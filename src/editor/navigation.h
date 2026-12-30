@@ -158,7 +158,9 @@ public:
       if(!fallback_&&requested_.scene==generation&&!shading_.materials.empty()){
         const auto in=navigation::material_input(scene);
         reuse=in.materials==shading_.materials&&in.palette==shading_.palette&&in.files==shading_.files&&
-              in.options==shading_.options&&in.ambient==shading_.ambient&&in.lighting.lights==shading_.lighting.lights;
+              ir::same_environment_except_headlamp(in.options,shading_.options)&&
+              in.ambient==shading_.ambient&&in.lighting.lights==shading_.lighting.lights;
+        if(reuse)gpu_.set_headlamp(ir::headlamp_gain(scene.options,scene.lights));
       }
       if(reuse){
         // 几何更新不会使正在解码的贴图失效。等待新快照后再允许呈现。
@@ -199,6 +201,8 @@ public:
           auto data=task_.get();
           if(building_==key&&!stop_.stop_requested()&&data.triangles()){
             gpu_.release(true);gpu_=std::move(data);gpu_.attach();flat_=building_flat_;
+            // 后台贴图尚在上传时，头灯也可能已编辑，始终使用最新值。
+            gpu_.set_headlamp(ir::headlamp_gain(scene.options,scene.lights));
             if(!gpu_.ray_traced())uploaded_=key;
           }else data.release(true);
         }catch(const std::exception &e){

@@ -1239,12 +1239,12 @@ class Editor final:public EditorWindow {
     if(selected_water()||selected_cloud()||selected_liquid()||!selected_crowd_id().empty()){parameters_->bind(nullptr,nullptr);return;}
     const auto &values=snapshot_.values[size_t(index)];
     std::vector<ParameterControl> controls;
-    auto add_skin=[this,&controls](size_t owner,SkinScope scope,bool female_graft=false){
+    auto add_skin=[this,&controls](size_t owner,SkinScope scope,bool female_graft=false,bool wall=false){
       append_skin_controls(controls,[this,owner]{return snapshot_.values.at(owner).micro_skin;},
         [this,owner](const skin::Profile &p,const std::string &name){
           auto &value=snapshot_.values.at(owner).micro_skin;if(value==p)return;
           auto edit=history_edit(QStringLiteral("调整皮肤微观细节 · ")+text(name));value=p;send();
-        },scope,female_graft);
+        },scope,female_graft,wall);
     };
     if(runtime::local_surface(joint)){
       selection_->setText(text(target.label)+(joint==runtime::left_areola?QStringLiteral(" / 左乳头与乳晕"):QStringLiteral(" / 右乳头与乳晕")));
@@ -1265,20 +1265,26 @@ class Editor final:public EditorWindow {
       const auto &instance=scene.instances.at(target.instance);
       const auto &mesh=scene.meshes.at(instance.mesh);
       auto female=[](skin::GraftKind kind){return kind==skin::GraftKind::g8_female||kind==skin::GraftKind::golden_palace;};
+      auto wall=[](skin::GraftKind kind,const auto &m){
+        return kind==skin::GraftKind::golden_palace&&std::find(m.material_slots.begin(),m.material_slots.end(),"GP_Vagina")!=m.material_slots.end();
+      };
       if(skin::figure(mesh)){
-        const bool has_female=std::any_of(scene.instances.begin(),scene.instances.end(),[&](const auto &part){
-          if(part.graft_source!=int(target.instance)||part.shell_source>=0)return false;
+        bool has_female=false,has_wall=false;
+        for(const auto &part:scene.instances){
+          if(part.graft_source!=int(target.instance)||part.shell_source>=0)continue;
           const auto &attachment=scene.meshes.at(part.mesh);
-          return female(skin::locate_graft(attachment,attachment.positions).kind);
-        });
-        add_skin(index,SkinScope::figure,has_female);
+          const auto kind=skin::locate_graft(attachment,attachment.positions).kind;
+          has_female|=female(kind);
+          has_wall|=wall(kind,attachment);
+        }
+        add_skin(index,SkinScope::figure,has_female,has_wall);
       }else if(const auto kind=skin::locate_graft(mesh,mesh.positions).kind;
                instance.graft_source>=0&&instance.shell_source<0&&kind!=skin::GraftKind::none){
         // 从附件节点编辑时也只改宿主的 Profile，不在附件里保存第二份。
         const auto &targets=document_->catalog.targets;
         const auto owner=std::find_if(targets.begin(),targets.end(),[&](const auto &t){return t.instance==uint32_t(instance.graft_source);});
         if(owner!=targets.end()&&skin::figure(scene.meshes.at(scene.instances.at(owner->instance).mesh)))
-          add_skin(size_t(owner-targets.begin()),SkinScope::genital,female(kind));
+          add_skin(size_t(owner-targets.begin()),SkinScope::genital,female(kind),wall(kind,mesh));
       }
       controls.push_back(local_shadow_control([this,index]{return double(snapshot_.values.at(size_t(index)).local_shadow);},[this,index](double v){auto edit=history_edit(QStringLiteral("修改局部阴影查询"));snapshot_.values.at(size_t(index)).local_shadow=v!=0;send();}));
       if(growth_character(*document_,size_t(index)))for(bool torso:{false,true})controls.push_back(garment_iterations_control(torso,

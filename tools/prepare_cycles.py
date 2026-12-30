@@ -240,7 +240,22 @@ KERNEL_STRUCT_MEMBER(background, float4, dfv_fog_settings)""")
     replace("src/kernel/CMakeLists.txt", "set(SRC_KERNEL_INTEGRATOR_HEADERS", "set(SRC_KERNEL_INTEGRATOR_HEADERS\n  integrator/dfv_matte_fog.h\n  integrator/dfv_fog_column.h")
     for path in ("src/kernel/integrator/shade_surface.h", "src/kernel/integrator/shade_background.h", "src/kernel/integrator/shade_light.h"):
         replace(path, "CCL_NAMESPACE_BEGIN", '#include "kernel/integrator/dfv_matte_fog.h"\n\nCCL_NAMESPACE_BEGIN')
+    # 同轴头灯只依赖相机。复用 KernelCamera 的三个填充字，保持设备布局不变。
+    replace("src/scene/camera.h", "  NODE_SOCKET_API(float, fov)",
+            "  NODE_SOCKET_API(float, fov)\n  NODE_SOCKET_API(float3, dfv_headlamp)")
+    replace("src/scene/camera.cpp", '  SOCKET_FLOAT(fov, "FOV", M_PI_4_F);',
+            '  SOCKET_FLOAT(fov, "FOV", M_PI_4_F);\n  SOCKET_VECTOR(dfv_headlamp, "Camera Headlamp", zero_float3());')
+    replace("src/kernel/types.h", "  int pad1;\n  int pad2;\n  int pad3;",
+            "  float dfv_headlamp_gain;\n  float dfv_headlamp_outer;\n  float dfv_headlamp_inv_width;")
+    replace("src/scene/camera.cpp", "  kcam->type = camera_type;", """  kcam->type = camera_type;
+  kcam->dfv_headlamp_gain = dfv_headlamp.x;
+  kcam->dfv_headlamp_outer = dfv_headlamp.y;
+  kcam->dfv_headlamp_inv_width = dfv_headlamp.z;""")
+    files["src/kernel/integrator/dfv_headlamp.h"] = (ROOT / "src/cycles/headlamp_kernel.h").read_text(encoding="utf-8").encode("ascii", "backslashreplace")
+    replace("src/kernel/CMakeLists.txt", "set(SRC_KERNEL_INTEGRATOR_HEADERS", "set(SRC_KERNEL_INTEGRATOR_HEADERS\n  integrator/dfv_headlamp.h")
+    replace("src/kernel/integrator/shade_surface.h", "CCL_NAMESPACE_BEGIN", '#include "kernel/integrator/dfv_headlamp.h"\n\nCCL_NAMESPACE_BEGIN')
     replace("src/kernel/integrator/shade_surface.h", "      /* Write emission. */", """      dfv_matte_fog_surface(kg, state, &sd, render_buffer);
+      dfv_headlamp_surface(kg, state, &sd, render_buffer);
       /* Write emission. */""")
     replace("src/kernel/integrator/shade_background.h", "    /* Background MIS weights. */", """    L = dfv_matte_fog_background(kg, state, L, render_buffer);
     /* Background MIS weights. */""")
@@ -262,7 +277,7 @@ KERNEL_STRUCT_MEMBER(background, float4, dfv_fog_settings)""")
     for name, data in files.items():
         write_changed(destination / name, data)
     manifest = {"standalone_commit": STANDALONE, "blender_commit": BLENDER, "adopted_files": adopted,
-                "build_adaptations": ["explicit library root", "project dependency targets", "benchmark target", "fmt linkage", "C++20", "actual render epoch and scene sync telemetry", "render stage telemetry", "atomic cross-thread display state", "configurable viewport update interval", "GPU allocation and host mapping telemetry", "object-space displacement bump projection", "analytic shared surface and sky height atmosphere", "procedural cellular night sky SVM node", "opt-in hierarchical local shadow queries with cached identity IAS"]}
+                "build_adaptations": ["explicit library root", "project dependency targets", "benchmark target", "fmt linkage", "C++20", "actual render epoch and scene sync telemetry", "render stage telemetry", "atomic cross-thread display state", "configurable viewport update interval", "GPU allocation and host mapping telemetry", "object-space displacement bump projection", "analytic shared surface and sky height atmosphere", "analytic camera headlamp", "procedural cellular night sky SVM node", "opt-in hierarchical local shadow queries with cached identity IAS"]}
     write_changed(destination / "dfv-source-manifest.json", json.dumps(manifest, indent=2) + "\n")
     print(f"Cycles 构建树已生成：{destination}；接入 {len(adopted)} 个 Blender 5.2.2 文件")
 

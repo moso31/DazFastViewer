@@ -234,7 +234,7 @@ struct LocalRelief {
   const Profile &profile;
   BreastPattern patterns[2];
   GraftPattern graft;
-  // 仅外表面分配伸缩数据，0 表示无附件。此表不上传到渲染器。
+  // 仅附件面分配伸缩数据，0 表示无附件。此表不上传到渲染器。
   std::vector<GraftPoint> points;
   size_t base_points=0;
   LocalRelief(const Surface &s,const View &v,const Profile &p):view(v),profile(p),
@@ -250,7 +250,24 @@ struct LocalRelief {
   float graft_margin(const Vertex &v)const{
     if(!v.graft)return 0;
     const auto &m=points[v.graft-1];
-    return graft.margin()*plane_scale*std::max(m.along,m.across);
+    return graft.point_margin(m)*plane_scale*std::max(m.along,m.across);
+  }
+  // 粗层按完整的位移范围保留候选面。进入微米级细分前，用已知的褶峰位置
+  // 再筛一次，避免在特写时把整圈画外内壁都切到几微米，从而耗尽预算。
+  bool wall_visible(const Vertex &a,const Vertex &b,const Vertex &c,Vec3 centre,float size,float margin)const{
+    if(!a.graft||!b.graft||!c.graft)return true;
+    const auto &m=points[a.graft-1],&n=points[b.graft-1],&o=points[c.graft-1];
+    if(std::min({m.inner,n.inner,o.inner})<.95f)return true;
+    const auto normal=unit(a.deformed+b.deformed+c.deformed);
+    const auto rest=(a.rest+b.rest+c.rest)*(1.f/3);
+    const auto point=graft_midpoint(graft_midpoint(m,n),o);
+    const auto sample=graft.sample(rest,.05f*point.scale(),point,profile);
+    const auto shift=view.direction(normal*(.001f*float(profile.strength)*sample.height));
+    // 余量随斜率、细纹振幅和实例伸缩增加。极端参数沿用完整的保守范围。
+    const auto width=std::max(.001,std::min(std::abs(profile.wall_cm_width),std::abs(profile.wall_mm_width)));
+    const auto fine=(std::abs(profile.wall_micro_height_um)+std::abs(profile.wall_grain_height_um))*.001;
+    const float pad=float((4*size/std::min(1.,width)+2*fine+.06)*std::max(1.f,margin/5));
+    return pad>=margin||view.sees(centre+shift,.75f*size+.04f+.032f*std::max(0.f,centre.z),pad);
   }
   float weight(const Vertex &v)const{
     return v.weight[size_t(patterns[v.rest.x<0].hd()?Zone::areola:Zone::chest)];
@@ -724,6 +741,7 @@ void stitch(Detail &out,const std::vector<EdgeLink> &edges,std::stop_token stop)
 #include "skin/focus.inl"
 #include "skin/split_probe.inl"
 #include "skin/progress.inl"
+#include "skin/wall_filaments.inl"
 }
 struct Basis {
   std::vector<Vertex> vertices;
@@ -777,6 +795,74 @@ struct Builder {
     if(view.span(std::min({a.z,b.z,c.z}))>=view.blend_end)return false;
     const auto mid=(a+b+c)*(1.f/3);
     return view.sees(mid,pore_margin()+std::max({length(a-mid),length(b-mid),length(c-mid)}));
+  }
+  // 只在基面上计算一次。分别量取到管口、外围保护边及中央 Pelvis 分区边缘的距离。
+  // 使用静止曲面的边长，接触的两片薄壁不会因空间距离很小而互相借用权重。
+  void wall_distances(){
+    auto &points=relief.points;
+    if(s.graft.kind!=GraftKind::golden_palace||
+       std::none_of(points.begin(),points.end(),[](const auto &p){return p.inner>0&&p.inner<1;}))return;
+    using Entry=std::pair<float,uint32_t>;
+    std::vector<std::vector<Entry>> links(points.size());
+    const float unreachable=std::numeric_limits<float>::infinity();
+    std::vector<float> mouth(points.size(),unreachable),border(points.size(),unreachable),pelvis(points.size(),unreachable);
+    std::vector<float> clearance(points.size(),unreachable);
+    for(const auto &f:s.faces){
+      if(stop.stop_requested())return;
+      if(!f.graft_detail())continue;
+      const auto [ia,ib,ic]=f.vertices;
+      const auto normal=cross((s.positions[ib]-s.positions[ia])*1000,(s.positions[ic]-s.positions[ia])*1000);
+      const float area=length(normal);
+      const auto face_normal=unit(normal);
+      for(int j=0;j<3;++j){
+        const auto &a=vertices[f.vertices[j]],&b=vertices[f.vertices[(j+1)%3]];
+        const auto u=a.graft-1,v=b.graft-1;
+        const float length_mm=length(a.rest-b.rest);
+        links[u].emplace_back(length_mm,v);links[v].emplace_back(length_mm,u);
+        if(points[u].inner>0&&points[u].inner<1)mouth[u]=0;
+        if(points[u].weight!=std::accumulate(a.weight.begin(),a.weight.end(),0.f))border[u]=0;
+        if(f.graft_area!=GraftArea::pelvis||border[u]==0)pelvis[u]=0;
+        // 顶点法线偏离面法线时，法向置换会在三角面内产生切向移动。
+        // 对每个角按其对边上的高留出余量，三个角的相对移动之和也小于 1。
+        const float tilt=length(cross(unit(a.deformed),face_normal));
+        const float opposite=1000*length(s.positions[f.vertices[(j+1)%3]]-s.positions[f.vertices[(j+2)%3]]);
+        if(area>0&&opposite*tilt>0)clearance[u]=std::min(clearance[u],.22f*area/(opposite*tilt));
+      }
+    }
+    auto propagate=[&](std::vector<float> &distance,float slope=1.f){
+      std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
+      for(uint32_t i=0;i<distance.size();++i)if(std::isfinite(distance[i])&&
+          std::any_of(links[i].begin(),links[i].end(),[&](const Entry &e){return distance[i]+slope*e.first<distance[e.second];}))
+        queue.emplace(distance[i],i);
+      while(!queue.empty()&&!stop.stop_requested()){
+        const auto [path,i]=queue.top();queue.pop();
+        if(path>distance[i])continue;
+        for(auto [edge,j]:links[i])if(path+slope*edge<distance[j]){
+          distance[j]=path+slope*edge;
+          queue.emplace(distance[j],j);
+        }
+      }
+    };
+    propagate(mouth);propagate(border);propagate(pelvis);
+    // 从最窄的角向外逐渐放宽上限，防止孤立地压低一个顶点形成新的尖谷。
+    propagate(clearance,.32f);
+    for(size_t i=0;i<points.size();++i){
+      if(!std::isfinite(mouth[i]))continue;
+      auto &p=points[i];
+      p.inner=p.inner==1?std::min(1.f,.1f*mouth[i]):-.1f*mouth[i];
+      p.edge_mm=std::isfinite(border[i])?border[i]:1000.f;
+      if(std::isfinite(pelvis[i]))p.pelvis_mm=pelvis[i];
+      if(mouth[i]<14)p.inverse_clearance=(1-smooth(10,14,mouth[i]))/std::max(1.e-6f,clearance[i]);
+      // 开口形变会把很窄的基面拉长数十倍。管口附近让法向振幅随拉伸缓慢饱和，
+      // 在细分之前处理，避免极端伸缩值沿着二分边扩散。远处保持原有比例。
+      const float scale=p.scale();
+      if(scale>1&&mouth[i]<10){
+        const float extra=scale-1;
+        const float limited=1+extra/(1+2*extra);
+        const float ratio=std::lerp(limited/scale,1.f,smooth(6,10,mouth[i]));
+        p.along*=ratio;p.across*=ratio;
+      }
+    }
   }
   void normals(){
     const auto *base=settings.prepared?settings.prepared->basis.get():nullptr;
@@ -832,6 +918,7 @@ struct Builder {
       }
     }
     if(base)return;
+    wall_distances();
     for(auto &v:vertices){
       v.normal=unit(v.normal);v.deformed=unit(v.deformed);
       const auto total=std::max(1.f,std::accumulate(v.weight.begin(),v.weight.end(),0.f));
@@ -942,7 +1029,9 @@ struct Builder {
       if((f.zone==Zone::finger||f.zone==Zone::palm||f.zone==Zone::toe||f.zone==Zone::sole)&&size<=step&&size>.46f*step)
         step*=std::min({pad_step(vertices[ids[0]]),pad_step(vertices[ids[1]]),pad_step(vertices[ids[2]])});
       if(pass)step=std::max(step,focus.step(view,centre,size,margin)*spacing);
-      if(size>step&&edge.visible(view,margin)){
+      const bool probe_wall=!pass&&f.graft_area==GraftArea::vagina&&margin>.2f&&size>.075f&&size<=.19f;
+      if(size>step&&edge.visible(view,margin)&&
+         (!probe_wall||relief.wall_visible(vertices[ids[0]],vertices[ids[1]],vertices[ids[2]],centre,size,margin))){
         if(vertices.size()-s.positions.size()>=budget)return false;
         const auto m=midpoint(ids[side],ids[(side+1)%3]);
         if(settings.retain_samples)cuts.push_back((m<<2)|(side+1));
@@ -1138,6 +1227,8 @@ struct Builder {
     }
     shade(graft_height);if(stop.stop_requested())return;
     const auto skin_faces=out.faces.size();
+    if(!pass&&!graft_height.empty()&&s.graft.kind==GraftKind::golden_palace&&profile.enabled)
+      wall_filaments(out,table,vertices,s.positions.size(),s.graft,relief,view,settings.hair_slot+1,profile,stop);
     for(const auto &r:pores.roots)if(r.hair){
       if(stop.stop_requested())return;
       const float d=view.step(view.project(r.position))*spacing;
@@ -1261,7 +1352,8 @@ struct Builder {
     std::vector<float> graft_height;
     if(graft)graft_height.resize(relief.points.size());
     if((breast&&(profile.areola_pigment!=0||profile.areola_roughness!=0))||
-       (graft&&(profile.genital_pigment!=0||profile.genital_roughness!=0)))out.complexion.resize(vertices.size());
+       (graft&&(profile.genital_pigment!=0||profile.genital_roughness!=0||
+         (s.graft.kind==GraftKind::golden_palace&&profile.wall_wetness!=0))))out.complexion.resize(vertices.size());
     std::shared_ptr<SampleTable> table;
     std::vector<SampleTable::Height> heights;
     if(settings.retain_samples&&fits(vertices.size(),out.faces.size(),vertices.size(),cuts.size())){
@@ -1577,14 +1669,15 @@ struct Composition {
     if(!m){out.faces.push_back(f);return;}
     for(const auto &child:divide(f,side,m))visit(child,depth+1);
   }
-  void hairs(){
+  void strands(){
     std::unordered_set<uint32_t> seen;
     for(auto *layer:stack[0]){
       const auto &t=layer->table;
       for(size_t i=0;i<t.strands.size();++i){
         if(stop.stop_requested())return;
         const auto &s=t.strands[i];
-        if(!seen.insert(s.seed).second)continue;
+        // 拉丝两端都属于当前曲面。历史机位的端点可能已被当前网格替代。
+        if(s.filament?layer!=stack[0].front():!seen.insert(s.seed).second)continue;
         const bool more=i+1<t.strands.size();
         const size_t end=more?t.strands[i+1].vertex:t.address.size();
         const size_t last=more?t.strands[i+1].face:t.triangles.size();
@@ -1597,7 +1690,8 @@ struct Composition {
           auto ids=tri.vertices;for(auto &id:ids)id=start+(id-s.vertex);
           out.faces.push_back({ids,{},tri.flags&~SampleTable::smooth_bit,Zone::none,bool(tri.flags&SampleTable::smooth_bit)});
         }
-        ++out.hairs;
+        if(s.filament)++out.filaments;
+        else ++out.hairs;
       }
     }
   }
@@ -1642,7 +1736,7 @@ Detail compose(std::span<const Face> base,const ir::Transform &placement,const i
   }
   for(const auto &f:base){if(stop.stop_requested())return {};c.visit(f,0);}
   stitch(out,c.edges,stop);
-  c.hairs();
+  c.strands();
   if(stop.stop_requested())return {};
   return std::move(out);
 }

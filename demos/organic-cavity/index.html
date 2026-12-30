@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#160c0b">
+  <title>有机内壁 · 三维仿真</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="mark" viewBox="0 0 44 44">
+      <g transform="rotate(-29 22 22)" fill="none" stroke="currentColor" stroke-width="1.85">
+        <path d="M3.4 20C4 9 11.8 2.3 20 3c5.4.5 7 3.7 12 5.5 8.7 3.1 11 12 7.4 20.6C35.7 37.5 24 42.7 14 39 6.2 36.1 3 29.3 3.4 20Z"/>
+        <path d="M8.2 21.2c.3-8.6 5.9-14.5 12-13.4 4.8.8 5.8 3.5 11.3 5.7 6.3 2.6 6.4 11.8 1.4 17-4.9 5.3-14 7-19.6 2.5-3.6-2.9-5.3-7.1-5.1-11.8Z"/>
+        <path d="M13.5 22.1c.1-5.3 3.1-10.2 7.2-9.1 3.4 1 4.9 3.6 8.6 5.3 4.1 2.1 2 8.3-1.2 10.5-6.9 4.6-14.8 1.2-14.6-6.7Z"/>
+        <path d="M19 22.8c-.3-3.1 1.4-5.1 3.6-3.7l3.1 2.5c3.2 3.2-6.1 6.5-6.7 1.2Z"/>
+      </g>
+    </symbol>
+    <symbol id="adjust" viewBox="0 0 24 24">
+      <path d="M3 7h3.5m5 0H21M3 17h9.5m5 0H21"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/>
+    </symbol>
+    <symbol id="camera" viewBox="0 0 24 24">
+      <path d="M4.5 6.5H7l1.9-2.7h6.2L17 6.5h2.5a2 2 0 0 1 2 2v9.7a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/>
+    </symbol>
+    <symbol id="expand" viewBox="0 0 24 24">
+      <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>
+    </symbol>
+    <symbol id="shrink" viewBox="0 0 24 24">
+      <path d="M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5"/>
+    </symbol>
+    <symbol id="restore" viewBox="0 0 24 24">
+      <path d="M4 9a8.3 8.3 0 1 1 .6 7.4M3.6 3.9V9h5.1"/>
+    </symbol>
+    <symbol id="play" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M7.5 5.3c0-1.2.9-1.7 2-1L20 11a1.2 1.2 0 0 1 0 2L9.5 19.7c-1.1.7-2 .2-2-1Z"/>
+    </symbol>
+    <symbol id="pause" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M6.5 5h3v14h-3zm8 0h3v14h-3z"/>
+    </symbol>
+    <symbol id="mouse" viewBox="0 0 24 24">
+      <rect x="5.2" y="1.8" width="13.6" height="20.4" rx="6.8"/><path d="M12 6v4"/>
+    </symbol>
+    <symbol id="net" viewBox="0 0 28 28">
+      <path d="M2 9.5 8 4l6 2.8L20 3l6 5-2.8 7.8 1.5 6.7-7.6 2.8-6-4.3-6.8 1-2-6.7Zm12-2.7-2 6.7-9.7 1.8M12 13.5l5.1 4.2 6.1-1.9m-6.1 1.9L17 25"/>
+    </symbol>
+    <symbol id="fold" viewBox="0 0 28 28">
+      <path d="M2 9c4 1 6 0 9-3s7-4.5 12-2M2 15c6 1 9-1 12-4.5 3-3.4 7-4.5 12-2M2 21c7 1 12-2.4 15-6 2.4-2.8 5-3.3 9-1M8 25c6-.6 9-3 12-6 2-1.9 4-1.7 6-.7"/>
+    </symbol>
+    <symbol id="sac" viewBox="0 0 28 28">
+      <path d="M3 11a7 7 0 0 1 6-8c3.5-.4 6.5 2.4 6 6-.3 3.3-3 6-6 6-3.4 0-5.5-1.5-6-4ZM13 21c-.6-4.4 3.5-8.4 7.3-8 3.2.3 5.3 2.8 4.7 6.5-.5 3.7-4.7 6.3-8 5-2-.7-3.7-1.8-4-3.5Z"/>
+      <circle cx="21.2" cy="6.6" r="3.1"/><circle cx="6.7" cy="21.2" r="3.1"/>
+    </symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="cube" viewBox="0 0 24 24">
+      <path d="m12 2 9 5v10l-9 5-9-5V7ZM3 7l9 5 9-5m-9 5v10"/>
+    </symbol>
+    <symbol id="mix" viewBox="0 0 24 24">
+      <path d="M3 14c-2-6 1-10 6-10 4 0 4 3 9 3 3 0 5 4 3 8-2 5-10 8-15 5-2-1-2-3-3-6Z"/>
+      <path d="M5 14c3-1 4 0 6-3s4-3 7-2M8 18c3-1 3-4 7-5"/><circle cx="17" cy="16" r="1.6"/>
+    </symbol>
+    <symbol id="shuffleIcon" viewBox="0 0 24 24">
+      <path d="M3 6h2c6 0 7 12 13 12h3m-3.5-3.5L21 18l-3.5 3.5M3 18h2c2 0 3.6-1.5 5-3.4M14 9c1-1.6 2.5-3 4-3h3m-3.5-3.5L21 6l-3.5 3.5"/>
+    </symbol>
+    <symbol id="focusIcon" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.6"/>
+      <path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>
+    </symbol>
+  </svg>
+  <canvas id="viewport" tabindex="0" aria-label="三维内壁。拖动环视，点击画面后滚轮进退，方向键环视，W 和 S 移动，H 隐藏或显示界面。"></canvas>
+  <div id="loading" role="status">
+    <svg><use href="#mark"/></svg>
+    <span>正在生成内壁网格</span>
+  </div>
+  <div id="failure" role="alert" hidden></div>
+  <div id="overlay" hidden>
+    <header>
+      <div class="brand">
+        <svg aria-hidden="true"><use href="#mark"/></svg>
+        <h1>有机内壁</h1>
+        <span class="live">实时仿真</span>
+      </div>
+      <div class="actions">
+        <button id="shuffle" class="glass" aria-label="随机生成混合内壁" title="随机生成混合内壁 (G)">
+          <svg><use href="#shuffleIcon"/></svg><span>换一组</span>
+        </button>
+        <button id="settings" class="glass" aria-controls="panel" aria-expanded="false" aria-label="渲染调节" title="渲染调节">
+          <svg><use href="#adjust"/></svg><span>调节</span>
+        </button>
+        <button id="snapshot" class="circle glass" aria-label="保存画面" title="保存无界面的 PNG 图片">
+          <svg><use href="#camera"/></svg>
+        </button>
+        <button id="fullscreen" class="circle glass" aria-label="全屏" title="全屏 (F)">
+          <svg><use href="#expand"/></svg>
+        </button>
+      </div>
+    </header>
+    <section id="panel" class="glass" aria-label="渲染调节" hidden>
+      <div class="panelHead">
+        <div class="tabs">
+          <button id="renderTab" aria-pressed="true" aria-controls="renderPane">渲染调节</button>
+          <button id="mixTab" aria-pressed="false" aria-controls="mixPane">形态组合</button>
+        </div>
+        <button id="dismiss" aria-label="关闭调节面板" title="关闭 (Esc)"><svg><use href="#close"/></svg></button>
+      </div>
+      <div id="renderPane" class="pane">
+        <div id="controls" class="sliders"></div>
+        <label class="toggle">黏液拉丝<input id="strands" type="checkbox" checked></label>
+      </div>
+      <div id="mixPane" class="pane" hidden>
+        <div id="combination" class="sliders"></div>
+        <form id="seedForm" class="seedRow">
+          <label for="seed">布局编号</label>
+          <input id="seed" type="text" inputmode="numeric" required pattern="[0-9]{1,6}" maxlength="6" title="输入 1 至 6 位数字复现布局" autocomplete="off">
+          <button type="submit">应用</button>
+        </form>
+      </div>
+      <div class="panelActions">
+        <button id="defaults"><svg><use href="#restore"/></svg>恢复默认</button>
+        <button id="export" title="保存当前帧的静态 GLB 网格"><svg><use href="#cube"/></svg>导出模型</button>
+      </div>
+    </section>
+    <footer>
+      <div class="tour">
+        <button id="cruise" title="自动巡游 (空格)" aria-pressed="false">
+          <span class="circle glass"><svg><use href="#play"/></svg></span>
+          <span id="tourLabel">自动巡游</span>
+        </button>
+        <input id="position" type="range" aria-label="洞腔中的镜头位置" title="拖动改变镜头位置" min="0" max="1000" step="1">
+      </div>
+      <div class="modes glass" role="group" aria-label="内壁形态">
+        <button data-mode="3" aria-pressed="true"><svg><use href="#mix"/></svg>自然混合</button>
+        <button data-mode="0" aria-pressed="false"><svg><use href="#net"/></svg>网状交错</button>
+        <button data-mode="1" aria-pressed="false"><svg><use href="#fold"/></svg>层叠褶皱</button>
+        <button data-mode="2" aria-pressed="false"><svg><use href="#sac"/></svg>囊状隆起</button>
+      </div>
+      <div class="navigation">
+        <span class="hint"><svg><use href="#mouse"/></svg>拖动环视<span></span>滚轮进退</span>
+        <button id="feature" class="circle glass" aria-label="查看下一处局部特写" title="局部特写 (C)">
+          <svg><use href="#focusIcon"/></svg>
+        </button>
+        <button id="reset" class="circle glass" aria-label="重置视角" title="重置视角 (R)">
+          <svg><use href="#restore"/></svg>
+        </button>
+      </div>
+    </footer>
+  </div>
+  <button id="leave" class="circle glass" aria-label="显示操作界面" title="显示操作界面 (Esc)" hidden>
+    <svg><use href="#shrink"/></svg>
+  </button>
+  <div id="toast" role="status" hidden></div>
+  <script src="mixture.js"></script>
+  <script src="model.js"></script>
+  <script src="shaders.js"></script>
+  <script src="renderer.js"></script>
+  <script src="export.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

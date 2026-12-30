@@ -74,6 +74,7 @@ class CyclesAdapter {
   std::shared_ptr<SkinBase> skin_base_;
   bool deferred_skin_=false,priority_skin_=false,skin_dirty_=false;
   ccl::Shader *vellus_shader_=nullptr;
+  ccl::Shader *filament_shader_=nullptr;
   bool clear_skin(bool invalidate=true);
   void invalidate_skin_cache(const char *reason="几何、材质或可见性变化");
   bool within_skin_view(const ir::Camera &camera,bool preview)const;
@@ -95,6 +96,7 @@ class CyclesAdapter {
   void rebase(const ir::Camera &camera,float navigation_radius=0);
   std::vector<ir::Vec3> light_power_;
   void environment(const ir::RenderOptions &options);
+  void update_headlamp();
   bool loaded_=false;
   struct VolumeSettings {bool ray_marching;int steps,bounces;};
   std::optional<VolumeSettings> volume_settings_;

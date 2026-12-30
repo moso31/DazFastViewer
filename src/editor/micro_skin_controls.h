@@ -6,7 +6,7 @@ namespace dfv::editor {
 enum class SkinScope {figure,breast,genital};
 inline void append_skin_controls(std::vector<ParameterControl> &controls,
     std::function<skin::Profile()> read,std::function<void(const skin::Profile &,const std::string &)> write,
-    SkinScope scope=SkinScope::figure,bool female_graft=false){
+    SkinScope scope=SkinScope::figure,bool female_graft=false,bool has_wall=false){
   const std::string prefix="/皮肤微观细节/";
   auto checkbox=[&](const char *key,const char *group,const char *label,bool skin::Profile::*member){
     ParameterControl c;c.id=std::string("micro_skin/")+key;c.group=prefix+group;c.label=label;
@@ -22,7 +22,9 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
   checkbox("enabled","整体",scope==SkinScope::genital?"启用所属角色的皮肤微观细节":"启用皮肤微观细节",&skin::Profile::enabled);
   for(const auto &field:skin::fields){
     const std::string_view group=field.group;
-    const bool female=group=="女性外生殖结构"||group=="女性内壁结构";
+    const bool wall=group.starts_with("女性内壁结构");
+    if(wall&&!has_wall)continue;
+    const bool female=group=="女性外生殖结构"||wall;
     if(female&&!female_graft)continue;
     if(scope==SkinScope::breast&&group!="整体"&&group!="胸部与乳晕"&&group!="乳头与乳晕结构")continue;
     if(scope==SkinScope::genital&&group!="外生殖部位"&&group!="外生殖结构"&&!female)continue;
@@ -30,7 +32,9 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
     ParameterControl c;c.id=std::string("micro_skin/")+field.key;c.group=prefix+field.group;c.label=field.label;
     c.slider_minimum=0;c.slider_maximum=field.high;c.step=field.step;
     double unit=1;
-    if(field.value==&skin::Profile::hair_density){
+    if(field.value==&skin::Profile::wall_outer_mix){
+      c.minimum=0;c.maximum=1;c.enforce_limits=true;
+    }else if(field.value==&skin::Profile::hair_density){
       unit=85;c.label="毛囊生毛比例（%）";c.minimum=0;c.maximum=100;c.enforce_limits=true;c.slider_maximum=100;c.step=1;
     }else if(field.value==&skin::Profile::hair_length){
       unit=1.12;c.label="平均毛干长度（毫米）";c.slider_maximum=4;
@@ -109,10 +113,27 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
       if(value==&skin::Profile::labia_stretch_um)c.detail="大阴唇向小阴唇过渡区的拉皮纹理，沿皮肤张力方向生成不规则纤维与浅沟，受主褶起伏倍率控制。";
       if(value==&skin::Profile::labia_pebble_um)c.detail="阴唇表面的毛囊性鸡皮疙瘩起伏，成片分布并受个体差异影响，受中型褶皱深度和密度控制。";
       if(value==&skin::Profile::clitoral_junction_um)c.detail="阴蒂上方交叠支点的放射牵拉褶，仅作用于包皮交汇区，受主褶起伏倍率控制。";
-      if(value==&skin::Profile::vaginal_folds_um)c.detail="阴道内壁不规则主褶，包含环褶、扭曲和分支，受主褶起伏倍率控制。";
-      if(value==&skin::Profile::vaginal_wrinkles_um)c.detail="阴道黏膜表面的细皱纹与微起伏，受中型褶皱深度和密度控制。";
-      if(value==&skin::Profile::vaginal_introitus_um)c.detail="阴道口向内收束的领口状褶皱与放射拉线，仅在开口附近生效。";
-      if(value==&skin::Profile::cervical_folds_um)c.detail="宫颈与穹窿的向心分瓣褶皱，靠近内端逐渐收束并减弱，避免自交。";
+    }
+    if(wall){
+      const auto value=field.value;
+      const std::string_view key=field.key;
+      c.detail="单独调整这一层中该形态的起伏。0 关闭，1 为标准强度。放大至能分辨该宽度时显示细节。";
+      if(key.find("_width")!=std::string_view::npos)c.detail="静止曲面上的特征宽度。调小可加密，0 关闭这一层。低于当前网格分辨率时逐渐淡出。";
+      if(key.ends_with("_height_um")||value==&skin::Profile::vaginal_folds_um||value==&skin::Profile::vaginal_wrinkles_um)
+        c.detail="本层的基型法向振幅。1000 微米等于 1 毫米，0 关闭这一层。实际高度随局部形变和内壁起伏倍率变化。";
+      if(value==&skin::Profile::wall_strength)c.detail="同时调节内壁和向外延伸的各层起伏，默认 0.8。黏液湿润度单独调节。";
+      if(value==&skin::Profile::wall_outer_mix)c.detail="控制内壁纹理向中央过渡区、左右两侧及前端延伸的比例。0 保留外侧原有纹理。入口共边处的起伏始终平滑收低，最外缘保留原外观。";
+      if(value==&skin::Profile::wall_pelvis_strength)c.detail="只调节 Pelvis 中央有效区内从管道延伸出的褶皱。1 为原强度，0 关闭这层起伏。共边处平滑衰减，外围皮肤、相邻部位和拉丝保持原设置。";
+      if(value==&skin::Profile::wall_fade_mm)c.detail="沿基型曲面从外缘向内量取。宽度越大，越早过渡到原外皮。管口两侧各用一半宽度收平起伏，单侧范围 1.5 至 6 毫米。";
+      if(value==&skin::Profile::wall_seed)c.detail="按整数更换内壁的混合分布和拉丝落点，不更改其他区域。";
+      if(value==&skin::Profile::wall_variation)c.detail="0 均匀混合三种形态。调高后，网脊、层叠褶皱、囊状隆起各自成片，疏密和走向更不规则。";
+      if(value==&skin::Profile::wall_wetness)c.detail="降低内壁材质的局部粗糙度。0 关闭额外湿润效果，保留原材质。";
+      if(value==&skin::Profile::wall_strand_density)c.detail="控制管道内的跨壁长丝和褶间短丝，0 关闭全部拉丝。实际数量由取景、壁间距和遮挡决定。";
+      if(value==&skin::Profile::wall_strand_diameter_um)c.detail="拉丝的基准直径。跨壁长丝稍粗，两端贴壁处逐渐加宽。0 关闭全部拉丝。";
+      if(value==&skin::Profile::wall_strand_span_mm)c.detail="限制同侧相邻褶峰之间的短丝长度。0 只关闭短丝。";
+      if(value==&skin::Profile::wall_bridge_span_mm)c.detail="限制管道内部相向壁面之间的跨度。只连接有净空的两点，0 只关闭跨壁长丝。";
+      if(value==&skin::Profile::vaginal_introitus_um)c.detail="入口附近的局部收束褶幅度，向内逐渐过渡到混合结构。";
+      if(value==&skin::Profile::cervical_folds_um)c.detail="深端的局部分瓣幅度，接近中心逐渐减弱。";
     }
     if(field.value==&skin::Profile::seed)c.detail="更换稳定的纹路、孔位和毛发分布，按整数取样。";
     if(field.value==&skin::Profile::fold_seed)c.detail="按整数取样。每只手、每根手指和每个关节分别生成褶线的数量、位置、长短和交错方式。只换手部褶皱，保留其他部位的纹路。";

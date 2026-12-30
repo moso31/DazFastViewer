@@ -29,6 +29,14 @@
 - 使用二阶球谐近似环境漫反射，最多计算 8 盏灯。OptiX 为首盏光源发射一条遮挡射线。材质预览的灯光和间接反射与最终路径追踪仍有差别。
 - 用同机位的光追参考做区域对数平均，校准实时画面的亮度和色偏。切换人群批次时只保留全局亮度校准。两条路径共用曝光、白点、暗角、色调映射和显示转换。材质高光、透射和近景亮度可能与最终积累结果有差异。
 
+### 相机头灯
+
+在 `Environment Options` 中选择 `Scene Only` 或 `Dome and Scene`，通过 `Environment Mode` 下方的“相机头灯”调节正面补光。“自动”在没有正功率场景灯时启用，HDRI 和自发光材质不计入场景灯。“始终开启”允许搭配已有场景灯使用。`Dome Only` 和 `Sun-Sky Only` 会禁用头灯。用 `Scene Only` 时，若关掉头灯且场景没有其他光源，物体会变黑。
+
+打开 DUF 时，读取 `General Render` 下的 `Auto Headlamp`。旧版 DUFEX 沿用底稿里的开关，缺省为自动。保存 DUFEX 会记录头灯模式和强度。头灯跟随查看器的观察相机，不会往场景树里添加聚光灯。
+
+移动预览和 Cycles 均使用随视场变化的柔边光锥，轴心照度在 4 米处减半。移动预览使用漫反射。Cycles 利用镜头与光源同位的条件，直接计算相机可见表面的受光，保留材质高光，次表面分量按局部漫反射估算。头灯不增加阴影射线或间接反弹，因此镜面反射或折射路径中的物体不会获得这份补光。
+
 ## 复测
 
 在仓库根目录执行以下命令。可用 `--capture-view=x,y,z,distance,yaw,pitch` 指定相机起点，位置和距离用米，角度用弧度。
@@ -39,6 +47,14 @@ python tools/analyze_navigation.py --require-optix artifacts/navigation
 ```
 
 测试等待预览贴图和光追参考就绪，再连续环绕、俯仰和缩放 2.5 秒。把 `--navigation-benchmark` 换成 `--navigation-bursts`，可在原生视口执行 16 轮右键环绕和 Ctrl 加右键转头，轮间停顿 60 到 3000 毫秒，随后再停顿 300、500、1000、500 毫秒，各做一次短拖动。测试使用窗口消息，不移动系统鼠标。相机移动期间若重建会话或切到白模，测试失败。
+
+可单独验证相机跟随、透明裁切、场景灯互斥和 HDRI 下的离线开销。测试以 640 × 360、128 个样本轮换关闭头灯、自动头灯、普通同轴聚光灯三种设置。`checks.json` 记录预热后五次路径追踪耗时的中位数和两次不同随机种子渲染的线性 RGB 平均绝对差。普通聚光灯只在焦点处匹配轴心照度，仍参与间接光照。
+
+```powershell
+cmake --build build/vs2022 --config Release --target HeadlampRenderTest
+python tools/test_desktop.py build/vs2022/bin/Release/HeadlampRenderTest.exe artifacts/headlamp/optix out/vs2022/Release
+python tools/test_desktop.py build/vs2022/bin/Release/HeadlampRenderTest.exe artifacts/headlamp/cuda out/vs2022/Release cuda
+```
 
 用 `--micro-translate-test` 检查已开启微观皮肤、且保存机位能看到细分的角色。测试在参数面板对 X、Y、Z 依次平移并复位，覆盖持续拖动和连续单次输入。`translate-check.json` 记录各次预览的三角面数、白模帧数和复位结果。`events.csv` 中同一编辑编号从 `edit_input` 到 `first_edit_material_swap` 的时间差是输入到预览交换的延迟。
 

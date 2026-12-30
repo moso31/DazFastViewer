@@ -229,7 +229,7 @@ inline Prepared prepare_flat(Input in,std::stop_token stop){
   out.materials=std::move(in.materials);
   for(auto &m:out.materials)m.properties[2]=m.properties[3]=-1;
   out.lighting=std::move(in.lighting);
-  out.lighting.prepare({},in.ambient,stop);
+  out.lighting.prepare(in.options,in.ambient,stop,true);
   return out;
 }
 inline Prepared prepare(Input in,std::stop_token stop,std::vector<size_t> uses={}) {

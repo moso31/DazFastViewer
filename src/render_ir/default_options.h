@@ -1,5 +1,6 @@
 #pragma once
 #include "render_ir/options.h"
+#include "render_ir/headlamp.h"
 #include "render_ir/night_sky.h"
 namespace dfv::ir {
 inline OptionNode default_options(bool environment){
@@ -17,6 +18,6 @@ inline OptionNode default_options(bool environment){
     add("Shutter Speed","快门速度倒数",128,.001,100000,1);add("Aperture","光圈",8,.001,128,.1);add("cm2 Factor","亮度系数",1,0,1000);
     add("White Point","白点",1,.001,100,.01,"float_color").value={1,1,1};add("White Point Scale","白点缩放",1,.001,100);
     add("Burn Highlights","高光压缩",.25,0,1);add("Burn Highlights Per Component","按分量处理高光",1,0,1,1,"bool");add("Crush Blacks","暗部压缩",.2,0,1);add("Saturation","饱和度",1,0,5);add("Gamma","伽马",2.2,.001,5,.1);add("Vignetting","暗角",0,0,10);
-  }if(environment)ensure_night_options(n);return n;
+  }if(environment){ensure_night_options(n);ensure_headlamp_options(n);}return n;
 }
 }

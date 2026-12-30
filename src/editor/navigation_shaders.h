@@ -172,6 +172,7 @@ uniform vec4 shadow_origin[3];
 uniform vec3 shadow_scale[3];
 uniform mat3 axes,rotation;
 uniform vec3 sky_sh[9],backdrop;
+uniform vec3 headlamp;
 uniform vec2 extent;
 uniform float near_z;
 uniform bool dome;
@@ -241,6 +242,11 @@ void main(){
   if(dot(N,p)>0)N=-N;
   // 所有材质按底色漫反射，天空贴图只在背景直接显示。
   vec3 light=irradiance(N);
+  if(headlamp.x>0){
+    vec3 L=-normalize(p);
+    float cone=smoothstep(0.0,1.0,(-dot(L,axes[2])-headlamp.y)*headlamp.z);
+    light+=vec3(headlamp.x*cone*max(0.0,dot(N,L))/(1.0+dot(v,v)/16.0));
+  }
   for(int i=0;i<count;i++){
     int kind=int(positions[i].w);
     vec3 L=positions[i].xyz-p;

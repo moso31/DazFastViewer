@@ -17,7 +17,7 @@ bool figure(const ir::Mesh &mesh);
 Zone region(const ir::Mesh &mesh,uint32_t slot,uint32_t group);
 
 enum class GraftKind : uint8_t { none,g8_male,g8_female,golden_palace };
-enum class GraftArea : uint8_t { none,male,automatic,majora,minora,hood,glans,vagina };
+enum class GraftArea : uint8_t { none,male,automatic,majora,minora,hood,glans,vagina,pelvis };
 struct GraftFrame {
   GraftKind kind=GraftKind::none;
   Vec3 origin{},across{},along{};
@@ -67,7 +67,7 @@ struct Detail {
   std::vector<ir::Vec2> ridge;
   // 相对原皮肤的色素变化和粗糙度增量。没有命中局部时不分配。
   std::vector<ir::Vec2> complexion;
-  size_t hairs=0,cuticle_steps=0;
+  size_t hairs=0,cuticle_steps=0,filaments=0;
   float reuse_mm=.005f,preview_mm=0;
   std::shared_ptr<const SampleTable> samples;
   size_t reused=0,progress_points=0;

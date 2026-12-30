@@ -6,6 +6,7 @@
 #include "render_ir/emission.h"
 #include "diagnostics/load_profile.h"
 #include "render_ir/options.h"
+#include "render_ir/headlamp.h"
 #include "render_ir/matte_fog.h"
 #include "render_ir/sun_sky.h"
 #include "scene/scene.h"
@@ -325,6 +326,14 @@ void CyclesAdapter::material(ccl::Shader &shader,const ir::Material &source,floa
   graph->connect(surface,graph->output()->input("Surface"));
   shader.name=ustring(m.id);shader.set_graph(std::move(graph));shader.tag_update(&scene_);
 }
+void CyclesAdapter::update_headlamp() {
+  const auto &camera=source_.camera;
+  const auto gain=ir::headlamp_gain(source_.options,source_.lights);
+  const float scale=std::tan(.5f*camera.fov)/std::min(camera.width,camera.height);
+  const auto cone=ir::headlamp_cone(camera.width*scale,camera.height*scale);
+  // 只传光锥参数。方向和位置直接使用当前相机光线，原点重定位也无需同步灯光对象。
+  scene_.camera->set_dfv_headlamp(gain>0?ccl::make_float3(gain,cone.outer_cos,cone.inv_width):ccl::zero_float3());
+}
 void CyclesAdapter::environment(const ir::RenderOptions &options) {
   using namespace ccl;options_=options;
   auto graph=make_unique<ShaderGraph>();auto *bg=graph->create_node<BackgroundNode>();
@@ -477,7 +486,11 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
                        delta.meshes.empty()&&delta.visibility.empty()&&delta.materials.empty();
   if(skin_geometry&&!move_skin&&(!skin_views_.empty()||skin_work_||skin_base_||skin_cache_.usage().entries))clear_skin();
   else if(skin_changed&&navigating&&!early)cancel_skin();
-  if(delta.options) {environment(*delta.options);source_.options=*delta.options;}
+  if(delta.options) {
+    if(ir::same_environment_except_headlamp(options_,*delta.options))options_=*delta.options;
+    else environment(*delta.options);
+    source_.options=*delta.options;
+  }
   if(delta.camera||(camera_navigation_&&!navigating)) {
     const auto c=delta.camera?*delta.camera:source_.camera;auto &camera=*scene_.camera;
     // 特写仍使用小原点范围，避免透明眼层等细小间隙在导航中丢失。
@@ -517,6 +530,7 @@ void CyclesAdapter::apply(const ir::Delta &delta,bool navigating,float navigatio
     auto *object=light_objects_[edit.index];object->set_tfm(transform(edit.value.transform,render_origin_));object->tag_update(&scene_);
     source_.lights[edit.index]=edit.value;
   }
+  if(delta.options||delta.camera||!delta.lights.empty())update_headlamp();
   for(const auto &edit:delta.meshes) {
     const auto &subdivision=subdivisions_.at(edit.index);
     const auto refined=subdivision.active()?subdivision.evaluate(edit.positions):std::vector<ir::Vec3>{};

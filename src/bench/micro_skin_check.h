@@ -11,6 +11,7 @@
 #include "device/device.h"
 #include <cuew.h>
 #include <fstream>
+#include <numbers>
 #include <thread>
 
 namespace dfv {
@@ -130,8 +131,98 @@ inline int micro_skin_check(const ccl::DeviceInfo &device,const std::filesystem:
     original=render("graft-original");
     const double graft_color=variant("graft-color",1,0,true),graft_rough=variant("graft-roughness",0,3,true);
     const double graft_restore=variant("graft-restored",0,0,true);
-    std::ofstream(output/"complexion.json")<<report.dump(2);
     check(graft_color>.0001&&graft_rough>.00001&&graft_restore<.00001,"附件独立材质未接收色素、粗糙度或未还原");
+    // 同一蓝色试片切到内壁槽。只改变参考坐标与槽位，验证最终 Cycles 材质而非高度图。
+    auto &wall=source.meshes[1];
+    wall.id="wall-tile";wall.material_slots={"GP_Vagina"};wall.polygon_groups={"Vagina"};
+    rest=source;
+    auto &ref=rest.meshes[1].positions;
+    for(unsigned i=0;i<4;++i)ref[i]={.014f,.015f+ref[i].y,-.04f+ref[i].x};
+    ref[987]={.015f,0,0};ref[1395]={-.015f,0,0};
+    ref[914]={.012f,.02f,0};ref[1312]={-.012f,.02f,0};
+    profile.wall_wetness=profile.wall_strand_density=0;
+    {thread_scoped_lock lock(scene.mutex);adapter.skin_reference(rest,{{0,profile}});adapter.synchronize(source);}
+    original=render("wall-dry");
+    profile.wall_wetness=1;
+    const double wet=variant("wall-wet",0,0,true);
+    const auto base_count=adapter.stats().micro_triangles;
+    profile.wall_strand_density=1;
+    variant("wall-filaments",0,0,true);
+    check(wet>.00001&&adapter.stats().micro_triangles>base_count,"内壁材质或黏液拉丝未进入 Cycles");
+    // 去掉两层宏观位移，保持同一镜头，检查微米层上的细纹是否真正进入着色。
+    profile.wall_strand_density=profile.vaginal_folds_um=profile.vaginal_wrinkles_um=0;
+    profile.wall_grain_height_um=0;profile.lod=2;
+    source.camera.transform.value[11]=-.0011f;
+    {thread_scoped_lock lock(scene.mutex);adapter.skin_reference(rest,{{0,profile}});adapter.synchronize(source);}
+    original=render("wall-micro");
+    profile.wall_grain_height_um=skin::defaults.wall_grain_height_um;
+    const double grain=variant("wall-grain",0,0,true);
+    check(grain>.0001,"近摄试片缺少微米细纹");
+
+    // 直径 30 毫米的独立蓝色管道。从轴线上取景，只开跨壁长丝，对照同一圈壁面。
+    // 150 至 749 避开焊接点和基型定位点，所有面均由此处生成。
+    wall.id="wall-tube";wall.triangles.clear();wall.polygons.clear();
+    constexpr uint32_t first=150,sides=24,rows=25;
+    for(uint32_t j=0;j<rows;++j)for(uint32_t i=0;i<sides;++i){
+      const float angle=2*std::numbers::pi_v<float>*i/sides;
+      const auto a=first+j*sides+i,b=first+j*sides+(i+1)%sides;
+      wall.positions[a]={.015f*std::cos(angle),.015f*std::sin(angle),.012f+.0025f*j};
+      if(j+1==rows)continue;
+      for(auto tri:{std::array{a,a+sides,b+sides},std::array{b+sides,b,a}}){
+        wall.triangles.push_back({tri,{},0,0,uint32_t(wall.polygons.size())});
+        ir::Polygon face;face.vertices.assign(tri.begin(),tri.end());face.uv.resize(3);
+        wall.polygons.push_back(std::move(face));
+      }
+    }
+    source.camera.transform.value[11]=0;source.camera.fov=.94f;
+    rest=source;
+    auto &reference=rest.meshes[1].positions;
+    for(uint32_t i=first;i<first+rows*sides;++i){reference[i].y+=.015f;reference[i].z*=-1;}
+    reference[987]={.015f,0,0};reference[1395]={-.015f,0,0};
+    reference[914]={.012f,.02f,0};reference[1312]={-.012f,.02f,0};
+    profile=skin::defaults;profile.enabled=true;profile.lod=1;profile.hair=false;
+    profile.wall_strand_span_mm=profile.wall_bridge_span_mm=0;
+    profile.genital_pigment=profile.genital_roughness=0;
+    {thread_scoped_lock lock(scene.mutex);adapter.skin_reference(rest,{{0,profile}});adapter.synchronize(source);}
+    original=render("tube-plain");
+    const auto plain_count=adapter.stats().micro_triangles;
+    profile.wall_bridge_span_mm=skin::defaults.wall_bridge_span_mm;
+    const double bridge=variant("tube-bridges",0,0,true);
+    check(bridge>.00001&&adapter.stats().micro_triangles>plain_count,"管道内没有可见的跨壁拉丝");
+
+    // 展平的连续试片。左侧为内壁，中央跨越两种外侧面组，最右为保护面。
+    wall.id="wall-transition";wall.triangles.clear();wall.polygons.clear();
+    wall.material_slots={"GP_Vagina","GP_Labia Minora","GP_Torso"};
+    wall.polygon_groups={"Vagina","Hip","Left Labium Majora 1"};
+    source.instances[1].materials={1,1,1};
+    constexpr uint32_t columns=19;
+    for(uint32_t j=0;j<columns;++j)for(uint32_t i=0;i<columns;++i){
+      const auto a=first+j*columns+i;
+      wall.positions[a]={(float(i)-9)*.002f,(float(j)-9)*.002f,0};
+      if(j+1==columns||i+1==columns)continue;
+      const uint32_t material=i<7?0:i<13?1:2,group=i<7?0:i<10||i>=13?1:2;
+      for(auto tri:{std::array{a,a+columns,a+columns+1},std::array{a+columns+1,a+1,a}}){
+        wall.triangles.push_back({tri,{},material,group,uint32_t(wall.polygons.size())});
+        ir::Polygon face;face.vertices.assign(tri.begin(),tri.end());face.uv.resize(3);
+        face.material_slot=material;face.polygon_group=group;wall.polygons.push_back(std::move(face));
+      }
+    }
+    source.camera.transform.value[11]=-.020f;source.camera.fov=.82f;
+    auto strip=source;
+    auto &coords=strip.meshes[1].positions;
+    for(uint32_t i=first;i<first+columns*columns;++i){
+      const float d=coords[i].x+.004f;
+      coords[i]={.002f+.6f*d,.015f+coords[i].y,-.003f+.8f*d};
+    }
+    for(auto id:{987,1395,914,1312})coords[id]=reference[id];
+    rest=std::move(strip);
+    profile.wall_bridge_span_mm=profile.wall_outer_mix=0;
+    {thread_scoped_lock lock(scene.mutex);adapter.skin_reference(rest,{{0,profile}});adapter.synchronize(source);}
+    original=render("transition-off");
+    profile.wall_outer_mix=skin::defaults.wall_outer_mix;
+    const double transition=variant("transition-on",0,0,true);
+    std::ofstream(output/"complexion.json")<<report.dump(2);
+    check(transition>.00001,"连续试片缺少内外过渡");
     return 0;
   }
   auto sample=[&](const char *name,const char *group,uint32_t slot,float distance,ir::Vec3 centre={}){

@@ -2,6 +2,7 @@
 #include "editor/scene_extension.h"
 #include "editor/render_edit_queue.h"
 #include "render_ir/options_json.h"
+#include "render_ir/default_options.h"
 #include "bench/camera.h"
 #include "render_ir/sun_sky.h"
 #include "daz/resource_paths.h"
@@ -15,6 +16,56 @@ using namespace dfv;
 using J=nlohmann::json;
 static void require(bool b,const char *s) {if(!b) throw std::runtime_error(s);}
 #include "fog_column.inl"
+static void headlamp_options(const std::filesystem::path &folder) {
+  ir::RenderOptions options;
+  require(!ir::headlamp_gain(options,{}),"未启用环境选项的预览被额外补光");
+  options.environment=ir::default_options(true);
+  auto &n=options.environment;
+  auto set=[&](const char *id,double value){
+    const auto *p=ir::option(n,id);require(p&&p->supported,"缺少头灯参数");
+    ir::set_option(n,size_t(p-n.parameters.data()),0,value);
+  };
+  ir::AreaLight light;light.power={0,2,0};
+  for(int mode:{0,1,2,3}){
+    set("Environment Mode",mode);
+    const bool allowed=mode==0||mode==3;
+    set("Auto Headlamp",1);
+    require(ir::headlamp_gain(options,{})==float(allowed)&&!ir::headlamp_gain(options,{light}),"自动头灯与场景灯互斥错误");
+    auto dark=light;dark.power={};
+    require(ir::headlamp_gain(options,{dark})==float(allowed),"零功率灯阻止了自动头灯");
+    set("Auto Headlamp",2);
+    require(ir::headlamp_gain(options,{light})==float(allowed),"强制头灯未遵守环境模式");
+    set("Auto Headlamp",0);require(!ir::headlamp_gain(options,{}),"关闭头灯后仍在补光");
+  }
+  set("Auto Headlamp",2);set("DFV Headlamp Intensity",25);
+  require(ir::headlamp_gain(options,{light})==25,"手动头灯强度被建议范围截断");
+
+  const J env={{"id","env"},{"extra",J::array({{{"type","studio/node/environment"}},
+    {{"type","studio_node_channels"},{"channels",J::array({{{"channel",{{"id","Environment Mode"},{"type","enum"},{"value",3},{"enum_values",{"Dome and Scene","Dome Only","Sun-Sky Only","Scene Only"}}}}}})}}})}};
+  for(int enabled:{0,1}){
+    const J channel={{"id","Auto Headlamp"},{"type","enum"},{"value",1-enabled},{"current_value",enabled}};
+    const J element={{"id","General Render"},{"channels",J::array({{{"channel",channel}}})}};
+    const J extra={{"type","studio_render_settings"},{"render_options",{{"render_elements",J::array({element})}}}};
+    const auto file=folder/(enabled?"headlamp-auto.duf":"headlamp-off.duf");
+    std::ofstream(file)<<J{{"scene",{{"nodes",J::array({env})},{"extra",J::array({extra})}}}}.dump();
+    editor::Document doc;doc.source_file=file;doc.loaded=daz::load(file,{{folder},false});
+    auto snapshot=editor::initial_snapshot(doc);
+    require(ir::headlamp_gain(snapshot.options,{})==enabled&&snapshot.lights.empty(),"DUF 自动头灯读取错误或混入了场景灯列表");
+    auto legacy=editor::snapshot_json(doc,snapshot);
+    auto &parameters=legacy["options"]["environment"]["parameters"];
+    for(auto it=parameters.begin();it!=parameters.end();)
+      if(it->at("id")=="Auto Headlamp"||it->at("id")=="DFV Headlamp Intensity")it=parameters.erase(it);else ++it;
+    editor::apply_snapshot_json(doc,snapshot,legacy);
+    require(ir::headlamp_gain(snapshot.options,{})==enabled,"旧 DUFEX 未继承原 DUF 的开关");
+    for(auto &p:snapshot.options.environment.parameters){
+      if(p.id=="Auto Headlamp")p.value={2};
+      if(p.id=="DFV Headlamp Intensity")p.value={25};
+    }
+    const auto saved=folder/"headlamp.dufex";editor::save_scene_extension(saved,doc,snapshot);
+    const auto restored=editor::load_scene_extension(saved,{folder},3);
+    require(restored.snapshot.options==snapshot.options&&restored.snapshot.lights.empty(),"头灯设置重载丢失或写入了场景灯");
+  }
+}
 static void environment_paths(const std::filesystem::path &parent) {
   namespace fs=std::filesystem;
   const auto folder=parent/("paths-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -108,6 +159,7 @@ int main() {try {
 
   const auto folder=std::filesystem::temp_directory_path()/"dfv-render-options";std::filesystem::create_directories(folder);
   environment_paths(folder);
+  headlamp_options(folder);
   const auto file=folder/"scene.duf";std::ofstream(folder/"studio.hdr")<<"fixture";
   J tone=J::array(),env=J::array();
   auto channel=[](const char *id,J value,const char *group) {return J{{"group",group},{"channel",{{"id",id},{"type","float"},{"value",value}}}};};

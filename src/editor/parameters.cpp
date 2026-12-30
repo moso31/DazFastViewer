@@ -1,5 +1,6 @@
 #include "editor/parameters.h"
 #include "editor/parameter_widgets.h"
+#include "render_ir/headlamp.h"
 #include "render_ir/matte_fog.h"
 #include "render_ir/night_sky.h"
 #include <QDateEdit>
@@ -229,6 +230,15 @@ void ParameterPanel::bind_options(ir::OptionNode *node,std::function<void(size_t
       ParameterControl c;c.id=node->id+"/"+p.id+std::to_string(k);c.label=p.label+(!color&&p.value.size()==3?std::string(" ")+"RGB"[k]:"");c.group=p.group;c.minimum=p.minimum;c.maximum=p.maximum;c.slider_minimum=p.minimum;c.slider_maximum=std::min(p.maximum,std::max(2.0,p.value[k]*2));c.step=p.step;c.initial=p.value[k];c.visible=p.visible;c.enabled=p.supported;c.choices=p.choices;
       if(p.type=="bool") c.choices={"关闭","开启"};c.detail=p.image_uri+(!p.supported?"\n已保留原值，此参数尚未参与渲染":"");
       if(p.authored)c.settings=runtime::ParameterSettings{p.clamped,p.minimum,p.maximum,std::max(1e-9,p.step)};
+      if(p.id=="Auto Headlamp"||p.id=="DFV Headlamp Intensity"){
+        const bool intensity=p.id=="DFV Headlamp Intensity";
+        c.read_enabled=[node,intensity,supported=p.supported]{
+          return supported&&ir::permits_headlamp(*node)&&(!intensity||ir::number(*node,"Auto Headlamp",1)!=0);
+        };
+        c.enabled=c.read_enabled();
+        c.detail=intensity?"头灯沿镜头方向照亮可见表面，4 米处照度减半。仅计算直接补光，不产生额外反弹。":
+          "仅用于 Dome and Scene 和 Scene Only。自动模式在没有发光的场景灯时启用。始终开启可与场景灯叠加。";
+      }
       if(ir::matte_fog_option(p.id)) {
         c.enforce_limits=true;c.visible=true;
         c.detail="模型与天空穿过同一片雾层。能见度是在基准高度处，物体对比度降至 2% 的距离；数值越小，雾越浓。距离单位均为米。";
@@ -283,7 +293,17 @@ void ParameterPanel::bind_options(ir::OptionNode *node,std::function<void(size_t
   const std::vector<std::string> night_order={"Enabled","Sky Intensity","Stars Intensity","Star Distribution","Limiting Magnitude","Star Density","Milky Way Intensity","Milky Way Detail","Rotation","Moon Intensity","Moon Lighting Gain","Moon Scale","Moon Physical","Moon Color","Lighting Intensity"};
   auto rank=[&](const ParameterControl &c){for(size_t i=0;i<night_order.size();++i)if(node&&c.id==node->id+"/DFV Night "+night_order[i]+"0")return i+1;return size_t(0);};
   std::stable_sort(controls_.begin(),controls_.end(),[&](const auto &a,const auto &b){return rank(a)<rank(b);});
-  if(node){auto zone=std::find_if(controls_.begin(),controls_.end(),[&](const auto &c){return c.id==node->id+"/SS UTC Offset0";});if(zone!=controls_.end()){auto control=std::move(*zone);controls_.erase(zone);auto time=std::find_if(controls_.begin(),controls_.end(),[&](const auto &c){return c.id==node->id+"/SS Time0";});controls_.insert(time==controls_.end()?time:std::next(time),std::move(control));}}
+  if(node){
+    auto after=[&](const char *id,const char *anchor){
+      auto find=[&](const char *name){return std::find_if(controls_.begin(),controls_.end(),[&](const auto &c){return c.id==node->id+"/"+name+"0";});};
+      auto it=find(id);if(it==controls_.end())return;
+      auto control=std::move(*it);controls_.erase(it);
+      auto pos=find(anchor);controls_.insert(pos==controls_.end()?pos:std::next(pos),std::move(control));
+    };
+    after("SS UTC Offset","SS Time");
+    after("Auto Headlamp","Environment Mode");
+    after("DFV Headlamp Intensity","Auto Headlamp");
+  }
   rebuild();
   if(same&&!selected.empty())for(size_t i=0;i<controls_.size();++i)if(controls_[i].id==selected&&!items_[i]->isHidden()) {wheel_selection(int(i));tree_->setCurrentItem(items_[i]);break;}
   if(node&&!same) for(QTreeWidgetItemIterator it(groups_);*it;++it) {

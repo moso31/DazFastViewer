@@ -1,5 +1,6 @@
 #pragma once
 #include "bench/camera.h"
+#include "render_ir/headlamp.h"
 #include "render_ir/night_sky.h"
 #include "render_ir/sun_sky.h"
 #include <OpenImageIO/imageio.h>
@@ -13,6 +14,7 @@ struct Lighting {
   std::array<Vec3,9> sh{};
   std::array<Vec3,3> rotation{};
   Vec3 backdrop{};
+  float headlamp=0;
   bool dome=false;
 
   // 只保留一张小的线性穹顶。按立体角积分二阶球谐，并卷积余弦半球 / π。
@@ -89,19 +91,23 @@ struct Lighting {
       if(!samples[y*width+x])sky[y*width+x]=sky[(y*s.height/height*height/s.height)*width+x*s.width/width*width/s.width];
     return true;
   }
-  void prepare(const ir::RenderOptions &o,ir::Vec3 ambient,std::stop_token stop) {
+  void prepare(const ir::RenderOptions &o,ir::Vec3 ambient,std::stop_token stop,bool flat=false) {
     const auto &n=o.environment;
     const auto mode=int(ir::number(n,"Environment Mode",0));
     const bool night=ir::night_enabled(n);
     const auto &bg=o.backdrop;backdrop={bg[0],bg[1],bg[2]};
     dome=n.id.empty()||ir::number(n,"Draw Dome",0);
+    // 在从穹顶提取主光之前判断，HDRI 和太阳都不算用户添加的场景灯。
+    headlamp=ir::headlamp_gain(o,lights);
     if(!ir::scene_lights(o))lights.clear();
     const auto t=ir::color(n,"Environment Tint");
     const auto intensity=float(ir::number(n,"Environment Intensity",1));
     auto tint=Vec3{t.x,t.y,t.z}*(mode==3?0.f:float(ir::number(n,"Environment Map",1))*intensity);
     if(n.id.empty())tint={ambient.x,ambient.y,ambient.z};
     rotation={Vec3{1,0,0},Vec3{0,1,0},Vec3{0,0,1}};
-    if(mode==2||night){
+    if(flat){
+      sky.assign(width*height,mode==3?Vec3{}:Vec3{ambient.x,ambient.y,ambient.z});
+    }else if(mode==2||night){
       const auto d=ir::solar_direction(n);
       const float daylight=night?float(1-ir::night_astronomy(n).darkness):1;
       double units=ir::number(n,"SS RGB Unit Conversion",1);

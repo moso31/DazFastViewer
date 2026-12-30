@@ -81,6 +81,17 @@ static void inactive_scene_morphs(const fs::path &folder){
   s.values[0].micro_skin.clitoral_hood_folds_um=31;s.values[0].micro_skin.clitoral_glans_relief_um=125.5;
   s.values[0].micro_skin.clitoral_glans_roughness=.28;
   s.parameter_settings[d.catalog.targets[0].id]["parameters//micro_skin/clitoral_glans_relief_um"]={false,0,18,.25};
+  s.values[0].micro_skin.wall_grain_width_um=17.875;
+  s.values[0].micro_skin.wall_micro_sac=1.51;
+  s.values[0].micro_skin.wall_cm_pleat=3.875;
+  s.values[0].micro_skin.wall_strand_diameter_um=38;
+  s.values[0].micro_skin.wall_bridge_span_mm=29.5;
+  s.values[0].micro_skin.wall_outer_mix=.625;
+  s.values[0].micro_skin.wall_pelvis_strength=4.25;
+  s.parameter_settings[d.catalog.targets[0].id]["parameters//micro_skin/wall_pelvis_strength"]={false,0,5,.125};
+  s.values[0].micro_skin.wall_fade_mm=13.75;
+  s.parameter_settings[d.catalog.targets[0].id]["parameters//micro_skin/wall_fade_mm"]={false,0,24,.125};
+  s.parameter_settings[d.catalog.targets[0].id]["parameters//micro_skin/wall_grain_width_um"]={false,1,35,.125};
   s.values[1].micro_skin.enabled=true;s.values[1].micro_skin.hair=false;s.values[1].micro_skin.ridge_warp=.23;
   s.parameter_settings[d.catalog.targets[1].id]["parameters//micro_skin/ridge_warp"]={true,0,2,.01};
   auto expected=snapshot_json(d,s);auto legacy=expected;
@@ -94,7 +105,8 @@ static void inactive_scene_morphs(const fs::path &folder){
     auto old=expected;auto &p=old["objects"][object]["micro_skin"];
     p.erase("pore_rim");
     p.erase("breast_mode");p.erase("breast_seed");p.erase("duct_count");p.erase("duct_depth");p.erase("gland_height");p.erase("areola_pigment");
-    for(const auto &field:skin::fields)if(std::string_view(field.group).ends_with("外生殖结构")||std::string_view(field.group)=="女性内壁结构")p.erase(field.key);
+    for(const auto &field:skin::fields)if(std::string_view(field.group).ends_with("外生殖结构")||std::string_view(field.group).starts_with("女性内壁结构"))p.erase(field.key);
+    p["vaginal_folds_um"]=280;p["vaginal_wrinkles_um"]=85;
     for(auto name:{"nipple_tip","nipple_shoulder","nipple_base","nipple_indent","nipple_oval","nipple_mid_folds","nipple_fold_density"})p.erase(name);
     p.erase("foot_fold_seed");p.erase("foot_ridge_seed");p.erase("detail_range");p.erase("fold_seed");p.erase("ridge_seed");
     for(const auto &field:skin::fields)if(field.legacy)p.erase(field.key);
@@ -115,10 +127,27 @@ static void inactive_scene_morphs(const fs::path &folder){
     check(skin.labia_majora_relief_um==40&&skin.labia_minora_rim_um==100&&skin.labia_minora_rim_width_mm==1.6&&
           skin.clitoral_hood_folds_um==55&&skin.clitoral_glans_relief_um==8&&
           skin.labia_stretch_um==34&&skin.labia_pebble_um==16&&skin.clitoral_junction_um==42&&
-          skin.vaginal_folds_um==280&&skin.vaginal_wrinkles_um==85&&skin.vaginal_introitus_um==200&&
-          skin.cervical_folds_um==320,"女性分区未使用基型默认值");
+          skin.vaginal_folds_um==1200&&skin.vaginal_wrinkles_um==220&&skin.vaginal_introitus_um==200&&
+          skin.cervical_folds_um==320&&skin.wall_grain_width_um==24&&skin.wall_strength==.8,"女性分区未使用基型默认值");
     check(skin.chest_depth==2.7&&skin.genital_depth==2.7&&skin.chest_fine_warp==.31&&skin.genital_grain==1.27,
           "旧场景未保留原有身体沟槽设置");
+    p["vaginal_folds_um"]=0;p["vaginal_wrinkles_um"]=113.75;
+    auto custom=initial_snapshot(d);apply_snapshot_json(d,custom,old);
+    check(custom.values[0].micro_skin.vaginal_folds_um==0&&custom.values[0].micro_skin.vaginal_wrinkles_um==113.75,
+          "旧场景的零振幅或手调值被覆盖");
+    p["wall_strength"]=.8;p["vaginal_folds_um"]=3200;p["vaginal_wrinkles_um"]=350;
+    apply_snapshot_json(d,custom,old);
+    const auto &updated=custom.values[0].micro_skin;
+    check(updated.vaginal_folds_um==1200&&updated.vaginal_wrinkles_um==220&&updated.wall_outer_mix==.85&&
+          updated.wall_fade_mm==8&&updated.wall_pelvis_strength==1&&updated.wall_bridge_span_mm==34,
+          "旧版自然混合场景未切换到柔和的内外过渡");
+    p["wall_strand_span_mm"]=0;
+    apply_snapshot_json(d,custom,old);
+    check(custom.values[0].micro_skin.wall_bridge_span_mm==0,"旧版关闭拉丝的存档引入了跨壁长丝");
+    p["wall_outer_mix"]=0;
+    apply_snapshot_json(d,custom,old);
+    check(custom.values[0].micro_skin.vaginal_folds_um==3200&&custom.values[0].micro_skin.vaginal_wrinkles_um==350&&
+          custom.values[0].micro_skin.wall_outer_mix==0,"新版明确设置的旧幅度被二次迁移");
   }
   for(double value:{.5,1e-100}){auto bad=legacy;bad["objects"][object]["transform"]["translation_cm"][0]=999;bad["objects"][object]["morphs"][second_id]=value;rejects([&]{apply_snapshot_json(d,restored,bad);});check(snapshot_json(d,restored)==expected,"失败恢复留下部分修改");}
   {auto bad=legacy;bad["objects"][object]["morphs"]["missing"]=0;rejects([&]{apply_snapshot_json(d,restored,bad);});}

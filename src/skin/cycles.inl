@@ -167,14 +167,14 @@ struct CyclesAdapter::SkinWork {
     // 合并历史视角时只有展示网格与当前采样不同。装配后只传递挂载所需信息，
     // 让临时面和顶点数组在后台释放，避免在场景锁内销毁数百 MB 的数据。
     struct Surface {
-      size_t vertices,faces,hairs;
+      size_t vertices,faces,hairs,filaments;
       bool ridge,complexion;
       ir::Vec3 origin;
       float reuse_mm;
       explicit Surface(const skin::Detail &d)
         :vertices(d.samples?d.samples->address.size():d.positions.size()),
          faces(d.samples?d.samples->triangles.size():d.faces.size()),
-         hairs(d.hairs),ridge(!d.ridge.empty()),complexion(!d.complexion.empty()),origin(d.origin),reuse_mm(d.reuse_mm){}
+         hairs(d.hairs),filaments(d.filaments),ridge(!d.ridge.empty()),complexion(!d.complexion.empty()),origin(d.origin),reuse_mm(d.reuse_mm){}
     };
     std::vector<Surface> surfaces;
     size_t extra_vertices=0,extra_bytes=0;
@@ -552,15 +552,31 @@ bool CyclesAdapter::commit_skin(){
     const auto result=built.surfaces.empty()?SkinWork::Built::Surface(current):built.surfaces[i];
     const auto vertex_count=result.vertices,face_count=result.faces;
     if(!face_count)continue;
-    // 同一个目标还要提交后续预览和最终网格，细毛材质只追加到本轮的副本。
+    // 后续预览和最终网格共用目标。细毛和拉丝材质只追加到本轮的副本。
     auto [object,shaders,placement]=work->targets[i];
-    if(result.hairs){
+    // 两个附加槽位固定，历史机位可能单独带入细毛。
+    if(result.hairs||result.filaments){
       if(!vellus_shader_){
         vellus_shader_=scene_.create_node<Shader>();
         ir::Material hair;hair.id="dfv/micro/vellus";hair.base_color={.25f,.142f,.072f};hair.roughness=.46f;
         material(*vellus_shader_,hair);
       }
       shaders.push_back(vellus_shader_);
+    }
+    if(result.filaments){
+      if(!filament_shader_){
+        filament_shader_=scene_.create_node<Shader>();
+        ir::Material liquid;
+        liquid.id="dfv/micro/filament";
+        liquid.base_color={.99f,.966f,.94f};
+        liquid.ior=1.34f;
+        liquid.roughness=.09f;
+        // 并入直通分量，细丝两侧的折射在低采样下也能透出壁面颜色。
+        liquid.transmission=.78f;
+        liquid.opacity=.68f;
+        material(*filament_shader_,liquid);
+      }
+      shaders.push_back(filament_shader_);
     }
     auto mesh=built.meshes.empty()?skin_mesh(current,{}):std::move(built.meshes[i]);
     auto *detail=mesh.get();

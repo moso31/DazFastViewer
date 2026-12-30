@@ -998,6 +998,19 @@ void graft_detail_test(){
       for(size_t i=0;i<s.faces.size();++i)require(s.faces[i].graft_detail()==(i<3),"附件遗漏外侧面组、阴道内壁或侵入躯干");
       require(s.faces[2].graft_area==GraftArea::vagina&&s.faces[2].zone==Zone::genital,"阴道内壁未按独立材质定位");
       require(s.faces[0].zone==Zone::genital&&s.faces.back().zone==Zone::body,"共用材质的外侧面和躯干未分开采样");
+      auto hip=m.triangles[1];hip.polygon_group=0;
+      require(graft_area(kind,m,hip,Zone::genital)==GraftArea::pelvis&&
+              graft_area(kind,m,m.triangles.back(),Zone::body)==GraftArea::none,
+              "Pelvis 中央混入同组的外围躯干");
+      m.polygon_groups.emplace_back("Clitoris");
+      auto t=m.triangles[3];t.polygon_group=2;
+      for(unsigned id:{2226u,2227u,2228u,2229u}){
+        t.source_polygon=id;
+        require(graft_area(kind,m,t,Zone::none)==((id==2227||id==2228)?GraftArea::hood:GraftArea::none),
+                "前端异材质面漏接或越过相邻保护面");
+      }
+      t.source_polygon=2227;t.polygon_group=0;
+      require(graft_area(kind,m,t,Zone::none)==GraftArea::none,"异材质面例外误伤躯干");
     }
     m.graft_vertex_pairs[0][1]++;
     require(locate_graft(m,m.positions).kind==GraftKind::none,"未知拓扑误用附件定位点");
@@ -1421,11 +1434,327 @@ void breast_test(){
   verify(oblique);require(previews>0,"缺少斜视预览检查");
   require(topology(oblique.faces)==topology(tilted.faces),"扩大局部采样区后产生破面");
 }
-// 可选真实 DUFEX 验证只读取数据，不保存场景或渲染角色。
-void inspect(const char *file,const char *project,bool pan,bool breast=false){
+Surface wall_tile(){
+  auto s=plane(Zone::genital);
+  for(auto &q:s.rest)q={.014f,.015f+q.y,-.04f+q.x};
+  for(auto &f:s.faces)f.graft_area=GraftArea::vagina;
+  s.graft={GraftKind::golden_palace,{},{1,0,0},{0,1,0}};
+  return s;
+}
+void wall_transition_test(){
+  // 连续平面横跨内壁、两侧及保护面，入口在 ±2 mm，外边在 ±11 mm。
+  Surface s;s.graft={GraftKind::golden_palace,{0,-15,-2},{1,0,0},{0,1,0}};
+  constexpr int half=112,cols=2*half+1;
+  for(int y=-2;y<=2;++y)for(int x=-half;x<=half;++x){
+    const auto a=uint32_t(s.positions.size());
+    s.positions.push_back({x*.000125f,y*.0005f,0});
+    if(x==half||y==2)continue;
+    const auto side=std::abs(x+.5f)/8;
+    const auto area=side<2?GraftArea::vagina:side<5?GraftArea::pelvis:side<8?GraftArea::minora:
+                    side<11?GraftArea::majora:GraftArea::none;
+    const auto zone=area==GraftArea::none?Zone::body:Zone::genital;
+    for(const auto tri:{std::array{a,a+cols,a+cols+1},std::array{a+cols+1,a+1,a}}){
+      s.faces.push_back({tri,{},uint32_t(area),zone,true});
+      s.faces.back().graft_area=area;
+    }
+  }
+  s.rest=s.positions;
+  auto c=camera(.06f);c.width=c.height=240;
+  Settings cfg;auto &p=cfg.profile;p.enabled=true;p.hair=false;p.lod=0;
+  p.genital_pigment=p.genital_roughness=p.wall_strand_density=0;
+  const auto detail=refine(s,{},c,cfg);
+  p.wall_pelvis_strength=0;
+  const auto flat=refine(s,{},c,cfg);
+  p.wall_pelvis_strength=2;
+  const auto strong=refine(s,{},c,cfg);
+  p.wall_pelvis_strength=1;
+  p.wall_fade_mm=16;
+  const auto wide=refine(s,{},c,cfg);
+  p.wall_outer_mix=0;
+  const auto original=refine(s,{},c,cfg);
+  for(int side:{-1,1}){
+    const auto at=[&](int x){return 2*cols+half+side*x;};
+    const auto seam=at(16);
+    const auto film=[&](int x){return -detail.complexion.at(at(x)).y;};
+    float peak=0;
+    for(int x=0;x<=half;++x){
+      const auto i=at(x);
+      if(x<=16||x>=40)
+        require(flat.positions[i]==strong.positions[i],"Pelvis 倍率影响相邻分区或共边");
+      else{
+        const auto h=detail.positions[i].z-flat.positions[i].z;
+        peak=std::max(peak,std::abs(h));
+        require(std::abs(strong.positions[i].z-flat.positions[i].z-2*h)<1.e-9f&&
+                strong.complexion[i]==flat.complexion[i],"Pelvis 褶皱倍率改变湿膜或振幅非线性");
+      }
+    }
+    require(peak>1.e-6f,"Pelvis 中央没有独立褶皱");
+    require(film(16)>.065f&&std::abs(film(15)-film(17))<.02f,"入口湿润度中断");
+    require(std::abs(detail.positions[seam-1].z+detail.positions[seam+1].z-2*detail.positions[seam].z)<.000025f,
+            "入口两侧出现高度台阶");
+    require(film(36)>.02f&&film(56)>.003f&&film(56)>-wide.complexion.at(at(56)).y&&
+            original.complexion.at(at(36)).y==0,"外侧细节未覆盖或过渡参数未生效");
+    float change=0;
+    for(int x=18;x<=56;++x)change=std::max(change,std::abs(detail.positions[at(x)].z-original.positions[at(x)].z));
+    require(change>1.e-6f,"外侧缺少真实几何起伏");
+    for(int x=84;x<=half;++x)
+      require(detail.positions[at(x)]==original.positions[at(x)]&&film(x)==0,"外皮或保护边被内壁覆盖");
+  }
+  // 把管口两侧最邻近的窄面横向拉长约 400 倍，复现大倍率下孤立顶点突出。
+  for(auto &r:s.rest){
+    const float d=std::abs(r.x)-.002f;
+    if(std::abs(d)<.00051f)r.x=std::copysign(.002f+d/400,r.x);
+  }
+  p.wall_strength=3.2;p.wall_outer_mix=1;p.wall_fade_mm=8;
+  const auto stretched=refine(s,{},c,cfg);
+  for(int side:{-1,1})for(int dx=-3;dx<=3;++dx){
+    const auto i=2*cols+half+side*(16+dx);
+    require(std::abs(stretched.positions[i].z)<.000003f,"高拉伸管口处产生几何尖刺");
+  }
+  // 急弯处的位移上限包含总倍率，低幅微纹不受影响。
+  p.strength=2.5;
+  GraftPoint point;point.layers={};point.inner=-.45f;point.edge_mm=8;point.pelvis_mm=1;
+  const GraftPattern pattern(s.graft,p);
+  bool limited=false;
+  for(int i=0;i<50;++i){
+    const P pos{3.f,.1f*i,0};
+    point.inverse_clearance=0;
+    const auto base=pattern.sample(pos,.02f,point,p);
+    point.inverse_clearance=40;
+    const auto safe=pattern.sample(pos,.02f,point,p);
+    require(std::abs(safe.height*p.strength)<.02501&&safe.complexion==base.complexion,
+            "急弯位移超过安全高度或改变了湿膜");
+    limited|=safe.height!=base.height;
+    point.inverse_clearance=.01f;
+    require(pattern.sample(pos,.02f,point,p).height==base.height,"平缓表面上的微纹被压低");
+  }
+  require(limited,"急弯试片没有触发高度保护");
+}
+void wall_bridge_test(){
+  // 独立圆管，镜头沿轴线向里看。关闭褶间短丝，避免同侧细节代替跨壁检测。
+  Surface s;s.graft={GraftKind::golden_palace,{},{1,0,0},{0,1,0}};
+  auto cylinder=[&](float radius,bool barrier){
+    const uint32_t first=uint32_t(s.positions.size()),sides=32;
+    for(uint32_t j=0;j<=24;++j)for(uint32_t i=0;i<sides;++i){
+      const float angle=2*std::numbers::pi_v<float>*i/sides;
+      const float x=radius*std::cos(angle),y=radius*std::sin(angle),z=.012f+.0025f*j;
+      s.positions.push_back({x,y,z});s.rest.push_back({x,y+.015f,-z});
+      if(j==24)continue;
+      const auto a=first+j*sides+i,b=first+j*sides+(i+1)%sides;
+      for(auto tri:{std::array{a,a+sides,b+sides},std::array{b+sides,b,a}}){
+        s.faces.push_back({tri,{},0,barrier?Zone::none:Zone::genital,true});
+        if(!barrier)s.faces.back().graft_area=GraftArea::vagina;
+      }
+    }
+  };
+  cylinder(.015f,false);
+  Settings cfg;auto &p=cfg.profile;p.enabled=true;p.hair=false;p.lod=0;p.wall_strand_span_mm=0;
+  cfg.hair_slot=1;cfg.retain_samples=true;
+  auto c=camera(0);c.width=c.height=320;c.fov=.95f;
+  const auto tube=refine(s,{},c,cfg);
+  std::cout<<"tube bridges "<<tube.filaments<<std::endl;
+  require(tube.filaments>=3&&tube.samples&&tube.samples->strands.size()==tube.filaments,"管道视角没有跨壁拉丝");
+  for(auto strand:tube.samples->strands){
+    auto centre=[&](uint32_t start){
+      P sum{};for(uint32_t i=0;i<8;++i)sum=sum+tube.positions[start+i];
+      return sum*(1.f/8);
+    };
+    const auto a=centre(strand.vertex),b=centre(strand.vertex+14*8);
+    require(length(b-a)>.015f&&length(b-a)<.035f&&tube.faces[strand.face].slot==2,"长丝未跨过管道或材质槽错误");
+    for(auto q:{a,b}){
+      float gap=1;
+      for(size_t i=0;i<s.positions.size();++i)gap=std::min(gap,length(q-tube.positions[i]));
+      require(gap<.00013f,"长丝端点未附着在最终壁面");
+    }
+  }
+  p.wall_bridge_span_mm=10;
+  require(!refine(s,{},c,cfg).filaments,"跨壁最大跨度没有生效");
+  p.wall_bridge_span_mm=34;
+  cylinder(.012f,true);
+  require(!refine(s,{},c,cfg).filaments,"跨壁拉丝穿过了遮挡套管");
+}
+void wall_test(){
+  wall_transition_test();
+  wall_bridge_test();
+  const auto s=wall_tile();
+  GraftPoint point;point.inner=1;
+  Profile p;p.enabled=true;p.hair=false;p.lod=0;
+  const GraftPattern pattern(s.graft,p);
+  auto dry=p;dry.wall_wetness=0;
+  auto other=p;other.wall_seed++;
+  const GraftPattern shifted(s.graft,other);
+  const P centre{14,15,-40};
+  auto wet=pattern.sample(centre,.01f,point,p),plain=pattern.sample(centre,.01f,point,dry);
+  require(wet.height==plain.height&&wet.complexion.y<plain.complexion.y,"湿润度与起伏未独立");
+  require(shifted.sample(centre,.01f,point,other).height!=wet.height&&
+          shifted.sample({9,20,0},.01f,{},other).height==pattern.sample({9,20,0},.01f,{},p).height,
+          "内壁种子未生效或改变了外表面");
+  using FieldPtr=double Profile::*;
+  struct Band {FieldPtr height,width,net,pleat,sac;float step;};
+  const Band layers[]={
+    {&Profile::vaginal_folds_um,&Profile::wall_cm_width,&Profile::wall_cm_net,&Profile::wall_cm_pleat,&Profile::wall_cm_sac,.08f},
+    {&Profile::vaginal_wrinkles_um,&Profile::wall_mm_width,&Profile::wall_mm_net,&Profile::wall_mm_pleat,&Profile::wall_mm_sac,.012f},
+    {&Profile::wall_micro_height_um,&Profile::wall_micro_width_um,&Profile::wall_micro_net,&Profile::wall_micro_pleat,&Profile::wall_micro_sac,.002f},
+    {&Profile::wall_grain_height_um,&Profile::wall_grain_width_um,&Profile::wall_grain_net,&Profile::wall_grain_pleat,&Profile::wall_grain_sac,.0008f}};
+  auto zero=p;for(auto &layer:layers)zero.*layer.height=0;
+  require(pattern.sample(centre,.001f,point,zero).height==0,"内壁关闭后仍有混合形态");
+  // 15 mm 半径的独立管壁，在中段均匀测量。用分位差排除极少数异常尖点。
+  std::vector<float> heights;
+  for(int j=0;j<160;++j)for(int i=0;i<256;++i){
+    const float a=2*std::numbers::pi_v<float>*i/256;
+    const P pos{15*std::cos(a),15+15*std::sin(a),-18.f-j*.32f};
+    heights.push_back(pattern.sample(pos,.05f,point,p).height);
+  }
+  std::sort(heights.begin(),heights.end());
+  const float p05=heights[heights.size()/20],p95=heights[heights.size()*19/20];
+  std::cout<<"wall reference p05_mm "<<p05<<" median_mm "<<heights[heights.size()/2]<<" p95_mm "<<p95<<std::endl;
+  require(p95-p05>.85f&&p95-p05<1.4f&&heights.back()<2.6f,"管壁大褶过强或失去主要轮廓");
+  for(const auto &layer:layers){
+    auto single=zero;single.*layer.height=p.*layer.height;
+    auto off=single;off.*layer.width=0;
+    require(pattern.sample(centre,layer.step,point,off).height==0&&pattern.sample(centre,5,point,single).height==0,
+            "关闭宽度或远距采样未滤除内壁纹理");
+    float lo=100,hi=-100;
+    for(auto field:{layer.net,layer.pleat,layer.sac}){
+      auto test=single;test.*field=0;
+      float change=0;
+      for(int j=0;j<900;++j){
+        const P pos{14,15,-44+j*layer.step};
+        const auto h=pattern.sample(pos,layer.step,point,single).height;
+        require(std::isfinite(h),"内壁采样非有限");
+        change=std::max(change,std::abs(h-pattern.sample(pos,layer.step,point,test).height));
+        lo=std::min(lo,h);hi=std::max(hi,h);
+      }
+      require(change>.00002f*float(single.*layer.height),"某一档的网脊、层褶或囊顶没有独立生效");
+    }
+    std::cout<<"wall step_um "<<layer.step*1000<<" peak_to_valley_um "<<(hi-lo)*1000<<std::endl;
+    require(hi-lo>.00032f*float(single.*layer.height),"内壁层的起伏低于相应尺度");
+  }
+  // 在孤立曲面上验证最终几何、透明材质槽和跨机位复用。只测量顶点，不输出角色图像。
+  Settings cfg;cfg.profile=p;cfg.retain_samples=true;cfg.hair_slot=2;
+  auto c=camera(.024f);c.width=c.height=256;
+  const auto a=refine(s,{},c,cfg);
+  std::cout<<"wall patch filaments "<<a.filaments<<" faces "<<a.faces.size()<<std::endl;
+  require(a.samples&&a.filaments>0&&a.hairs==0&&a.positions.size()==a.normals.size(),"内壁拉丝、法线或缓存缺失");
+  for(const auto &strand:a.samples->strands){
+    require(strand.filament&&a.faces.at(strand.face).slot==3,"拉丝错误使用皮肤或毛发槽");
+    require(length(a.normals[strand.vertex])>.99f,"拉丝法线无效");
+  }
+  cfg.previous=a.samples;
+  const auto b=refine(s,{},c,cfg);
+  require(b.positions==a.positions&&a.filaments==b.filaments,"相同姿态的拉丝布局不稳定");
+  const Detail *history[]={&a};
+  auto merged=compose(s.faces,{},c,b,history);
+  require(merged.filaments==b.filaments&&merged.hairs==0&&merged.positions.size()==b.positions.size(),"历史网格遗漏或重复拉丝");
+  cfg.profile.wall_strand_density=0;
+  const auto no_threads=refine(s,{},c,cfg);
+  require(!no_threads.filaments&&no_threads.positions.size()==a.samples->edges.size()&&
+          std::equal(no_threads.positions.begin(),no_threads.positions.end(),a.positions.begin()),"拉丝密度改变表面");
+  cfg.profile=p;cfg.profile.genital_mode=0;
+  require(!refine(s,{},c,cfg).filaments,"仅表面纹理模式仍有拉丝");
+}
+void wall_closeup(){
+  const auto s=wall_tile();
+  Settings cfg;cfg.profile.enabled=true;cfg.profile.wall_strand_density=0;cfg.retain_samples=true;
+  auto c=camera(.006f);c.width=c.height=640;c.fov=.26f;
+  const auto patch=refine(s,{},c,cfg);
+  require(bool(patch.samples),"内壁近摄没有顶点页");
+  auto off=cfg.profile;off.wall_grain_height_um=0;
+  GraftPattern pattern(s.graft,off);
+  GraftPoint m;m.inner=1;
+  size_t count=0;float change=0,step=0;
+  for(size_t i=0;i<patch.positions.size();++i){
+    const auto pos=patch.positions[i]*1000;
+    if(std::abs(pos.x)>.12f||std::abs(pos.y)>.12f)continue;
+    const auto d=patch.samples->at(i).height.step;
+    const P rest{14,15+pos.y,-40+pos.x};
+    const float coarse=pattern.sample(rest,d,m,off).height;
+    const float full=pattern.sample(rest,d,m,cfg.profile).height;
+    require(std::abs(pos.z+full)<.00015f,"内壁细纹没有写入最终置换");
+    change=std::max(change,std::abs(pos.z+coarse));step=std::max(step,d);++count;
+  }
+  std::cout<<"wall closeup vertices "<<count<<" step_um "<<step*1000<<" grain_delta_um "<<change*1000<<std::endl;
+  require(count>1000&&step<.007f&&change>.00012f,"近摄网格未解析微米细纹");
+}
+// 可选真实场景验证只读取数据，不保存场景或渲染角色。
+// 看向管口，按共边和相邻顶点分层统计真实姿态下的几何变化。只测顶点，不出图。
+void wall_rim_check(const Surface &s,const std::unordered_set<uint32_t> &pelvis){
+  std::vector<unsigned> band(s.positions.size(),99);
+  P mouth{},inside{};unsigned shared=0,count=0;
+  const auto depth=cross(s.graft.along,s.graft.across);
+  for(const auto &f:s.faces)if(f.graft_area==GraftArea::vagina)for(auto id:f.vertices){
+    if(pelvis.contains(id)&&band[id]){
+      band[id]=0;mouth=mouth+s.positions[id];++shared;
+    }
+    const float z=dot(s.rest[id]*1000-s.graft.origin,depth);
+    if(z>13&&z<19){inside=inside+s.positions[id];++count;}
+  }
+  require(shared&&count,"管口没有与骨盆相接的顶点");
+  mouth=mouth*(1.f/shared);inside=inside*(1.f/count);
+  const auto axis=unit(inside-mouth),eye=mouth-axis*.029f;
+  const auto u=unit(cross(axis,std::abs(axis.x)<.9f?P{1,0,0}:P{0,1,0})),v=cross(axis,u);
+  auto c=camera(0);c.width=c.height=384;c.fov=.93f;
+  c.transform.value={u.x,v.x,axis.x,eye.x,u.y,v.y,axis.y,eye.y,u.z,v.z,axis.z,eye.z};
+  for(unsigned i=0;i<6;++i)for(const auto &f:s.faces)if(f.graft_detail()){
+    const auto [a,b,d]=f.vertices;
+    if(std::min({band[a],band[b],band[d]})==i)
+      for(auto id:f.vertices)band[id]=std::min(i+1,band[id]);
+  }
+  Settings cfg;auto &p=cfg.profile;p.enabled=true;p.hair=false;p.lod=0;p.wall_strand_density=0;
+  for(auto [gain,local]:{std::pair{.8,1.},std::pair{3.2,1.},std::pair{.8,3.}}){
+    p.wall_strength=gain;p.wall_pelvis_strength=local;
+    const auto mesh=refine(s,{},c,cfg);
+    float seam=0,edge=0,slope=0,stretch=0;
+    unsigned flips=0,n=0;
+    auto offset=[&](uint32_t i){return mesh.positions[i]-(s.positions[i]-mesh.origin);};
+    for(const auto &f:s.faces)if(f.graft_detail()){
+      const auto [a,b,d]=f.vertices;
+      if(std::max({band[a],band[b],band[d]})>6)continue;
+      const auto x=unit(cross(s.positions[b]-s.positions[a],s.positions[d]-s.positions[a]));
+      const auto y=unit(cross(mesh.positions[b]-mesh.positions[a],mesh.positions[d]-mesh.positions[a]));
+      const auto m=graft_stretch(s.graft.along,s.rest[b]-s.rest[a],s.rest[d]-s.rest[a],s.positions[b]-s.positions[a],s.positions[d]-s.positions[a]);
+      stretch=std::max(stretch,m.scale());
+      if(dot(x,y)<0)++flips;
+      ++n;
+      for(int j=0;j<3;++j){
+        const auto i=f.vertices[j],k=f.vertices[(j+1)%3];
+        const float h=length(offset(i))*1000;
+        if(!band[i])seam=std::max(seam,h);
+        if(pelvis.contains(i))edge=std::max(edge,h);
+        const float spacing=length(s.positions[i]-s.positions[k]);
+        if(spacing>.000001f)slope=std::max(slope,length(offset(i)-offset(k))/spacing);
+      }
+    }
+    std::cout<<"rim strength "<<gain<<" pelvis "<<local<<" vertices "<<shared<<" stretch "<<stretch<<" seam_mm "<<seam
+             <<" outside_mm "<<edge<<" slope "<<slope<<" inversions "<<flips<<"/"<<n<<std::endl;
+    require(seam<.01f&&flips==0,"管口共边位移过大或附近出现翻面");
+    // 同侧内部边成对消去。管口每一段细分边都必须在外侧找到同一对顶点。
+    std::unordered_set<uint64_t> rim;
+    auto key=[](uint32_t i,uint32_t j){return (uint64_t(std::min(i,j))<<32)|std::max(i,j);};
+    for(const auto &f:mesh.faces)if(f.graft_area==GraftArea::vagina)for(int j=0;j<3;++j){
+      const auto e=key(f.vertices[j],f.vertices[(j+1)%3]);
+      if(!rim.erase(e))rim.insert(e);
+    }
+    const auto segments=rim.size();
+    for(const auto &f:mesh.faces)if(f.graft_area==GraftArea::pelvis)for(int j=0;j<3;++j)
+      rim.erase(key(f.vertices[j],f.vertices[(j+1)%3]));
+    std::cout<<"rim segments "<<segments<<" unmatched "<<rim.size()<<std::endl;
+    require(segments>=shared&&rim.empty(),"管口内外侧的细分边未完全焊接");
+  }
+}
+void inspect(const char *file,const char *project,bool pan,bool breast=false,bool wall=false){
   nlohmann::json config;std::ifstream(project)>>config;
   std::vector<std::filesystem::path> paths;for(auto &r:config.at("content_roots"))paths.push_back(std::filesystem::u8path(r.get<std::string>()));
-  auto loaded=editor::load_scene_extension(std::filesystem::u8path(file),paths,1);
+  const auto path=std::filesystem::u8path(file);
+  editor::RestoredScene loaded;
+  if(path.extension()==".duf"){
+    auto &d=*(loaded.document=std::make_shared<editor::Document>());
+    d.source_file=path;d.loaded=daz::load(path,{paths,false,false});
+    d.catalog=daz::discover_morphs(d.loaded,paths,{},true);
+    d.skeletons=daz::load_skeletons(d.loaded);
+    d.formulas=daz::enable_formulas(d.catalog,d.skeletons,&d.loaded.scene);
+    loaded.snapshot=editor::initial_snapshot(d);
+  }else loaded=editor::load_scene_extension(path,paths,1);
   const auto &doc=*loaded.document;auto scene=doc.loaded.scene;const auto &snapshot=loaded.snapshot;
   runtime::DeformationRuntime poses(scene,doc.catalog.targets,doc.skeletons.skins,doc.formulas.graphs);
   const auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(5);
@@ -1435,6 +1764,103 @@ void inspect(const char *file,const char *project,bool pan,bool breast=false){
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   poses.evaluate(snapshot.values,snapshot.poses);
+  if(wall){
+    size_t groups=0;
+    for(auto members:runtime::graft_groups(scene)){
+      runtime::GraftSurface g(scene,members,false);Surface s;std::vector<std::span<const P>> rest;
+      std::array<std::unordered_set<uint32_t>,5> regions;
+      for(size_t i=0;i<members.size();++i){
+        const auto index=scene.instances[members[i]].mesh;
+        const auto &model=scene.meshes[index];
+        rest.emplace_back(doc.loaded.scene.meshes[index].positions);
+        auto face=s.faces.size();
+        s.append(model,g.triangles(i),g.vertices(i),0,rest.back());
+        if(locate_graft(model,rest.back()).kind!=GraftKind::golden_palace)continue;
+        for(const auto &tri:g.triangles(i))if(model.draws(tri)){
+          const auto &v=s.faces.at(face++).vertices;
+          const auto &name=model.polygon_groups.at(tri.polygon_group),&slot=model.material_slots.at(tri.material_slot);
+          const int part=name=="Hip"&&slot=="GP_Labia Minora"?0:name=="Clitoris"?1:
+            name.starts_with("Left Labium")?2:name.starts_with("Right Labium")?3:name=="Hip"&&slot=="GP_Torso"?4:-1;
+          if(part>=0)regions[part].insert(v.begin(),v.end());
+        }
+      }
+      if(s.graft.kind!=GraftKind::golden_palace)continue;
+      s.rest=g.interpolate(rest);s.positions=g.positions();
+      wall_rim_check(s,regions[0]);
+      unsigned count=0;float closest=1e9f;const Face *target=nullptr;
+      for(const auto &f:s.faces)if(f.graft_area==GraftArea::vagina){
+        ++count;
+        const auto r=s.rest[f.vertices[0]]*1000-s.graft.origin;
+        const auto distance=length(r-s.graft.along*15-s.graft.across*14-cross(s.graft.along,s.graft.across)*40);
+        if(distance<closest){closest=distance;target=&f;}
+      }
+      require(target&&count>0,"场景附件未命中 GP_Vagina");
+      const auto [a,b,c]=target->vertices;
+      const auto n=unit(cross(s.positions[b]-s.positions[a],s.positions[c]-s.positions[a]));
+      const auto x=unit(s.positions[b]-s.positions[a]),y=cross(x,n);
+      const auto eye=(s.positions[a]+s.positions[b]+s.positions[c])*(1.f/3)+n*.012f;
+      auto cam=camera(.012f);cam.width=cam.height=512;
+      cam.transform.value={x.x,y.x,-n.x,eye.x,x.y,y.y,-n.y,eye.y,x.z,y.z,-n.z,eye.z};
+      Settings cfg;cfg.profile.enabled=true;cfg.profile.hair=false;cfg.local_origin=true;
+      const auto mesh=refine(s,{},cam,cfg);
+      size_t refined=0;
+      for(const auto &f:mesh.faces)if(f.graft_area==GraftArea::vagina)++refined;
+      std::cout<<"owner "<<scene.instances[members[0]].id<<" wall base "<<count<<" refined "<<refined
+               <<" filaments "<<mesh.filaments<<" retries "<<mesh.retries<<" sample_ms "<<mesh.sample_ms<<std::endl;
+      require(refined>count&&mesh.normals.size()==mesh.positions.size(),"真实内壁未进入细分");
+      for(auto v:mesh.positions)require(std::isfinite(dot(v,v)),"目标场景产生非有限坐标");
+      // 保持真实姿态，以仅开启跨壁长丝的取景单独核对管道覆盖。
+      auto tube_cfg=cfg;tube_cfg.profile.lod=0;tube_cfg.profile.wall_strand_span_mm=0;
+      auto centre=[&](float depth){
+        P sum{};unsigned total=0;
+        for(const auto &f:s.faces)if(f.graft_area==GraftArea::vagina){
+          const auto id=f.vertices[0];
+          const auto r=s.rest[id]*1000-s.graft.origin;
+          if(std::abs(dot(r,cross(s.graft.along,s.graft.across))-depth)<3){sum=sum+s.positions[id];++total;}
+        }
+        require(total>0,"找不到管道取景截面");
+        return sum*(1.f/total);
+      };
+      const auto origin=centre(14),axis=unit(centre(60)-origin);
+      const auto u=unit(cross(axis,std::abs(axis.x)<.9f?P{1,0,0}:P{0,1,0})),v=cross(axis,u);
+      auto interior=camera(0);interior.width=interior.height=384;interior.fov=1.05f;
+      interior.transform.value={u.x,v.x,axis.x,origin.x,u.y,v.y,axis.y,origin.y,u.z,v.z,axis.z,origin.z};
+      const auto bridges=refine(s,{},interior,tube_cfg);
+      std::cout<<"wall bridges "<<bridges.filaments<<std::endl;
+      require(bridges.filaments>0,"场景管道没有完整跨壁拉丝");
+      // 清空其它粗糙度来源，单独统计原始顶点上的湿膜权重。只读场景，不出图。
+      auto survey=camera(.18f);survey.width=survey.height=384;survey.fov=1.1f;
+      survey.transform.value[3]=s.positions[a].x;survey.transform.value[7]=s.positions[a].y;
+      survey.transform.value[11]+=s.positions[a].z;
+      cfg.profile.lod=cfg.profile.breast_mode=cfg.profile.wall_strand_density=0;
+      cfg.profile.genital_pigment=cfg.profile.genital_roughness=0;
+      const auto check=refine(s,{},survey,cfg);
+      cfg.profile.wall_pelvis_strength=0;
+      const auto without_pelvis=refine(s,{},survey,cfg);
+      size_t changed=0;
+      for(uint32_t i=0;i<s.positions.size();++i)if(check.positions[i]!=without_pelvis.positions[i]){
+        require(regions[0].contains(i)&&check.complexion[i]==without_pelvis.complexion[i],
+                "Pelvis 倍率影响其它面组或湿膜");
+        ++changed;
+      }
+      std::cout<<"pelvis changed "<<changed<<"/"<<regions[0].size()<<std::endl;
+      require(changed>0,"中央褶皱倍率未作用到实际网格");
+      cfg.profile.wall_pelvis_strength=1;
+      cfg.profile.wall_outer_mix=0;
+      const auto external=refine(s,{},survey,cfg);
+      const char *names[]={"central","clitoris","left","right","peripheral"};
+      for(int j=0;j<5;++j){
+        size_t hits=0;
+        for(auto v:regions[j])if(check.complexion.at(v).y<-.000001f)++hits;
+        std::cout<<"wall coverage "<<names[j]<<" "<<hits<<"/"<<regions[j].size()<<std::endl;
+        require(!regions[j].empty()&&(j==4?hits==0:hits>0),"附件过渡未覆盖目标分区或越过骨盆保护区");
+      }
+      for(auto id:regions[4])require(check.positions[id]==external.positions[id],"骨盆外围顶点被过渡位移改变");
+      ++groups;
+    }
+    require(groups>0,"场景缺少 Golden Palace 2254");
+    return;
+  }
   if(breast){
     bool body=false,hd=false;
     for(auto &m:scene.meshes){
@@ -1598,6 +2024,9 @@ void inspect(const char *file,const char *project,bool pan,bool breast=false){
 }
 }
 int main(int argc,char **argv)try{
+  if(argc==4&&std::string_view(argv[3])=="--wall-check"){inspect(argv[1],argv[2],false,false,true);return 0;}
+  wall_test();wall_closeup();
+  if(argc==2&&std::string_view(argv[1])=="--wall-only")return 0;
   if(argc==3&&std::string_view(argv[1])=="--graft-texture"){graft_texture(argv[2]);return 0;}
   if(argc==4&&std::string_view(argv[3])=="--breast-check"){inspect(argv[1],argv[2],false,true);return 0;}
   breast_test();

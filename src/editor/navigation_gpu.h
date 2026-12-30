@@ -271,6 +271,8 @@ private:
     glUniform1i(loc("calibrated"),calibrated_);
     matrix(loc("rotation"),light_.rotation);vector(loc("backdrop"),light_.backdrop);
     glUniform1i(loc("dome"),light_.dome);glUniform3fv(loc("sky_sh"),9,&light_.sh[0].x);
+    const auto cone=ir::headlamp_cone(v.x,v.y);
+    glUniform3f(loc("headlamp"),light_.headlamp,cone.outer_cos,cone.inv_width);
     const int count=std::min(int(light_.lights.size()),Lighting::limit);
     glUniform1i(loc("shadow_count"),shadow_count_);
     for(int i=0;i<shadow_count_;++i){
@@ -405,6 +407,10 @@ public:
     return true;
   }
   void scene_updated(){rendered_=reference_epoch_=0;rim_={};}
+  void set_headlamp(float gain){
+    if(light_.headlamp==gain)return;
+    light_.headlamp=gain;calibrated_=false;scene_updated();
+  }
   bool hold_move(const CameraState &camera,int w,int h,Display &display)const{
     if(!moved_||rendered_!=camera.epoch||w!=width_||h!=height_)return false;
     display.draw_linear(textures_[lit],w,h);return true;

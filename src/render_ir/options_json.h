@@ -1,5 +1,6 @@
 #pragma once
 #include "render_ir/options.h"
+#include "render_ir/headlamp.h"
 #include "render_ir/matte_fog.h"
 #include "render_ir/night_sky.h"
 #include <nlohmann/json.hpp>
@@ -13,7 +14,7 @@ inline nlohmann::json options_json(const RenderOptions &options) {
     result[key]=std::move(n);
   }return result;
 }
-inline RenderOptions options_from_json(const nlohmann::json &data) {
+inline RenderOptions options_from_json(const nlohmann::json &data,double auto_headlamp=1) {
   if(data.at("schema")!="dfv-render-options-1") throw std::runtime_error("不支持的渲染选项格式");
   RenderOptions result;result.backdrop=data.at("backdrop").get<std::array<float,3>>();result.environment_file=std::filesystem::u8path(data.at("environment_file").get<std::string>());
   for(const auto &[key,node]:std::array<std::pair<const char *,OptionNode *>,2>{{{"environment",&result.environment},{"tonemapper",&result.tonemapper}}}) {
@@ -22,6 +23,7 @@ inline RenderOptions options_from_json(const nlohmann::json &data) {
       if(!std::isfinite(p.minimum)||!std::isfinite(p.maximum)||p.minimum>p.maximum||!std::isfinite(p.step)) throw std::runtime_error("无效参数范围");
       for(auto v:p.value) if(!std::isfinite(v)) throw std::runtime_error("参数包含非有限值");node->parameters.push_back(std::move(p));
     }
-  }ensure_matte_fog_options(result.environment);ensure_night_options(result.environment);return result;
+  }ensure_matte_fog_options(result.environment);ensure_night_options(result.environment);
+  ensure_headlamp_options(result.environment,auto_headlamp);return result;
 }
 }

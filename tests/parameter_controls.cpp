@@ -40,6 +40,7 @@ static void require(bool value,const char *message) {if(!value) throw std::runti
 #include "extremity_panel.inl"
 #include "matte_fog_panel.inl"
 #include "night_sky_panel.inl"
+#include "headlamp_panel.inl"
 #include "parameter_settings.inl"
 #include "editor/micro_skin_controls.h"
 #include "editor/fly_speed.h"
@@ -207,8 +208,14 @@ static void skin_controls(QApplication &app){
   require(!panel.edit_control("micro_skin/labia_minora_rim_um",88),"男性附件混入女性分区");
   controls.clear();
   append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},SkinScope::genital,true);
+  require(std::none_of(controls.begin(),controls.end(),[](const auto &c){return c.id=="micro_skin/wall_strength";}),"普通附件混入内壁设置");
+  controls.clear();
+  append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},SkinScope::genital,true,true);
   panel.bind_controls(std::move(controls));app.processEvents();
   require(panel.edit_control("micro_skin/genital_mode",0)&&!panel.edit_control("micro_skin/clitoral_hood_folds_um",12)&&
+          !panel.edit_control("micro_skin/wall_micro_net",2)&&!panel.edit_control("micro_skin/wall_strand_density",2)&&
+          !panel.edit_control("micro_skin/wall_outer_mix",.2)&&!panel.edit_control("micro_skin/wall_fade_mm",3)&&
+          !panel.edit_control("micro_skin/wall_bridge_span_mm",22)&&!panel.edit_control("micro_skin/wall_pelvis_strength",.5)&&
           !panel.edit_control("micro_skin/vaginal_folds_um",400)&&
           panel.edit_control("micro_skin/genital_mode",1)&&panel.edit_control("micro_skin/labia_majora_relief_um",83)&&
           panel.edit_control("micro_skin/labia_minora_rim_width_mm",.85)&&
@@ -222,6 +229,51 @@ static void skin_controls(QApplication &app){
           first.labia_stretch_um==51&&first.labia_pebble_um==23&&first.clitoral_junction_um==64&&
           first.vaginal_folds_um==420&&first.vaginal_wrinkles_um==120&&first.vaginal_introitus_um==300&&first.cervical_folds_um==480,
           "女性拉伸、鸡皮与内壁参数未独立生效");
+  require(panel.edit_control("micro_skin/wall_outer_mix",.63)&&panel.edit_control("micro_skin/wall_fade_mm",11.8)&&
+          panel.edit_control("micro_skin/wall_bridge_span_mm",29.5)&&first.wall_bridge_span_mm==29.5&&
+          first.wall_strand_span_mm==5&&second.wall_bridge_span_mm==34&&
+          first.wall_outer_mix==.63&&first.wall_fade_mm==11.8&&second.wall_outer_mix==.85&&second.wall_fade_mm==8&&
+          panel.edit_control("micro_skin/wall_cm_net",3.75)&&panel.edit_control("micro_skin/wall_mm_sac",.25)&&
+          panel.edit_control("micro_skin/wall_micro_pleat",1.27)&&panel.edit_control("micro_skin/wall_strand_density",.4)&&
+          panel.edit_control("micro_skin/wall_grain_width_um",19.5)&&first.wall_cm_net==3.75&&first.wall_mm_sac==.25&&
+          first.wall_micro_pleat==1.27&&first.wall_strand_density==.4&&second.wall_grain_width_um==24,
+          "内壁各层强度、跨度或角色的设置串值");
+  {
+    auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
+    auto *row=rows->itemWidget(rows->currentItem(),0);
+    auto *spin=row->findChild<QDoubleSpinBox *>("valueSpin");
+    require(spin&&spin->singleStep()==.5,"内壁微米步进错误");
+    auto wheel=[&]{
+      const auto pos=spin->rect().center();
+      QWheelEvent e(pos,spin->mapToGlobal(pos),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+      QApplication::sendEvent(spin,&e);
+    };
+    wheel();require(first.wall_grain_width_um==19.5,"未选中时滚轮改变内壁宽度");
+    QTest::mouseClick(spin,Qt::LeftButton);wheel();
+    require(first.wall_grain_width_um==20&&first.wall_micro_width_um==145,"内壁宽度选中或微米层联动错误");
+    require(panel.edit_control("micro_skin/wall_outer_mix",.63),"未找到内外过渡参数");
+    spin=rows->itemWidget(rows->currentItem(),0)->findChild<QDoubleSpinBox *>("valueSpin");
+    require(spin&&spin->singleStep()==.01&&spin->minimum()==0&&spin->maximum()==1,"外侧混合比例范围错误");
+    wheel();require(first.wall_outer_mix==.63,"未点击时滚轮改变了外侧混合比例");
+    QTest::mouseClick(spin,Qt::LeftButton);wheel();
+    require(first.wall_outer_mix==.64&&second.wall_outer_mix==.85,"外侧混合比例滚轮或角色绑定错误");
+    require(panel.edit_control("micro_skin/wall_pelvis_strength",4.25)&&first.wall_pelvis_strength==4.25,
+            "未启用范围时中央褶皱强度被建议范围截断");
+    require(panel.edit_control("micro_skin/wall_pelvis_strength",.5),"未找到 Pelvis 中央褶皱强度");
+    spin=rows->itemWidget(rows->currentItem(),0)->findChild<QDoubleSpinBox *>("valueSpin");
+    require(spin&&spin->singleStep()==.05,"中央褶皱强度步进错误");
+    wheel();require(first.wall_pelvis_strength==.5,"未选中时滚轮改变中央褶皱强度");
+    QTest::mouseClick(spin,Qt::LeftButton);wheel();
+    require(first.wall_pelvis_strength==.55&&second.wall_pelvis_strength==1&&first.wall_outer_mix==.64,
+            "中央褶皱强度滚轮、角色绑定或独立性错误");
+    auto *limit=rows->itemWidget(rows->currentItem(),0)->findChild<QToolButton *>("rangeButton");
+    require(limit,"中央褶皱强度缺少范围开关");
+    QTest::mouseClick(limit,Qt::LeftButton);spin->setValue(6);
+    require(first.wall_pelvis_strength<6,"开启范围后中央强度不受约束");
+    QTest::mouseClick(limit,Qt::LeftButton);spin->setFocus();spin->selectAll();
+    QTest::keyClicks(spin,"4.25");QTest::keyClick(spin,Qt::Key_Return);
+    require(first.wall_pelvis_strength==4.25&&second.wall_pelvis_strength==1,"键入强度超出建议范围后被截断或串值");
+  }
   require(panel.edit_control("micro_skin/clitoral_glans_relief_um",8),"没有找到独立的阴蒂头微起伏");
   {
     auto *rows=panel.findChild<QTreeWidget *>("parameterRows");
@@ -399,6 +451,7 @@ int main(int argc,char **argv) {
     parameter_wheel(app);
     matte_fog_panel(app);
     night_sky_panel(app);
+    headlamp_panel(app);
     environment_texture_panel(app);
     extension_panel(app);
     geograft_panel(app);

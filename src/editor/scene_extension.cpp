@@ -241,6 +241,15 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
         value=profile.value(field.key,field.legacy?v.micro_skin.*field.legacy:value);
         if(!std::isfinite(value))throw std::runtime_error("无效的皮肤微观参数");
       }
+      // 旧版为每个角色写入全部默认值。仅更新原来的默认振幅，保留手调值和显式的零。
+      if(!profile.contains("wall_strength")){
+        if(v.micro_skin.vaginal_folds_um==280)v.micro_skin.vaginal_folds_um=skin::defaults.vaginal_folds_um;
+        if(v.micro_skin.vaginal_wrinkles_um==85)v.micro_skin.vaginal_wrinkles_um=skin::defaults.vaginal_wrinkles_um;
+      }else if(!profile.contains("wall_outer_mix")){
+        if(v.micro_skin.vaginal_folds_um==3200)v.micro_skin.vaginal_folds_um=skin::defaults.vaginal_folds_um;
+        if(v.micro_skin.vaginal_wrinkles_um==350)v.micro_skin.vaginal_wrinkles_um=skin::defaults.vaginal_wrinkles_um;
+      }
+      if(!profile.contains("wall_bridge_span_mm")&&v.micro_skin.wall_strand_span_mm<=0)v.micro_skin.wall_bridge_span_mm=0;
     }
     v.hd_nipples={};
     v.hd_graft_shape={};
@@ -305,7 +314,9 @@ void apply_snapshot_json(const Document &d,Snapshot &s,const J &j,J *compatibili
     migrated.push_back({{"code","baby_decay_age"},{"id",id},{"target",id},{"message","已按当前年龄修正旧版婴儿期衰减"}});
   }
   for(auto t:restore_growth){const bool disabled=next.values[t].extension.growth_disabled;next.values[t].extension.growth_disabled=false;edit_growth(d,next,t,next.values[t].extension);next.values[t].extension.growth_disabled=disabled;}
-  next.options=ir::options_from_json(j.at("options"));next.subdivision_levels=j.at("subdivision").get<std::map<std::string,int>>();for(const auto &[id,l]:next.subdivision_levels)if(l<0||l>6)throw std::runtime_error("DUFEX 细分等级无效");
+  // 旧版快照未保存头灯，沿用底稿中 General Render 的开关。
+  next.options=ir::options_from_json(j.at("options"),ir::number(d.loaded.scene.options.environment,"Auto Headlamp",1));
+  next.subdivision_levels=j.at("subdivision").get<std::map<std::string,int>>();for(const auto &[id,l]:next.subdivision_levels)if(l<0||l>6)throw std::runtime_error("DUFEX 细分等级无效");
   next.lights.clear();std::set<std::string> ids;for(const auto &l:j.at("lights")){ir::AreaLight v;v.id=l.at("id");if(!ids.insert(v.id).second)throw std::runtime_error("DUFEX 灯光身份重复");v.transform.value=l.at("transform").get<std::array<float,12>>();for(auto x:v.transform.value)if(!std::isfinite(x))throw std::runtime_error("DUFEX 灯光变换无效");v.power=vector(l.at("power"));v.width=l.at("width");v.height=l.at("height");v.angle=l.at("angle");const int kind=l.at("kind");if(kind<0||kind>3||!std::isfinite(v.width)||v.width<=0||!std::isfinite(v.height)||v.height<=0||!std::isfinite(v.angle))throw std::runtime_error("DUFEX 灯光参数无效");v.kind=ir::LightKind(kind);next.lights.push_back(v);}
   next.pose_pins.clear();for(const auto &p:j.value("pins",J::array())){auto skin=std::find_if(d.skeletons.skins.begin(),d.skeletons.skins.end(),[&](const auto &v){return v.id==p.at("skin").get<std::string>();});if(skin==d.skeletons.skins.end())throw std::runtime_error("固定关节的角色不存在");auto joint=std::find_if(skin->joints.begin(),skin->joints.end(),[&](const auto &v){return v.id==p.at("joint").get<std::string>();});if(joint==skin->joints.end())throw std::runtime_error("固定关节不存在");runtime::PosePin pin;pin.skin=int(skin-d.skeletons.skins.begin());pin.joint=int(joint-skin->joints.begin());pin.world=vector(p.at("world"));pin.position=p.at("position");pin.angle=p.at("angle");pin.world_orientation.value=p.at("orientation").get<std::array<float,12>>();for(auto v:pin.world_orientation.value)if(!std::isfinite(v))throw std::runtime_error("固定角度无效");next.pose_pins.push_back(pin);}
   next.material_overrides=j.value("materials",J::object()).get<MaterialOverrides>();validate_material_overrides(d.loaded.scene,next.material_overrides);

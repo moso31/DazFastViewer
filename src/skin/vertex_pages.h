@@ -19,7 +19,7 @@ struct SampleTable {
   // 每个基面一棵先序二分树。0 为叶节点，非零记录中点编号与切分边。
   // 缝合仅针对最终显示的叶面，不能把过渡三角形当作下一次细分的依据。
   std::vector<uint32_t> cuts;
-  struct Strand {uint32_t seed,vertex,face;};
+  struct Strand {uint32_t seed,vertex,face;bool filament=false;};
   std::vector<Strand> strands;
   std::vector<Edge> edges;
   std::vector<uint32_t> address;

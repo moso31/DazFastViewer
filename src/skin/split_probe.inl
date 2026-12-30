@@ -62,7 +62,8 @@ struct SplitProbe {
     for(size_t i=0;i<surface.faces.size();++i){
       if(stop.stop_requested())return;
       const auto &face=surface.faces[i];
-      if(face.zone==Zone::none)continue;
+      // 内壁会按实际隆起二次筛选。这里不计入，保证预检仍给出新增中点下界。
+      if(face.zone==Zone::none||face.graft_area==GraftArea::vagina)continue;
       const auto [a,b,c]=face.vertices;
       const SplitEdge edge(vertices[a].view,vertices[b].view,vertices[c].view);
       if(edge.visible(view,relief.face(face.zone,vertices[a],vertices[b],vertices[c]))&&edge.size>view.step(edge.centre))roots.push_back(i);
