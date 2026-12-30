@@ -44,7 +44,10 @@ GraftFrame locate_graft(const ir::Mesh &mesh,std::span<const Vec3> ref){
 GraftArea graft_area(GraftKind kind,const ir::Mesh &mesh,const ir::Triangle &triangle,Zone zone){
   using enum GraftArea;
   const auto slot=triangle.material_slot,group=triangle.polygon_group,id=triangle.source_polygon;
-  if(kind==GraftKind::none||zone==Zone::none||group>=mesh.polygon_groups.size()||slot>=mesh.material_slots.size())return none;
+  if(kind==GraftKind::none||group>=mesh.polygon_groups.size()||slot>=mesh.material_slots.size())return none;
+  // Golden Palace 的阴道内壁使用独立材质，所在面原本不参与皮肤分区。
+  if(kind==GraftKind::golden_palace&&mesh.material_slots[slot]=="GP_Vagina")return vagina;
+  if(zone==Zone::none)return none;
   const auto &name=mesh.polygon_groups[group];
   if(kind==GraftKind::g8_male)
     return zone==Zone::genital&&(name=="testes"||(name.size()==4&&name.starts_with("gen")&&name[3]>='1'&&name[3]<='6'))?male:none;
@@ -72,6 +75,7 @@ Vec3 graft_layers(GraftArea area){
     case GraftArea::minora:return {};
     case GraftArea::hood:return {0,1,0};
     case GraftArea::glans:return {0,0,1};
+    case GraftArea::vagina:return {-1,0,0};
     default:return {-1,0,0};
   }
 }
@@ -79,10 +83,10 @@ Vec3 graft_layers(GraftArea area){
 GraftPoint graft_midpoint(const GraftPoint &a,const GraftPoint &b){
   // 共边的分区和伸缩未定义。按有效覆盖量插值，使同一点经不同路径二分后结果相同。
   if(a.weight==b.weight)
-    return {.5f*(a.along+b.along),.5f*(a.across+b.across),a.weight,(a.layers+b.layers)*.5f};
+    return {.5f*(a.along+b.along),.5f*(a.across+b.across),a.weight,(a.layers+b.layers)*.5f,(a.inner+b.inner)*.5f};
   const float sum=a.weight+b.weight;
   const float x=a.weight/sum,y=b.weight/sum;
-  return {x*a.along+y*b.along,x*a.across+y*b.across,.5f*sum,a.layers*x+b.layers*y};
+  return {x*a.along+y*b.along,x*a.across+y*b.across,.5f*sum,a.layers*x+b.layers*y,a.inner*x+b.inner*y};
 }
 
 GraftPoint graft_stretch(Vec3 axis,Vec3 a,Vec3 b,Vec3 u,Vec3 v){
@@ -144,6 +148,7 @@ Vec3 rim_point(const GraftFrame &frame,float t){
 }
 struct FemaleRegions {
   float outer=0,inner=0,hood=0,glans=0;
+  float stretch=0,pebble=0,junction=0,vestibule=0;
   Vec3 from_rim{};
 };
 FemaleRegions female_regions(const GraftFrame &frame,Vec3 q,const GraftPoint &m){
@@ -176,6 +181,26 @@ FemaleRegions female_regions(const GraftFrame &frame,Vec3 q,const GraftPoint &m)
   if(!gp){
     r.outer*=1-smooth(2.f,8.5f,q.z);
     r.hood*=(1-smooth(-2.7f,.15f,q.z))*(1-smooth(44,50,t));
+  }
+  // 大阴唇到小阴唇的过渡带、前庭和外阴皮肤的个体差异各自独立取样。
+  const float layered=m.layers.x<0?1.f:std::clamp(r.outer+r.inner,0.f,1.f);
+  const float span=gp?smooth(-3.f,6.f,t)*(1-smooth(49.f,62.f,t))
+                     :smooth(-2.f,6.f,t)*(1-smooth(32.f,43.f,t));
+  const float lateral=gp?smooth(2.2f,4.2f,x)*(1-smooth(7.2f,11.5f,x))
+                        :smooth(.8f,1.6f,x)*(1-smooth(2.6f,4.4f,x));
+  r.stretch=lateral*span*layered;
+  const float pebbleBand=gp?smooth(3.f,6.f,x)*(1-smooth(14.f,21.f,x))
+                           :smooth(1.2f,2.4f,x)*(1-smooth(6.f,10.f,x));
+  r.pebble=pebbleBand*span*layered;
+  if(gp){
+    const float dx=t-15.2f, distance=std::sqrt(dx*dx+x*x);
+    r.vestibule=(1-smooth(8.5f,16.f,distance))*smooth(1.6f,3.4f,distance)*layered;
+  }
+  r.junction=r.hood*smooth(40.f,47.f,t)*(1-smooth(64.f,72.f,t))*(1-smooth(2.2f,5.2f,x));
+  if(!gp){
+    // G8 的深层面组在基型上不参与外皮定位，浅表附加纹理随深度一起退出。
+    const float depth=1-smooth(2.f,8.5f,q.z);
+    r.stretch*=depth;r.pebble*=depth;r.junction*=depth;
   }
   return r;
 }
@@ -215,6 +240,178 @@ float folded_surface(Vec3 p,float step,float density,uint32_t seed){
   return h;
 }
 
+// 大小阴唇之间受牵拉的表皮：细褶沿局部张力方向拉长，再由多层噪声扭曲。
+float stretch_skin(Vec3 q,float d,uint32_t seed){
+  const float broad=band(d,1.9f);
+  if(!broad)return 0;
+  const float warp=surface_field(q*.23f,seed+11);
+  const float drift=surface_field(q*.57f,seed+12);
+  const float fine=surface_field(q*1.37f,seed+13);
+  const float patch=smooth(-.48f,.42f,surface_field(q*.17f,seed+14)+.25f*warp);
+  const Vec3 line{
+    q.x*.31f+.88f*warp+.26f*drift,
+    q.y*1.06f-.52f*warp+.24f*drift+.08f*fine,
+    q.z*.58f+.34f*warp
+  };
+  const float fibre=surface_field(line,seed+15);
+  const float crease=bell((fibre+.10f)/(.34f+.14f*drift));
+  float h=broad*(.36f*fibre*(.45f+.55f*patch)+.22f*crease*(.30f+.70f*patch));
+  if(const float w=band(d,.62f))h+=w*.12f*fine*patch;
+  return h;
+}
+
+// 阴道口外侧前庭的向心收束：放射状褶线与斜向牵拉混合，避免规则同心环。
+float gathered_skin(Vec3 q,float d,uint32_t seed){
+  const float broad=band(d,2.f);
+  if(!broad)return 0;
+  const float dx=q.x-15.2f,dy=q.y;
+  const float r=std::sqrt(dx*dx+dy*dy)+.001f;
+  const float ux=dx/r,uy=dy/r;
+  const float swirl=surface_field({ux*1.35f,uy*1.35f,r*.17f},seed+21);
+  const float pull=surface_field({ux*2.2f,uy*2.2f,r*.29f},seed+22);
+  const float angle=swirl*1.1f;
+  const float cs=std::cos(angle),sn=std::sin(angle);
+  const float rx=ux*cs-uy*sn,ry=uy*cs+ux*sn;
+  const float gather=surface_field({rx*3.45f+.45f*pull,ry*3.45f-.35f*swirl,r*.24f+.55f*pull},seed+23);
+  const float cross=surface_field({ux*1.7f,uy*1.7f,r*.63f+.7f*swirl},seed+24);
+  float h=broad*(.38f*gather+.22f*pull*(1-smooth(-.1f,.6f,gather)));
+  if(const float w=band(d,1.05f))
+    h-=w*.18f*bell((gather+.08f)/(.36f+.12f*cross))*(.55f+.45f*smooth(-.4f,.5f,pull));
+  if(const float w=band(d,.60f))h+=w*.09f*cross;
+  return h;
+}
+
+// 成片出现、强弱不均的毛囊性小隆起。随中型褶皱密度和采样精度淡出。
+float pebbled_skin(Vec3 q,float d,float density,uint32_t seed){
+  if(!(density>0))return 0;
+  const float e=d*density;
+  const float broad=band(e,.60f);
+  if(!broad)return 0;
+  const float patch=surface_field(q*.19f,seed+41);
+  const float patch2=surface_field(q*.43f,seed+42);
+  const float cover=smooth(-.02f,.46f,patch+.32f*patch2);
+  if(!cover)return 0;
+  const Vec3 p{q.x*1.62f+.55f*patch,q.y*1.84f+.38f*patch2,q.z*1.35f+.30f*patch};
+  const float lump=surface_field(p,seed+43);
+  const float fine=surface_field(p*2.17f,seed+44);
+  float h=broad*cover*(.30f*smooth(.14f,.68f,lump)+.10f*lump*smooth(-.15f,.55f,fine));
+  if(const float w=band(e,.19f))h+=w*cover*.045f*fine;
+  return h;
+}
+
+// 阴蒂上方支点附近的分束牵拉褶。
+float junction_skin(Vec3 q,float d,uint32_t seed){
+  const float broad=band(d,2.2f);
+  if(!broad)return 0;
+  const float warp=surface_field({q.x*.21f,q.y*.29f,q.z*.24f},seed+51);
+  const float drift=surface_field({q.x*.53f,q.y*.61f,q.z*.47f},seed+52);
+  const float dx=q.x-47.f,dy=q.y;
+  const float r=std::sqrt(dx*dx+dy*dy)+.001f;
+  const float ux=dx/r,uy=dy/r;
+  const float twist=surface_field({ux*1.15f,uy*1.15f,r*.18f},seed+53);
+  const float ca=std::cos(twist*.9f),sa=std::sin(twist*.9f);
+  const float rx=ux*ca-uy*sa,ry=uy*ca+ux*sa;
+  const float fan=surface_field({rx*3.15f+.55f*drift,ry*3.15f-.45f*warp,r*.25f+.65f*drift},seed+54);
+  const float cut=bell((fan+.08f)/(.36f+.13f*warp));
+  float h=broad*(.44f*fan-.26f*cut*(.45f+.55f*smooth(-.35f,.5f,drift)));
+  if(const float w=band(d,.62f))h+=w*.16f*surface_field({q.x*.78f,q.y*1.06f,q.z*.86f},seed+55);
+  return h;
+}
+
+struct InnerGeometry {
+  float dx=0,dt=0,z=0,r=1,ux=0,uy=0;
+  float eux=0,euy=0,er=1;
+  float cux=0,cuy=0,cr=1;
+  float tube=0,intro=0,cervix=0,mucosa=0;
+};
+InnerGeometry inner_geometry(Vec3 q){
+  InnerGeometry g;
+  g.z=q.z;
+  g.dx=q.y-.4f;
+  g.dt=q.x-(15.f+4.2f*smooth(72.f,84.f,q.z));
+  g.r=std::sqrt(g.dx*g.dx+g.dt*g.dt)+.001f;
+  g.ux=g.dx/g.r;g.uy=g.dt/g.r;
+  const float ex=(q.y-.1f)/3.f,et=(q.x-14.7f)/9.f;
+  g.er=std::sqrt(ex*ex+et*et)+.001f;
+  g.eux=ex/g.er;g.euy=et/g.er;
+  g.cux=q.y-.3f;g.cuy=q.x-19.4f;
+  g.cr=std::sqrt(g.cux*g.cux+g.cuy*g.cuy)+.001f;
+  g.cux/=g.cr;g.cuy/=g.cr;
+  g.tube=smooth(7.f,14.f,q.z)*(1-smooth(70.f,80.f,q.z));
+  g.intro=(1-smooth(10.f,18.f,q.z))*smooth(.3f,2.f,q.z);
+  g.cervix=smooth(70.f,80.f,q.z)*(.25f+.75f*smooth(.8f,3.2f,g.cr));
+  g.mucosa=std::clamp(g.tube+g.intro+smooth(70.f,80.f,q.z),0.f,1.f);
+  return g;
+}
+struct InnerFolds {
+  float main=0,small=0;
+};
+// 阴道内壁不完全由规则环状压痕构成。分段权重在开口、管壁和宫颈端之间平滑过渡，
+// 主褶、开口收束、宫颈分瓣和细皱纹仍可分别调节。
+InnerFolds inner_folds(Vec3 q,float d,float density,uint32_t seed,const Profile &p){
+  const auto g=inner_geometry(q);
+  float main=0,small=0;
+  if(g.tube>0&&p.vaginal_folds_um!=0){
+    const float broad=band(d,3.1f);
+    if(broad>0){
+      const float warpA=surface_field({g.ux*1.15f,g.uy*1.15f,g.z*.18f},seed+301);
+      const float warpB=surface_field({g.ux*2.55f,g.uy*2.55f,g.z*.39f},seed+302);
+      const float cover=smooth(-.44f,.46f,surface_field({g.ux*.85f,g.uy*.85f,g.z*.13f},seed+303)+.24f*warpA);
+      const float ring=surface_field({g.ux*.44f+.34f*warpB,g.uy*.44f-.30f*warpA,
+                                      g.z*.56f+1.15f*warpA+.55f*warpB},seed+304);
+      const float branch=surface_field({g.ux*1.05f+.52f*warpA,g.uy*1.05f+.42f*warpB,
+                                        g.z*.37f+.85f*warpA-.35f*warpB},seed+305);
+      float local=(.50f+.32f*cover)*ring+.25f*(.40f+.60f*cover)*branch;
+      if(const float w=band(d,1.25f))
+        local-=w*.27f*cover*bell((ring+.12f)/(.36f+.12f*branch));
+      main+=g.tube*float(p.vaginal_folds_um)*broad*local;
+    }
+  }
+  if(g.intro>0&&p.vaginal_introitus_um!=0){
+    const float broad=band(d,2.5f);
+    if(broad>0){
+      const float warp=surface_field({g.eux*1.3f,g.euy*1.3f,g.z*.17f},seed+311);
+      const float drift=surface_field({g.dx*.23f,g.dt*.19f,g.z*.31f},seed+312);
+      const float twist=warp*1.25f+.35f*drift;
+      const float cs=std::cos(twist),sn=std::sin(twist);
+      const float rx=g.eux*cs-g.euy*sn,ry=g.euy*cs+g.eux*sn;
+      const float pleat=surface_field({rx*3.15f+.55f*drift,ry*3.15f-.45f*warp,g.z*.24f+.75f*warp},seed+313);
+      const float pinch=surface_field({g.ux*1.25f,g.uy*1.25f,g.z*.58f+.9f*drift},seed+314);
+      const float gather=smooth(.35f,1.25f,g.er)*(1-smooth(2.2f,4.2f,g.er));
+      float local=.68f*pleat+.30f*pinch;
+      if(const float w=band(d,1.15f))
+        local-=w*.22f*gather*bell((pleat+.06f)/(.36f+.12f*pinch));
+      main+=g.intro*float(p.vaginal_introitus_um)*broad*local;
+    }
+  }
+  if(g.cervix>0&&p.cervical_folds_um!=0){
+    const float broad=band(d,2.6f);
+    if(broad>0){
+      const float warp=surface_field({g.cux*1.2f,g.cuy*1.2f,g.cr*.29f+g.z*.09f},seed+321);
+      const float drift=surface_field({g.dx*.2f,g.dt*.2f,g.z*.27f},seed+322);
+      const float petals=1.4f+1.9f*smooth(.8f,4.2f,g.cr);
+      const float twist=warp*.95f;
+      const float cs=std::cos(twist),sn=std::sin(twist);
+      const float rx=g.cux*cs-g.cuy*sn,ry=g.cuy*cs+g.cux*sn;
+      const float radial=surface_field({rx*petals+.45f*drift,ry*petals-.4f*warp,g.cr*.34f+.55f*drift+g.z*.08f},seed+323);
+      const float ring=surface_field({g.cux*1.05f,g.cuy*1.05f,g.cr*.72f+.55f*warp},seed+324);
+      float local=.66f*radial+.28f*ring;
+      if(const float w=band(d,1.3f))
+        local-=w*.25f*bell((radial+.07f)/(.35f+.12f*ring));
+      // 穹窿反折处法线方向相反，收小振幅避免细端自交。
+      local*=.55f+.45f*(1-smooth(80.f,87.f,g.z));
+      main+=g.cervix*float(p.cervical_folds_um)*broad*local;
+    }
+  }
+  if(density>0&&g.mucosa>0&&p.vaginal_wrinkles_um!=0){
+    const float wx=surface_field({g.ux*1.15f,g.uy*1.15f,g.z*.18f},seed+331);
+    const float wy=surface_field({g.ux*2.1f,g.uy*2.1f,g.z*.35f},seed+332);
+    const Vec3 coord{g.z*2.35f+.9f*wx,g.ux*1.25f+.55f*wy,g.uy*1.25f-.45f*wx};
+    small+=g.mucosa*float(p.vaginal_wrinkles_um)*folded_surface(coord,d,density,seed+333);
+  }
+  return {.001f*main,.001f*small};
+}
+
 Folds female_folds(Vec3 q,const FemaleRegions &r,float d,float density,uint32_t seed,const Profile &p){
   float main=0,small=0;
   if(r.outer>0){
@@ -250,6 +447,11 @@ Folds female_folds(Vec3 q,const FemaleRegions &r,float d,float density,uint32_t 
     const float weight=band(d*density,.54f);
     if(weight>0)small+=r.glans*float(p.clitoral_glans_relief_um)*weight*surface_field(q*(1.08f*density),seed+103);
   }
+  // 大、小阴唇过渡带的拉伸纹理，前庭向阴道口的向心收束，阴蒂上方支点牵拉和成片毛囊性小隆。
+  if(r.stretch>0)main+=r.stretch*float(p.labia_stretch_um)*stretch_skin(q,d,seed+151);
+  if(r.junction>0)main+=r.junction*float(p.clitoral_junction_um)*junction_skin(q,d,seed+157);
+  if(r.vestibule>0)main+=r.vestibule*float(p.vaginal_introitus_um)*.24f*gathered_skin(q,d,seed+163);
+  if(r.pebble>0)small+=r.pebble*float(p.labia_pebble_um)*pebbled_skin(q,d,density,seed+167);
   return {.001f*main,.001f*small};
 }
 
@@ -275,6 +477,7 @@ GraftPattern::GraftPattern(const GraftFrame &frame,const Profile &p):frame_(fram
   if(!p.genital_mode||frame.kind==GraftKind::none){frame_.kind=GraftKind::none;return;}
   seed_=mix_bits(uint32_t(int32_t(std::round(std::fmod(p.genital_seed,1.e8))))+0xb7c85u+uint32_t(frame.kind)*779);
   const bool male=frame.kind==GraftKind::g8_male;
+  const bool gp=frame.kind==GraftKind::golden_palace;
   for(unsigned i=0;i<paths_.size();++i){
     auto r=[&](unsigned k){return random01(seed_+17*i+k);};
     const float centre=male?(int(i)-1)*21.f:(i==0?-11.f:11.f);
@@ -285,11 +488,15 @@ GraftPattern::GraftPattern(const GraftFrame &frame,const Profile &p):frame_(fram
   // 取振幅的保守上界，只扩大涉及附件的基面。用户倍率不截断。
   // 短褶有四层，叠加时可能超过单层的振幅。包皮主褶中也包含这一组。
   const double main=male?.21:.001*std::max({1.2*std::abs(p.labia_majora_relief_um),1.2*std::abs(p.labia_minora_rim_um),
-                                           1.6*std::abs(p.clitoral_hood_folds_um)});
+                                            1.6*std::abs(p.clitoral_hood_folds_um),.8*std::abs(p.labia_stretch_um),
+                                            1.0*std::abs(p.clitoral_junction_um),.25*std::abs(p.vaginal_introitus_um)});
   const double fine=male?.10:.001*std::max({1.8*std::abs(p.labia_majora_furrows_um),1.8*std::abs(p.labia_minora_folds_um),
-                                           1.2*std::abs(p.clitoral_glans_relief_um)});
+                                            1.2*std::abs(p.clitoral_glans_relief_um),.8*std::abs(p.labia_pebble_um)});
+  const double innerMain=!gp?0:.001*(1.2*std::abs(p.vaginal_folds_um)+.8*std::abs(p.vaginal_introitus_um)+
+                                     1.4*std::abs(p.cervical_folds_um));
+  const double innerFine=!gp?0:.001*1.8*std::abs(p.vaginal_wrinkles_um);
   margin_=float(std::abs(p.strength)*((male?.24:.012)*std::abs(p.genital_veins)+
-    main*std::abs(p.genital_folds)+fine*std::abs(p.genital_mid_folds)));
+    (main+innerMain)*std::abs(p.genital_folds)+(fine+innerFine)*std::abs(p.genital_mid_folds)));
 }
 float GraftPattern::vessels(float u,float t,float step,float width)const{
   if(!(width>0))return 0;
@@ -326,6 +533,8 @@ GraftSample GraftPattern::sample(Vec3 rest_mm,float step,const GraftPoint &m,con
   const bool male=frame_.kind==GraftKind::g8_male;
   const Vec3 q{t,x,z};
   FemaleRegions regions;
+  // 金宫阴道内壁使用独立材质。开口环与外侧小阴唇共用顶点，按内壁面占比平滑过渡。
+  const float inside=frame_.kind==GraftKind::golden_palace?smooth(.05f,.45f,m.inner):0.f;
   float mask=1,vascular=0,u=x,shaft=0,lower=0;
   if(male){
     // 以静止面周向弧长定位纵向路径，角度的断点位于无血管的背侧。
@@ -344,9 +553,24 @@ GraftSample GraftPattern::sample(Vec3 rest_mm,float step,const GraftPoint &m,con
 
   // 坐标只来自基型。局部拉伸改变物理高度和可分辨频带，不重排路径、分支或短褶。
   const float scale=m.scale(),d=step/scale;
-  const float vein=vascular>0?vessels(u,t,step/m.across,std::abs(float(p.genital_vein_width)))*vascular:0;
   const float density=std::abs(float(p.genital_fold_density));
-  const auto [main,creases]=male?male_folds(q,shaft,lower,m,step,density,seed_):female_folds(q,regions,d,density,seed_,p);
+  float vein=0,main=0,creases=0;
+  if(male){
+    vein=vascular>0?vessels(u,t,step/m.across,std::abs(float(p.genital_vein_width)))*vascular:0;
+    const auto f=male_folds(q,shaft,lower,m,step,density,seed_);
+    main=f.main;creases=f.small;
+  }else{
+    Folds outer{};
+    InnerFolds inner{};
+    if(inside<1){
+      // 黏膜内侧没有外皮血管，过渡带逐渐淡出。
+      vein=vascular>0?vessels(u,t,step/m.across,std::abs(float(p.genital_vein_width)))*vascular*(1-inside):0;
+      outer=female_folds(q,regions,d,density,seed_,p);
+    }
+    if(inside>0)inner=inner_folds(q,d,density,seed_,p);
+    main=std::lerp(outer.main,inner.main,inside);
+    creases=std::lerp(outer.small,inner.small,inside);
+  }
   // 隆起处的短沟逐渐变浅，避免形成横切血管的深槽。窄的表皮纹理仍连续通过。
   const float small=creases*(1-(male?.59f:.29f)*smooth(.08f,.84f,vein));
   const float height=vein*(male?.225f:.010f)*float(p.genital_veins)+
@@ -354,11 +578,15 @@ GraftSample GraftPattern::sample(Vec3 rest_mm,float step,const GraftPoint &m,con
   auto tint=surface_appearance(q,d,mask,male,seed_,vein,main,small,p);
   float skin=1;
   if(!male){
-    // 原有外表面沟槽在薄褶上减弱。局部色差、反光只写材质通道。
-    skin=std::lerp(1.f,.32f*regions.outer+.18f*regions.inner+.15f*regions.hood+.06f*regions.glans,mask);
+    // 原有外表面沟槽在薄褶上减弱，黏膜内壁只保留少量外皮纹理。局部色差、反光只写材质通道。
+    const float outerSkin=.32f*regions.outer+.18f*regions.inner+.15f*regions.hood+.06f*regions.glans;
     const float common=regions.outer+regions.hood;
-    tint.x*=common+regions.glans+regions.inner*float(p.labia_minora_pigment);
-    tint.y*=common+regions.inner+regions.glans*float(p.clitoral_glans_roughness);
+    const float tintX=common+regions.glans+regions.inner*float(p.labia_minora_pigment);
+    const float tintY=common+regions.inner+regions.glans*float(p.clitoral_glans_roughness);
+    skin=std::lerp(1.f,std::lerp(outerSkin,.13f,inside),mask);
+    const float innerTint=1-.4f*inside;
+    tint.x*=std::lerp(tintX,1.f,inside)*innerTint;
+    tint.y*=std::lerp(tintY,1.f,inside)*innerTint;
   }
   return {height*scale*mask,tint,skin};
 }

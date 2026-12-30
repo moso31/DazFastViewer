@@ -12,6 +12,7 @@ struct GraftPoint {
   float along=1,across=1,weight=1;
   // 大阴唇、包皮和阴蒂头的混合权重，余量属于小阴唇。负值表示使用基型定位。
   Vec3 layers{-1,0,0};
+  float inner=0;
   float scale()const{return std::sqrt(along*across);}
 };
 Vec3 graft_layers(GraftArea area);

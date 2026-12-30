@@ -22,7 +22,7 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
   checkbox("enabled","整体",scope==SkinScope::genital?"启用所属角色的皮肤微观细节":"启用皮肤微观细节",&skin::Profile::enabled);
   for(const auto &field:skin::fields){
     const std::string_view group=field.group;
-    const bool female=group=="女性外生殖结构";
+    const bool female=group=="女性外生殖结构"||group=="女性内壁结构";
     if(female&&!female_graft)continue;
     if(scope==SkinScope::breast&&group!="整体"&&group!="胸部与乳晕"&&group!="乳头与乳晕结构")continue;
     if(scope==SkinScope::genital&&group!="外生殖部位"&&group!="外生殖结构"&&!female)continue;
@@ -106,6 +106,13 @@ inline void append_skin_controls(std::vector<ParameterControl> &controls,
       if(std::string_view(field.key).ends_with("_um"))c.detail+="数值为基型法向振幅，实际高度随局部缩放和细分精度变化。";
       if(value==&skin::Profile::labia_minora_pigment)c.detail="小阴唇的局部色素倍率，与局部色素变化相乘。0 保留原材质，不改变网格。";
       if(value==&skin::Profile::clitoral_glans_roughness)c.detail="阴蒂头的局部粗糙度变化倍率，与局部粗糙度变化相乘。0 保留原粗糙度，不改变网格。";
+      if(value==&skin::Profile::labia_stretch_um)c.detail="大阴唇向小阴唇过渡区的拉皮纹理，沿皮肤张力方向生成不规则纤维与浅沟，受主褶起伏倍率控制。";
+      if(value==&skin::Profile::labia_pebble_um)c.detail="阴唇表面的毛囊性鸡皮疙瘩起伏，成片分布并受个体差异影响，受中型褶皱深度和密度控制。";
+      if(value==&skin::Profile::clitoral_junction_um)c.detail="阴蒂上方交叠支点的放射牵拉褶，仅作用于包皮交汇区，受主褶起伏倍率控制。";
+      if(value==&skin::Profile::vaginal_folds_um)c.detail="阴道内壁不规则主褶，包含环褶、扭曲和分支，受主褶起伏倍率控制。";
+      if(value==&skin::Profile::vaginal_wrinkles_um)c.detail="阴道黏膜表面的细皱纹与微起伏，受中型褶皱深度和密度控制。";
+      if(value==&skin::Profile::vaginal_introitus_um)c.detail="阴道口向内收束的领口状褶皱与放射拉线，仅在开口附近生效。";
+      if(value==&skin::Profile::cervical_folds_um)c.detail="宫颈与穹窿的向心分瓣褶皱，靠近内端逐渐收束并减弱，避免自交。";
     }
     if(field.value==&skin::Profile::seed)c.detail="更换稳定的纹路、孔位和毛发分布，按整数取样。";
     if(field.value==&skin::Profile::fold_seed)c.detail="按整数取样。每只手、每根手指和每个关节分别生成褶线的数量、位置、长短和交错方式。只换手部褶皱，保留其他部位的纹路。";

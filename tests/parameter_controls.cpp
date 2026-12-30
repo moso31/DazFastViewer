@@ -209,11 +209,19 @@ static void skin_controls(QApplication &app){
   append_skin_controls(controls,[&]{return first;},[&](const auto &p,const auto &){first=p;},SkinScope::genital,true);
   panel.bind_controls(std::move(controls));app.processEvents();
   require(panel.edit_control("micro_skin/genital_mode",0)&&!panel.edit_control("micro_skin/clitoral_hood_folds_um",12)&&
+          !panel.edit_control("micro_skin/vaginal_folds_um",400)&&
           panel.edit_control("micro_skin/genital_mode",1)&&panel.edit_control("micro_skin/labia_majora_relief_um",83)&&
           panel.edit_control("micro_skin/labia_minora_rim_width_mm",.85)&&
           panel.edit_control("micro_skin/clitoral_hood_folds_um",24)&&first.labia_majora_relief_um==83&&
           first.labia_minora_rim_width_mm==.85&&first.clitoral_hood_folds_um==24&&first.clitoral_glans_relief_um==8,
           "女性附件开关联动或分区独立性错误");
+  require(panel.edit_control("micro_skin/labia_stretch_um",51)&&panel.edit_control("micro_skin/labia_pebble_um",23)&&
+          panel.edit_control("micro_skin/clitoral_junction_um",64)&&
+          panel.edit_control("micro_skin/vaginal_folds_um",420)&&panel.edit_control("micro_skin/vaginal_wrinkles_um",120)&&
+          panel.edit_control("micro_skin/vaginal_introitus_um",300)&&panel.edit_control("micro_skin/cervical_folds_um",480)&&
+          first.labia_stretch_um==51&&first.labia_pebble_um==23&&first.clitoral_junction_um==64&&
+          first.vaginal_folds_um==420&&first.vaginal_wrinkles_um==120&&first.vaginal_introitus_um==300&&first.cervical_folds_um==480,
+          "女性拉伸、鸡皮与内壁参数未独立生效");
   require(panel.edit_control("micro_skin/clitoral_glans_relief_um",8),"没有找到独立的阴蒂头微起伏");
   {
     auto *rows=panel.findChild<QTreeWidget *>("parameterRows");

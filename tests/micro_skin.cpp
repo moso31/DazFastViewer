@@ -922,6 +922,11 @@ void graft_boundary_test(){
     require(p.weight==.75f&&std::abs(p.along-4.f/3)<1.e-6f&&std::abs(p.across-5.f/3)<1.e-6f&&
             length(p.layers-P{1.f/3,2.f/3,0})<1.e-6f,"共边附近的分区和伸缩受二分路径影响");
   }
+  {
+    const GraftPoint p{2,1,.75f,{1,0,0},1},q{1,2,.25f,{0,1,0},0};
+    require(std::abs(graft_midpoint(p,q).inner-.75f)<1.e-6f&&std::abs(graft_midpoint(q,p).inner-.75f)<1.e-6f,
+            "内壁权重在二分路径中被丢失");
+  }
   // texture-statistics.zip/curves.csv，间距 8 px，沿纹理与横向、A 到 H 的常规 P90 范围。
   // 仅用作平面内的旋转测试角，不把照片的明暗转角解释成三维法线或位移。
   struct Probe {int scale;float low,high;};
@@ -990,7 +995,8 @@ void graft_detail_test(){
       for(unsigned i=0;i<5;++i)m.triangles.push_back({{0,1,2},{},i,1});
       m.triangles.push_back({{0,1,2},{},0,0});
       s.append(m,m.triangles);
-      for(size_t i=0;i<s.faces.size();++i)require(s.faces[i].graft_detail()==(i<2),"附件遗漏外侧面组或侵入内层和躯干");
+      for(size_t i=0;i<s.faces.size();++i)require(s.faces[i].graft_detail()==(i<3),"附件遗漏外侧面组、阴道内壁或侵入躯干");
+      require(s.faces[2].graft_area==GraftArea::vagina&&s.faces[2].zone==Zone::genital,"阴道内壁未按独立材质定位");
       require(s.faces[0].zone==Zone::genital&&s.faces.back().zone==Zone::body,"共用材质的外侧面和躯干未分开采样");
     }
     m.graft_vertex_pairs[0][1]++;
@@ -1118,6 +1124,84 @@ void graft_detail_test(){
     }
     Profile high=p;high.labia_minora_rim_um=925;
     require(GraftPattern(s.graft,high).margin()>.925f,"游离缘高度未计入视锥余量");
+    // 新增的女性外阴与内壁微观结构。
+    GraftPoint outer_pt;
+    GraftPoint vagina_pt;vagina_pt.layers=graft_layers(GraftArea::vagina);vagina_pt.inner=1;
+    auto response=[&](P centre,const GraftPoint &m,double Profile::*field,const Profile &profile,float d=.05f){
+      Profile zero=profile;zero.*field=0;
+      float peak=0;
+      for(int i=-12;i<=12;++i)for(int j=-12;j<=12;++j){
+        const P xyz{centre.x+.5f*i,centre.y+.5f*j,centre.z};
+        peak=std::max(peak,std::abs(pattern.sample(xyz,d,m,profile).height-pattern.sample(xyz,d,m,zero).height));
+      }
+      return peak;
+    };
+    auto delta_at=[&](P xyz,const GraftPoint &m,double Profile::*field,const Profile &profile){
+      Profile zero=profile;zero.*field=0;
+      return std::abs(pattern.sample(xyz,.05f,m,profile).height-pattern.sample(xyz,.05f,m,zero).height);
+    };
+    const float outer_z=gp?-4.f:4.f;
+    const P stretch_zone{gp?5.5f:3.f,25,outer_z},pebble_zone{gp?10.f:4.5f,25,outer_z},
+      junction_zone{.5f,gp?48.f:43.2f,outer_z};
+    require(response(stretch_zone,outer_pt,&Profile::labia_stretch_um,p)>1.e-4f,"阴唇过渡拉伸纹理未生效");
+    require(response(pebble_zone,outer_pt,&Profile::labia_pebble_um,p)>1.e-4f,"阴唇鸡皮起伏未生效");
+    require(response(junction_zone,outer_pt,&Profile::clitoral_junction_um,p)>1.e-4f,"阴蒂上方交汇褶皱未生效");
+    require(delta_at({0,25,outer_z},outer_pt,&Profile::labia_stretch_um,p)==0&&
+            delta_at({0,25,outer_z},outer_pt,&Profile::labia_pebble_um,p)==0&&
+            delta_at({10,junction_zone.y,outer_z},outer_pt,&Profile::clitoral_junction_um,p)==0,
+            "新增外阴纹理越过各自分区");
+    {
+      Profile pebble_zero=p;pebble_zero.labia_pebble_um=0;
+      Profile sparse=p;sparse.genital_fold_density=0;
+      Profile sparse_zero=sparse;sparse_zero.labia_pebble_um=0;
+      float sparse_gain=0,far_gain=0;
+      for(int i=-12;i<=12;++i)for(int j=-12;j<=12;++j){
+        const P xyz{pebble_zone.x+.5f*i,pebble_zone.y+.5f*j,outer_z};
+        sparse_gain=std::max(sparse_gain,std::abs(pattern.sample(xyz,.05f,outer_pt,sparse).height-
+          pattern.sample(xyz,.05f,outer_pt,sparse_zero).height));
+        far_gain=std::max(far_gain,std::abs(pattern.sample(xyz,.7f,outer_pt,p).height-
+          pattern.sample(xyz,.7f,outer_pt,pebble_zero).height));
+      }
+      require(sparse_gain==0&&far_gain==0,"鸡皮起伏未随中型褶皱密度或远距采样淡出");
+    }
+    // 阴道内壁：GP_Vagina 独立材质切换到黏膜褶，并保留开口、管壁和宫颈分区。
+    if(gp){
+      const P tube_xyz{.3f,15,-40},intro_xyz{.3f,15,-5},cervix_xyz{4,19.4f,-84};
+      const auto wall_view=pattern.sample(tube_xyz,.05f,vagina_pt,p);
+      const auto skin_view=pattern.sample({10,18,0},.05f,outer_pt,p);
+      require(wall_view.skin_weight<.2f&&skin_view.skin_weight>.25f&&wall_view.skin_weight<skin_view.skin_weight,
+              "阴道内壁与外皮的皮肤权重未分层");
+      require(response(tube_xyz,vagina_pt,&Profile::vaginal_folds_um,p)>1.e-4f,"阴道内壁主褶未生效");
+      require(response(intro_xyz,vagina_pt,&Profile::vaginal_introitus_um,p)>1.e-4f,"阴道口收束褶未生效");
+      require(response(cervix_xyz,vagina_pt,&Profile::cervical_folds_um,p)>1.e-4f,"宫颈与穹窿褶皱未生效");
+      require(response(tube_xyz,vagina_pt,&Profile::vaginal_wrinkles_um,p)>1.e-4f,"阴道黏膜细皱纹未生效");
+      {
+        Profile folds_off=p;folds_off.genital_folds=0;
+        Profile mid_off=p;mid_off.genital_mid_folds=0;
+        Profile density_off=p;density_off.genital_fold_density=0;
+        require(response(tube_xyz,vagina_pt,&Profile::vaginal_folds_um,folds_off)==0,"主褶倍率未控制内壁主褶");
+        require(response(tube_xyz,vagina_pt,&Profile::vaginal_wrinkles_um,mid_off)==0,"中型褶皱倍率未控制黏膜细纹");
+        require(response(tube_xyz,vagina_pt,&Profile::vaginal_wrinkles_um,density_off)==0,"褶皱密度为零时仍有黏膜细纹");
+      }
+      {
+        GraftPoint scaled{2,2,1,graft_layers(GraftArea::vagina),1};
+        require(std::abs(pattern.sample(tube_xyz,.1f,scaled,p).height-2*wall_view.height)<1.e-5f,
+                "内壁局部等比缩放导致纹路游动");
+      }
+    }
+    // 新增参数都计入视锥余量。
+    {
+      const float baseline=GraftPattern(s.graft,p).margin();
+      for(double Profile::*field:{&Profile::labia_stretch_um,&Profile::labia_pebble_um,&Profile::clitoral_junction_um}){
+        Profile large=p;large.*field=10000;
+        require(GraftPattern(s.graft,large).margin()>baseline,"新增微观参数未计入视锥余量");
+      }
+      if(gp)for(double Profile::*field:{&Profile::vaginal_folds_um,&Profile::vaginal_wrinkles_um,
+          &Profile::vaginal_introitus_um,&Profile::cervical_folds_um}){
+        Profile large=p;large.*field=10000;
+        require(GraftPattern(s.graft,large).margin()>baseline,"内壁参数未计入视锥余量");
+      }
+    }
   }
   const auto stretch=graft_stretch({0,1,0},{1,0,0},{.5f,1,0},{0,0,.5f},{-2,0,.25f});
   require(std::abs(stretch.along-2)<1.e-6f&&std::abs(stretch.across-.5f)<1.e-6f,"非等比形变的切平面方向错位");

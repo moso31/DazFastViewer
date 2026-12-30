@@ -797,6 +797,7 @@ struct Builder {
         auto m=graft_stretch(s.graft.along,s.rest[b]-s.rest[a],s.rest[c]-s.rest[a],
                              s.positions[b]-s.positions[a],s.positions[c]-s.positions[a]);
         m.layers=graft_layers(f.graft_area);
+        m.inner=f.graft_area==GraftArea::vagina?1.f:0.f;
         for(auto i:f.vertices){
           auto &id=vertices[i].graft;
           if(!id)id=relief.add(m);
@@ -807,6 +808,7 @@ struct Builder {
             p.along+=(m.along-p.along)/p.weight;
             p.across+=(m.across-p.across)/p.weight;
             p.layers=p.layers+(m.layers-p.layers)*(1/p.weight);
+            p.inner+=(m.inner-p.inner)*(1/p.weight);
           }
         }
       }

@@ -28,6 +28,8 @@ struct Profile {
   double labia_majora_relief_um=40,labia_majora_furrows_um=32;
   double labia_minora_rim_um=100,labia_minora_rim_width_mm=1.6,labia_minora_folds_um=48,labia_minora_pigment=1;
   double clitoral_hood_folds_um=55,clitoral_glans_relief_um=8,clitoral_glans_roughness=1;
+  double labia_stretch_um=34,labia_pebble_um=16,clitoral_junction_um=42;
+  double vaginal_folds_um=280,vaginal_wrinkles_um=85,vaginal_introitus_um=200,cervical_folds_um=320;
   bool operator==(const Profile &)const=default;
 };
 using Profiles=std::map<uint32_t,Profile>;
@@ -117,6 +119,13 @@ inline constexpr Field fields[]={
   {"clitoral_hood_folds_um","女性外生殖结构","阴蒂包皮褶皱（微米）",&Profile::clitoral_hood_folds_um,160,1},
   {"clitoral_glans_relief_um","女性外生殖结构","阴蒂头微起伏（微米）",&Profile::clitoral_glans_relief_um,40,.5},
   {"clitoral_glans_roughness","女性外生殖结构","阴蒂头粗糙度变化",&Profile::clitoral_glans_roughness},
+  {"labia_stretch_um","女性外生殖结构","阴唇过渡拉伸纹理（微米）",&Profile::labia_stretch_um,220,1},
+  {"labia_pebble_um","女性外生殖结构","阴唇鸡皮疙瘩起伏（微米）",&Profile::labia_pebble_um,120,1},
+  {"clitoral_junction_um","女性外生殖结构","阴蒂上方交汇褶皱（微米）",&Profile::clitoral_junction_um,200,1},
+  {"vaginal_folds_um","女性内壁结构","阴道内壁主褶（微米）",&Profile::vaginal_folds_um,900,2},
+  {"vaginal_wrinkles_um","女性内壁结构","阴道内壁细皱纹（微米）",&Profile::vaginal_wrinkles_um,400,1},
+  {"vaginal_introitus_um","女性内壁结构","阴道口向内收束褶（微米）",&Profile::vaginal_introitus_um,500,2},
+  {"cervical_folds_um","女性内壁结构","宫颈与穹窿褶皱（微米）",&Profile::cervical_folds_um,900,2},
   {"pore_depth","毛孔与汗孔","毛孔凹陷深度",&Profile::pore_depth,16},
   {"pore_rim","毛孔与汗孔","孔缘隆起高度",&Profile::pore_rim},
   {"pore_width","毛孔与汗孔","孔口宽度",&Profile::pore_width},

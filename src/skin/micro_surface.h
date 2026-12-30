@@ -17,7 +17,7 @@ bool figure(const ir::Mesh &mesh);
 Zone region(const ir::Mesh &mesh,uint32_t slot,uint32_t group);
 
 enum class GraftKind : uint8_t { none,g8_male,g8_female,golden_palace };
-enum class GraftArea : uint8_t { none,male,automatic,majora,minora,hood,glans };
+enum class GraftArea : uint8_t { none,male,automatic,majora,minora,hood,glans,vagina };
 struct GraftFrame {
   GraftKind kind=GraftKind::none;
   Vec3 origin{},across{},along{};

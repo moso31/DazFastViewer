@@ -94,7 +94,7 @@ static void inactive_scene_morphs(const fs::path &folder){
     auto old=expected;auto &p=old["objects"][object]["micro_skin"];
     p.erase("pore_rim");
     p.erase("breast_mode");p.erase("breast_seed");p.erase("duct_count");p.erase("duct_depth");p.erase("gland_height");p.erase("areola_pigment");
-    for(const auto &field:skin::fields)if(std::string_view(field.group).ends_with("外生殖结构"))p.erase(field.key);
+    for(const auto &field:skin::fields)if(std::string_view(field.group).ends_with("外生殖结构")||std::string_view(field.group)=="女性内壁结构")p.erase(field.key);
     for(auto name:{"nipple_tip","nipple_shoulder","nipple_base","nipple_indent","nipple_oval","nipple_mid_folds","nipple_fold_density"})p.erase(name);
     p.erase("foot_fold_seed");p.erase("foot_ridge_seed");p.erase("detail_range");p.erase("fold_seed");p.erase("ridge_seed");
     for(const auto &field:skin::fields)if(field.legacy)p.erase(field.key);
@@ -113,7 +113,10 @@ static void inactive_scene_morphs(const fs::path &folder){
           skin.genital_mid_folds==1&&skin.genital_fold_density==1&&skin.genital_pigment==1&&skin.genital_roughness==1,
           "旧场景未启用默认的附件自动适配");
     check(skin.labia_majora_relief_um==40&&skin.labia_minora_rim_um==100&&skin.labia_minora_rim_width_mm==1.6&&
-          skin.clitoral_hood_folds_um==55&&skin.clitoral_glans_relief_um==8,"女性分区未使用基型默认值");
+          skin.clitoral_hood_folds_um==55&&skin.clitoral_glans_relief_um==8&&
+          skin.labia_stretch_um==34&&skin.labia_pebble_um==16&&skin.clitoral_junction_um==42&&
+          skin.vaginal_folds_um==280&&skin.vaginal_wrinkles_um==85&&skin.vaginal_introitus_um==200&&
+          skin.cervical_folds_um==320,"女性分区未使用基型默认值");
     check(skin.chest_depth==2.7&&skin.genital_depth==2.7&&skin.chest_fine_warp==.31&&skin.genital_grain==1.27,
           "旧场景未保留原有身体沟槽设置");
   }
